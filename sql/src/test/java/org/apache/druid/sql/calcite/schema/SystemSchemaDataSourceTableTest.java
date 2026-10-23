@@ -20,6 +20,8 @@
 package org.apache.druid.sql.calcite.schema;
 
 import org.apache.calcite.plan.RelOptTable;
+import org.apache.calcite.schema.Schema;
+import org.apache.druid.query.SystemTableDataSource;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.run.NativeSqlEngine;
 import org.apache.druid.sql.calcite.run.SqlEngine;
@@ -40,6 +42,28 @@ public class SystemSchemaDataSourceTableTest
         SegmentsDataSourceTable.class,
         new SystemSchema.SegmentsTable(null, null, null, null, null, true).asDataSourceTable()
     );
+  }
+
+  /**
+   * {@code sys.stack_trace} is read only through its native datasource, which it offers only when the Druid engine is
+   * enabled for system tables.
+   */
+  @Test
+  public void testStackTraceTable()
+  {
+    final StackTraceDataSourceTable stackTrace = new StackTraceDataSourceTable();
+    Assertions.assertEquals(
+        "stack_trace",
+        ((SystemTableDataSource) stackTrace.getDataSource()).getTable()
+    );
+    Assertions.assertFalse(stackTrace.isJoinable());
+    Assertions.assertFalse(stackTrace.isBroadcast());
+    Assertions.assertEquals(Schema.TableType.SYSTEM_TABLE, stackTrace.getJdbcTableType());
+
+    final SystemStackTraceTable systemStackTrace = new SystemStackTraceTable(true);
+    Assertions.assertFalse(systemStackTrace instanceof org.apache.calcite.schema.ProjectableFilterableTable);
+    Assertions.assertInstanceOf(StackTraceDataSourceTable.class, systemStackTrace.asDataSourceTable());
+    Assertions.assertNull(new SystemStackTraceTable(false).asDataSourceTable());
   }
 
   /**

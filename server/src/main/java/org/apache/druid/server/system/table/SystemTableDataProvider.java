@@ -19,6 +19,7 @@
 
 package org.apache.druid.server.system.table;
 
+import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.filter.Filter;
 
 import java.util.List;
