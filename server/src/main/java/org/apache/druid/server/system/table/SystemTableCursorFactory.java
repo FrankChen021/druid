@@ -98,7 +98,8 @@ public class SystemTableCursorFactory implements ResidentCursorFactory
   {
     final Iterable<Object[]> providerRows = provider.getRows(
         getPushdownFilters(spec),
-        SystemTableColumns.of(rowSignature, spec.getPhysicalColumns(), authorizationColumns)
+        SystemTableColumns.of(rowSignature, spec.getPhysicalColumns(), authorizationColumns),
+        spec.getQueryContext()
     );
     final Supplier<Sequence<Object[]>> rows = () -> makeAuthorizedRowSequence(providerRows, access);
     // Row-based cursor holders read their rows only once a cursor is made, so this reads nothing yet.

@@ -19,6 +19,7 @@
 
 package org.apache.druid.server.system.table;
 
+import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.filter.Filter;
 
 import java.util.List;
@@ -57,4 +58,23 @@ public interface SystemTableDataProvider
    * @param columns the columns to fill: the columns the query reads, and the columns the table's row authorizer reads
    */
   Iterable<Object[]> getRows(List<Filter> filters, SystemTableColumns columns);
+
+  /**
+   * Returns the table's rows like {@link #getRows(List, SystemTableColumns)}, for a query with the given context.
+   * Providers with options that the query sets through its context override this method; the default ignores the
+   * context.
+   *
+   * @param filters      filters that read only {@link #getPushdownColumns() pushdown columns}, as for
+   *                     {@link #getRows(List, SystemTableColumns)}
+   * @param columns      columns to fill, as for {@link #getRows(List, SystemTableColumns)}
+   * @param queryContext context of the query that reads the table
+   */
+  default Iterable<Object[]> getRows(
+      final List<Filter> filters,
+      final SystemTableColumns columns,
+      final QueryContext queryContext
+  )
+  {
+    return getRows(filters, columns);
+  }
 }
