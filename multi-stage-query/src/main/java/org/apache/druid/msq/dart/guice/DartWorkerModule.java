@@ -25,8 +25,10 @@ import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.google.inject.Binder;
 import com.google.inject.Inject;
+import com.google.inject.Key;
 import com.google.inject.Module;
 import com.google.inject.Provides;
+import com.google.inject.multibindings.OptionalBinder;
 import com.google.inject.multibindings.ProvidesIntoSet;
 import com.google.inject.name.Named;
 import org.apache.druid.discovery.DruidService;
@@ -62,6 +64,7 @@ import org.apache.druid.msq.exec.MemoryIntrospector;
 import org.apache.druid.msq.guice.MSQBinders;
 import org.apache.druid.msq.rpc.ResourcePermissionMapper;
 import org.apache.druid.query.DruidProcessingConfig;
+import org.apache.druid.query.QueryProcessingPool;
 import org.apache.druid.rpc.ServiceClientFactory;
 import org.apache.druid.server.DruidNode;
 import org.apache.druid.server.security.AuthorizerMapper;
@@ -115,6 +118,12 @@ public class DartWorkerModule implements DruidModule
                 .addBinding()
                 .to(DartSegmentsInputSliceReaderProvider.class)
                 .in(LazySingleton.class);
+      // Historical workers reuse the normal processing pool.
+      // The embedded Broker worker overrides this binding with its own pool, because the Broker's QueryProcessingPool is
+      // a dummy that can't run tasks.
+      OptionalBinder.newOptionalBinder(binder, Key.get(ExecutorService.class, Dart.class))
+                    .setDefault()
+                    .to(QueryProcessingPool.class);
     }
 
     /**

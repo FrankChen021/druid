@@ -47,6 +47,7 @@ import org.apache.druid.msq.dart.Dart;
 import org.apache.druid.msq.dart.DartResourcePermissionMapper;
 import org.apache.druid.msq.dart.controller.ControllerMessageListener;
 import org.apache.druid.msq.dart.controller.ControllerThreadPool;
+import org.apache.druid.msq.dart.controller.DartBrokerMessageRelays;
 import org.apache.druid.msq.dart.controller.DartControllerContextFactory;
 import org.apache.druid.msq.dart.controller.DartControllerContextFactoryImpl;
 import org.apache.druid.msq.dart.controller.DartControllerRegistry;
@@ -66,6 +67,7 @@ import org.apache.druid.query.DefaultQueryConfig;
 import org.apache.druid.query.QueryConfigProvider;
 import org.apache.druid.rpc.ServiceClientFactory;
 import org.apache.druid.server.DruidNode;
+import org.apache.druid.server.system.module.SystemTableModule;
 import org.apache.druid.sql.SqlStatementFactory;
 import org.apache.druid.sql.SqlToolbox;
 import org.apache.druid.sql.calcite.run.SqlEngine;
@@ -89,6 +91,9 @@ public class DartControllerModule implements DruidModule
   {
     if (DartModules.isDartEnabled(properties)) {
       binder.install(new ActualModule());
+      if (SystemTableModule.isEnabled(properties)) {
+        binder.install(new SystemTableControllerModule());
+      }
     }
   }
 
@@ -185,6 +190,31 @@ public class DartControllerModule implements DruidModule
           ),
           ScheduledExecutors.fixed(1, "dart-controller-timeout-%s")
       );
+    }
+  }
+
+  /**
+   * Receives messages from the Dart worker embedded in this Broker, which processes queries on system tables after the
+   * controller has gathered their rows. Installed only when
+   * {@link SystemTableModule#ENABLE_DRUID_ENGINE_FOR_SYSTEM_TABLES_PROPERTY} is set.
+   */
+  public static class SystemTableControllerModule implements Module
+  {
+    @Override
+    public void configure(Binder binder)
+    {
+      LifecycleModule.register(binder, DartBrokerMessageRelays.class);
+    }
+
+    @Provides
+    @ManageLifecycle
+    public DartBrokerMessageRelays makeBrokerMessageRelays(
+        final DruidNodeDiscoveryProvider discoveryProvider,
+        @Self final DruidNode selfNode,
+        final DartMessageRelayFactoryImpl messageRelayFactory
+    )
+    {
+      return new DartBrokerMessageRelays(discoveryProvider, selfNode, messageRelayFactory);
     }
   }
 
