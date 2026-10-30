@@ -122,6 +122,7 @@ public class DartSqlEngineTest
             null,
             null,
             new QueryContextConfig(true),
+            null,
             "druid.other.query.context"
         )
     );
@@ -153,7 +154,8 @@ public class DartSqlEngineTest
         new DefaultQueryConfig(dartDefaults),
         null,
         null,
-        queryContextConfig
+        queryContextConfig,
+        null
     );
   }
 }
