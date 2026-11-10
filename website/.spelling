@@ -2661,7 +2661,6 @@ Hjson
 spec
 dialog
 retryable
-jstack
 STACK_TRACE
 collected_at
 thread_id
