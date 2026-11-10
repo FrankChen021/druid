@@ -179,8 +179,8 @@ execution:
 |-----|--------------|
 |[`sys.segments`](#segments-table)|The Broker that receives the SQL query, from its segment metadata cache and its Coordinator metadata view. Other Brokers aren't queried. Exact equality and `IN` filters on `datasource`, `segment_id`, `start`, `end`, and `version` let the Broker skip building rows for segments that don't match.|
 |[`sys.server_segments`](#server_segments-table)|The Broker that receives the SQL query, from its view of the segments that each server has loaded. Other Brokers aren't queried. Exact equality and `IN` filters on `server`, `segment_id`, and `datasource` let the Broker skip servers and segments that don't match.|
-|[`sys.server_properties`](#server_properties-table)|The Druid server processes discovered in the cluster. Equality and `IN` filters on `server` and `service_name` limit which servers are queried; otherwise every server is queried. A value that matches no server returns no rows.|
-|[`sys.stack_trace`](#stack_trace-table)|A live snapshot of Java platform threads from Druid server processes. The `server` filter is required, and Druid queries only the servers that the equality and `IN` filters on `server` and `service_name` match. A value that matches no server returns no rows.|
+|[`sys.server_properties`](#server_properties-table)|The Druid server processes discovered in the cluster. Equality, `IN`, and `OR`-of-equality filters on `server` and `service_name` limit which servers are queried; otherwise every server is queried. A value that matches no server returns no rows.|
+|[`sys.stack_trace`](#stack_trace-table)|A live snapshot of Java platform threads from Druid server processes. The `server` filter is required, and Druid queries only the servers that the equality, `IN`, and `OR`-of-equality filters on `server` and `service_name` match. A value that matches no server returns no rows.|
 
 After Druid retrieves the system-table rows, the native engine applies the remaining filters, expressions,
 aggregations, sorting, and result processing. A system table that doesn't advertise native query support continues to
