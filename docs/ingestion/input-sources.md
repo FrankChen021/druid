@@ -869,15 +869,8 @@ WHERE a = 'keep'
 PARTITIONED BY DAY
 ```
 
-Druid masks literal `REMOTE` passwords in the SQL text stored by MSQ tasks and shown in Dart query listings.
-The same text elsewhere in the query, such as in a filter or a comment, is not masked.
-A password bound with `?`, as above, is never part of the SQL text.
-The planned input source still carries the credential for execution, and `EXPLAIN` can show it.
-SQL request logging records the password in the SQL text or in the bound `parameters`.
-Restrict access to task specifications, reports, and request logs,
-and use a dedicated source account that can only read the datasources to copy.
-References to server-side secrets, such as environment variables, are not supported,
-since a query could send them to an endpoint of its choice.
+Bind the password with `?`, as above, to keep it out of the SQL text.
+See [Security](#security) for how credentials are handled.
 
 |Parameter|Description|Required|
 |---------|-----------|--------|
@@ -947,22 +940,48 @@ Complex metrics such as sketches and nested columns are not supported.
 
 ### Security
 
-The source identity must have read access to the requested datasource.
+**Permissions.**
+The source identity needs read access to the requested datasource.
 Target users need the applicable `EXTERNAL` read permission.
-The target processes performing planning and ingestion must be able to reach the source endpoint.
-This input source follows the existing HTTP ingestion trust model:
-grant ingestion permissions to trusted users and restrict outbound network access as needed.
-It accepts HTTP and HTTPS, subject to `druid.ingestion.http.allowedProtocols`,
+
+**Network access.**
+The Broker and the tasks on the target must be able to reach the source endpoint.
+Like the HTTP input source, `REMOTE` accepts HTTP and HTTPS, subject to `druid.ingestion.http.allowedProtocols`,
 and does not restrict destination hosts or IP addresses.
-Unlike the HTTP input source, requests are also sent during SQL planning:
-the Broker queries the endpoint for schema discovery when `EXTEND` is omitted,
-and the controller task queries its time bounds.
+Unlike the HTTP input source, it also sends requests during SQL planning:
+
+- the Broker queries the endpoint for schema discovery when `EXTEND` is omitted, and
+- the controller task queries the source's time bounds.
+
 Users with `EXTERNAL` read access can therefore make these processes send requests to any reachable host.
 Requests do not follow redirects.
-HTTPS requests use the client TLS context that the `simple-client-sslcontext` extension configures,
-such as `druid.client.https.trustStorePath`, when the extension is loaded, and the JVM default otherwise.
-If that context has a client certificate, such as `druid.client.https.keyStorePath`,
-it is presented to every remote endpoint, including ones chosen by users.
+
+**TLS.**
+HTTPS requests use the client TLS context of the `simple-client-sslcontext` extension when it is loaded,
+such as `druid.client.https.trustStorePath`, and the JVM default otherwise.
+A client certificate in that context, such as `druid.client.https.keyStorePath`,
+is presented to every remote endpoint, including ones chosen by users.
+
+**Credentials.**
+Where a `REMOTE` password appears depends on how it is given:
+
+- A literal password is masked in the SQL text stored by MSQ tasks and shown in Dart query listings.
+  The same text elsewhere in the query, such as in a filter or a comment, is not masked.
+- A password bound with `?` is never part of the SQL text.
+- Either way, the planned input source carries the password for execution, so `EXPLAIN` and task specifications can show it.
+- SQL request logs record the password, in the SQL text or in the bound `parameters`.
+
+Passwords must be given in the query.
+References to server-side secrets, such as environment variables, are rejected,
+since a query could send them to an endpoint of its choice.
+
+**Recommendations.**
+
+- Grant `EXTERNAL` read permission only to trusted users.
+- Restrict outbound network access from the Broker and tasks as needed.
+- Use a dedicated source account that can only read the datasources to copy.
+- Restrict access to task specifications, reports, and request logs.
+
 See [Security overview](../operations/security-overview.md) for deployment guidance.
 
 You can also reference a remote table with `EXTERN` and an explicit row signature.
