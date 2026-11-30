@@ -61,7 +61,8 @@ class RemoteResultIterator implements CloseableIterator<Map<String, Object>>
   private static final Logger LOG = new Logger(RemoteResultIterator.class);
 
   /**
-   * Base delay before the first retry, doubled for each later one. Tests set it to zero.
+   * Unit of the retry delay: retry n waits this times 2^n, up to 10 seconds.
+   * Tests set it to zero.
    */
   @VisibleForTesting
   static volatile long retryBackoffMillis = 250;

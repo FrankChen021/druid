@@ -927,7 +927,8 @@ every range reads the same published segments unless the source publishes or rep
 - A worker that stops reading for longer than `readTimeout`, or the source's `druid.server.http.maxIdleTime`,
   loses the connection.
   Both default to five minutes.
-- Schema discovery requests time out after at most 30 seconds, regardless of `readTimeout`.
+- Metadata requests, for schema discovery and for the time bounds used to split a read,
+  time out after at most 30 seconds, regardless of `readTimeout`.
 
 ### Limitations
 
