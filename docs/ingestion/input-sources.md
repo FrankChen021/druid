@@ -847,9 +847,7 @@ PARTITIONED BY DAY
 `EXPLAIN PLAN FOR` shows the pushed-down source SQL in the `sql` field of the `remote` input source.
 
 Omitting `EXTEND` discovers the schema during SQL planning using a native `segmentMetadata` query over all source intervals.
-Discovery supports primitive and primitive-array columns.
 Empty, ambiguous, or unsupported metadata fails planning.
-Discovery requests time out after at most 30 seconds, regardless of `readTimeout`.
 To skip schema discovery or select a subset of columns, provide an explicit schema:
 
 ```sql
@@ -872,6 +870,13 @@ PARTITIONED BY DAY
 Bind the password with `?`, as above, to keep it out of the SQL text.
 See [Security](#security) for how credentials are handled.
 
+Column types depend on how the schema is given:
+
+- With `EXTEND`, numeric columns are cast to the declared types on the source,
+  so pushed-down filters and aggregations use those types.
+- A column declared as `VARCHAR` must be a string column on the source.
+- A discovered schema uses the source's own types.
+
 |Parameter|Description|Required|
 |---------|-----------|--------|
 |`endpoint`|HTTP(S) endpoint of the source Router or Broker.|yes|
@@ -887,56 +892,48 @@ See [Security](#security) for how credentials are handled.
 |`readTimeout`|Maximum time to wait for response data, in milliseconds, including the time the source takes to produce its first row. Default: `300000`.|no|
 |`maxRetries`|Maximum retries of a source request that fails before returning its first row, from `0` to `10`. Default: `2`.|no|
 
-### Pushdown and splitting
+### Pushdown
 
-Projections, filters, expressions, `GROUP BY`, aggregates, and `HAVING` directly above the remote table run on the source.
+Druid pushes the following to the source when they sit directly above the remote table:
+projections, filters, expressions, `GROUP BY`, aggregates, and `HAVING`.
 `LOOKUP` calls, window functions, `ORDER BY`, `LIMIT`, joins, and unions run on the target.
 Filters above a join are pushed into the remote side when possible.
-The source evaluates SQL with the target query's `sqlTimeZone`, current timestamp, and approximate-aggregation settings.
+The source uses the target query's `sqlTimeZone`, current timestamp, and approximate-aggregation settings.
 
-With `EXTEND`, numeric column types are applied on the source with `CAST`,
-so pushed-down filters and aggregations use the declared types even if the source types differ.
-String columns are not cast.
-A column declared as `VARCHAR` must be a string column on the source,
-since reads without aggregation select it with `MV_TO_ARRAY`, which the source rejects for other types.
-A discovered schema has the source's own types, so no casts are added.
+Multi-value string columns are stored as multi-value strings on the target.
+Without aggregation, expressions over string columns, such as `UPPER(tags)`, run on the target.
+An equality filter such as `tags = 'a'` still runs on the source,
+but it keeps every value of the matching rows,
+whereas the same query on a Druid table may keep only the filtered value.
 
-Multi-value string columns are read with `MV_TO_ARRAY` and stored as multi-value strings on the target.
-Without aggregation, expressions over string columns, such as `UPPER(tags)` or `CHAR_LENGTH(tags)`,
-are evaluated on the target rather than the source,
-so that they handle multi-value strings as they would on the target.
-Filters are still pushed down;
-an equality filter on a string column, such as `tags = 'a'`, is sent as `MV_CONTAINS(tags, 'a')`,
-which matches the same rows and keeps every value of the matching multi-value rows.
-Expressions over the filtered column therefore see all of its values,
-whereas the same query on a Druid table may see only the filtered value.
+### Splitting
 
-Without aggregation, the target splits the read into independent time ranges.
-It discovers the source time bounds with a native `timeBoundary` query,
-intersects them with `intervals` and with any `__time` range that the `WHERE` clause sets with `AND`-ed comparisons to timestamp literals,
-and divides them at UTC `splitDuration` boundaries, up to 10,000 ranges.
-If the source reports no time bounds, for example because the datasource does not exist,
-the target still queries each of the `intervals` (or all time),
-so that a missing datasource fails the ingestion rather than ingesting no rows.
-Each range is one source SQL query with `__time` bounds passed as SQL parameters.
-The `native` engine also reads segments that realtime tasks are still ingesting,
-so ranges over the newest data may see it at different points.
-With `engine => 'msq-dart'`, the default `includeSegmentSource => 'NONE'` makes every range read the same published segments,
-unless the source publishes or replaces segments during the read.
+Without aggregation, the read is split into time ranges of `splitDuration`, aligned to UTC,
+that target workers read in parallel, up to 10,000 ranges.
+The ranges cover the source's data, narrowed by `intervals` and by `__time` comparisons in the `WHERE` clause.
 With aggregation, the source runs a single query and `splitDuration` does not apply.
 
-Each source query streams `arrayLines` results, gzip-compressed by the source.
-A request that fails before returning its first row with a timeout, connection error, or HTTP `408`, `429`, or `5xx` status is retried;
-invalid responses and configuration errors are not.
-A failure after the first row fails the target worker, which MSQ fault tolerance can retry.
-Results are streamed with backpressure,
-so a target worker that stops reading for longer than `readTimeout`, or longer than the source's `druid.server.http.maxIdleTime`,
-loses the connection and fails.
-Both default to five minutes.
-Source reads are not a snapshot: ingestion or replacement on the source can change data between range queries.
+Reads are not a snapshot: ingestion or replacement on the source can change data between ranges.
+The `native` engine also reads realtime segments, so ranges over the newest data may see it at different points.
+With `engine => 'msq-dart'` and the default `includeSegmentSource => 'NONE'`,
+every range reads the same published segments unless the source publishes or replaces segments during the read.
 
-The source reads stored rows, including any existing rollup, rather than reconstructing original events.
-Complex metrics such as sketches and nested columns are not supported.
+### Failures and timeouts
+
+- A request that fails before its first row, with a timeout, connection error, or HTTP `408`, `429`, or `5xx`,
+  is retried up to `maxRetries` times.
+  Invalid responses and configuration errors are not retried.
+- A failure after the first row fails the target worker, which MSQ fault tolerance can retry.
+- A worker that stops reading for longer than `readTimeout`, or the source's `druid.server.http.maxIdleTime`,
+  loses the connection.
+  Both default to five minutes.
+- Schema discovery requests time out after at most 30 seconds, regardless of `readTimeout`.
+
+### Limitations
+
+- The source returns stored rows, including any rollup, rather than original events.
+- Complex metrics, such as sketches, and nested columns are not supported.
+- Schema discovery supports only primitive and primitive-array columns.
 
 ### Security
 
@@ -983,6 +980,8 @@ since a query could send them to an endpoint of its choice.
 - Restrict access to task specifications, reports, and request logs.
 
 See [Security overview](../operations/security-overview.md) for deployment guidance.
+
+### Using EXTERN
 
 You can also reference a remote table with `EXTERN` and an explicit row signature.
 The input format is fixed; use the JSON string `'null'`:
