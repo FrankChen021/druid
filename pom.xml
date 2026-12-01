@@ -116,7 +116,7 @@
         <log4j.version>2.26.1</log4j.version>
         <mysql.version>26.10.0</mysql.version>
         <mariadb.version>4.0.0</mariadb.version>
-        <netty4.version>4.2.20.Final</netty4.version>
+        <netty4.version>4.2.21.Final</netty4.version>
         <postgresql.version>42.7.14</postgresql.version>
         <protobuf.version>4.36.2</protobuf.version>
         <resilience4j.version>2.4.0</resilience4j.version>
@@ -129,7 +129,7 @@
         <!-- AWS SDK v1 is still used as a transitive dependency by Hadoop and Ranger extensions.
              It should be removed once those extensions are upgraded or dropped (see #19109). -->
         <aws.sdk.v1.version>1.12.797</aws.sdk.v1.version>
-        <aws.sdk.v2.version>2.58.0</aws.sdk.v2.version>
+        <aws.sdk.v2.version>2.59.2</aws.sdk.v2.version>
         <aws.msk.iam.auth.version>2.4.0</aws.msk.iam.auth.version>
         <caffeine.version>3.3.1</caffeine.version>
         <jacoco.version>0.8.16</jacoco.version>
@@ -138,7 +138,7 @@
         <httpclient.version>4.5.14</httpclient.version>
         <okhttp.version>5.5.1</okhttp.version>
         <kubernetes.client.version>25.0.0-legacy</kubernetes.client.version>
-        <zookeeper.version>3.9.7</zookeeper.version>
+        <zookeeper.version>3.10.0</zookeeper.version>
         <checkerframework.version>4.4.0</checkerframework.version>
         <com.google.apis.compute.version>v1-rev20230606-2.0.0</com.google.apis.compute.version>
         <com.google.cloud.libraries-bom.version>26.93.0</com.google.cloud.libraries-bom.version>
@@ -1043,7 +1043,7 @@
             <dependency>
                 <groupId>at.yawk.lz4</groupId>
                 <artifactId>lz4-java</artifactId>
-                <version>1.14.0</version>
+                <version>1.14.1</version>
             </dependency>
             <dependency>
                 <groupId>org.xerial.snappy</groupId>
@@ -1098,7 +1098,7 @@
             <dependency>
                 <groupId>org.apache.httpcomponents.core5</groupId>
                 <artifactId>httpcore5</artifactId>
-                <version>5.4.4</version>
+                <version>5.5</version>
             </dependency>
             <dependency>
                 <groupId>org.apache.httpcomponents</groupId>
@@ -1169,7 +1169,7 @@
             <dependency>
                 <groupId>org.roaringbitmap</groupId>
                 <artifactId>RoaringBitmap</artifactId>
-                <version>1.6.29</version>
+                <version>1.6.30</version>
             </dependency>
             <dependency>
                 <groupId>org.yaml</groupId>
@@ -1259,7 +1259,7 @@
             <dependency>
                 <groupId>org.codehaus.plexus</groupId>
                 <artifactId>plexus-utils</artifactId>
-                <version>4.1.0</version>
+                <version>4.2.0</version>
             </dependency>
             <dependency>
                 <groupId>com.github.ben-manes.caffeine</groupId>
@@ -2062,7 +2062,7 @@
                   <dependency>
                     <groupId>org.codehaus.plexus</groupId>
                     <artifactId>plexus-utils</artifactId>
-                    <version>4.1.0</version>
+                    <version>4.2.0</version>
                   </dependency>
                 </dependencies>
               </plugin>
