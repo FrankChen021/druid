@@ -143,7 +143,7 @@ public class DruidUnnestRule extends RelRule<DruidUnnestRule.Config>
   }
 
   @Nullable
-  private static InlineDataSource toInlineDataSource(
+  static InlineDataSource toInlineDataSource(
       final Uncollect uncollectRel,
       final RexNode projectExpr,
       final PlannerContext plannerContext

@@ -33,6 +33,8 @@ import org.apache.calcite.rel.logical.LogicalUnion;
 import org.apache.calcite.rel.logical.LogicalValues;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.rel.logical.DruidLogicalConvention;
+import org.apache.druid.sql.calcite.rule.DruidConstantUnnestRule;
+import org.apache.druid.sql.calcite.run.EngineFeature;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -49,7 +51,7 @@ public class DruidLogicalRules
 
   public List<RelOptRule> rules()
   {
-    return new ArrayList<>(
+    final List<RelOptRule> rules = new ArrayList<>(
         ImmutableList.of(
             new DruidTableScanRule(
                 LogicalTableScan.class,
@@ -110,5 +112,9 @@ public class DruidLogicalRules
             DruidUnnestRule.INSTANCE
         )
     );
+    if (plannerContext.featureAvailable(EngineFeature.UNNEST)) {
+      rules.add(new DruidConstantUnnestRule(plannerContext));
+    }
+    return rules;
   }
 }

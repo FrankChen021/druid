@@ -3936,7 +3936,6 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
 
   }
 
-  @NotYetSupported({Modes.UNNEST_INLINED, Modes.DD_UNNEST_INLINED})
   @Test
   public void testUnnestInline()
   {
@@ -3970,7 +3969,6 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported({Modes.UNNEST_INLINED, Modes.DD_UNNEST_INLINED})
   @Test
   public void testUnnestInlineWithCount()
   {
@@ -3999,6 +3997,31 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
             new Object[]{3L}
         )
     );
+  }
+
+  @Test
+  public void testUnnestDistinctConstantInputs()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT a.x, b.y
+                FROM UNNEST(ARRAY['a', 'b']) AS a(x)
+                CROSS JOIN UNNEST(ARRAY['c', 'd']) AS b(y)"""
+        )
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{"a", "c"},
+                    new Object[]{"a", "d"},
+                    new Object[]{"b", "c"},
+                    new Object[]{"b", "d"}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
   }
 
   @NotYetSupported({Modes.UNNEST_RESULT_MISMATCH, Modes.DD_UNNEST_RESULT_MISMATCH})
@@ -5710,7 +5733,6 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported({Modes.UNNEST_INLINED, Modes.DD_UNNEST_INLINED})
   @Test
   public void testUnnestWithConstant()
   {
