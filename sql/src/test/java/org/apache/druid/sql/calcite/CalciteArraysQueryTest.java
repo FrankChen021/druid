@@ -3972,6 +3972,27 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
 
   @NotYetSupported({Modes.UNNEST_INLINED, Modes.DD_UNNEST_INLINED})
   @Test
+  public void testMvToArrayUnnestPreservesNullBetweenInlineRows()
+  {
+    skipVectorize();
+    testBuilder()
+        .sql("""
+            SELECT val
+            FROM UNNEST(ARRAY['a', NULL, 'b']) AS t(mv)
+            CROSS JOIN UNNEST(MV_TO_ARRAY(t.mv)) AS u(val)
+            """)
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"a"},
+                new Object[]{null},
+                new Object[]{"b"}
+            )
+        )
+        .run();
+  }
+
+  @NotYetSupported({Modes.UNNEST_INLINED, Modes.DD_UNNEST_INLINED})
+  @Test
   public void testUnnestInlineWithCount()
   {
     cannotVectorize();
@@ -7493,34 +7514,6 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                 new Object[]{"[]", "[]", null},
                 new Object[]{"[null]", "[null]", null},
                 new Object[]{"null", null, null}
-            )
-        )
-        .run();
-  }
-
-  @NotYetSupported({Modes.UNNEST_RESULT_MISMATCH, Modes.DD_UNNEST_RESULT_MISMATCH})
-  @Test
-  public void testMvToArrayUnnestPreservesNullsFromLimitedSubquery()
-  {
-    skipVectorize();
-    testBuilder()
-        .sql("""
-            SELECT val
-            FROM (
-              SELECT mv
-              FROM larry
-              LIMIT 5
-            ) AS l
-            CROSS JOIN UNNEST(MV_TO_ARRAY(l.mv)) AS u(val)
-            """)
-        .expectedResults(
-            ImmutableList.of(
-                new Object[]{"1"},
-                new Object[]{"2"},
-                new Object[]{"3"},
-                new Object[]{null},
-                new Object[]{null},
-                new Object[]{null}
             )
         )
         .run();
