@@ -7504,10 +7504,15 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   {
     skipVectorize();
     testBuilder()
-        .sql(
-            "SELECT val FROM (SELECT mv FROM larry LIMIT 5) AS l\n"
-            + "CROSS JOIN UNNEST(MV_TO_ARRAY(l.mv)) AS u(val)"
-        )
+        .sql("""
+            SELECT val
+            FROM (
+              SELECT mv
+              FROM larry
+              LIMIT 5
+            ) AS l
+            CROSS JOIN UNNEST(MV_TO_ARRAY(l.mv)) AS u(val)
+            """)
         .expectedResults(
             ImmutableList.of(
                 new Object[]{"1"},

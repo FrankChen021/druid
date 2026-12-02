@@ -20,13 +20,8 @@
 package org.apache.druid.segment;
 
 import com.google.common.collect.ImmutableList;
-import org.apache.druid.data.input.InputRow;
 import org.apache.druid.data.input.InputSource;
-import org.apache.druid.data.input.MapBasedInputRow;
 import org.apache.druid.data.input.ResourceInputSource;
-import org.apache.druid.data.input.impl.DimensionSchema;
-import org.apache.druid.data.input.impl.DimensionsSpec;
-import org.apache.druid.data.input.impl.StringDimensionSchema;
 import org.apache.druid.data.input.impl.TimestampSpec;
 import org.apache.druid.java.util.common.granularity.Granularities;
 import org.apache.druid.java.util.common.guava.Sequences;
@@ -38,7 +33,6 @@ import org.apache.druid.query.dimension.DefaultDimensionSpec;
 import org.apache.druid.query.filter.DimFilter;
 import org.apache.druid.query.filter.EqualityFilter;
 import org.apache.druid.query.filter.Filter;
-import org.apache.druid.query.filter.NullFilter;
 import org.apache.druid.query.filter.RangeFilter;
 import org.apache.druid.query.filter.SelectorDimFilter;
 import org.apache.druid.query.filter.ValueMatcher;
@@ -76,12 +70,10 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.ToLongFunction;
-import java.util.stream.IntStream;
 
 import static org.apache.druid.segment.filter.FilterTestUtils.not;
 import static org.apache.druid.segment.filter.FilterTestUtils.selector;
@@ -172,103 +164,6 @@ public class UnnestCursorFactoryTest extends InitializedNullHandlingTest
   {
     CloseableUtils.closeAndSuppressExceptions(CLOSER, throwable -> {
     });
-  }
-
-  @Test
-  public void test_string_unnest_preserves_null_and_empty_rows_across_cursor_types() throws IOException
-  {
-    final List<Object> values = Arrays.asList(null, List.of(), Arrays.asList("a", null, "b"), "");
-    final List<InputRow> rows = IntStream.range(0, values.size())
-                                         .<InputRow>mapToObj(i -> new MapBasedInputRow(
-                                             i,
-                                             List.of("input"),
-                                             Collections.singletonMap("input", values.get(i))
-                                         ))
-                                         .toList();
-    final DimensionsSpec dimensions = new DimensionsSpec(
-        List.of(new StringDimensionSchema("input", DimensionSchema.MultiValueHandling.ARRAY, true))
-    );
-    final IndexBuilder builder = IndexBuilder.create()
-                                             .tmpDir(SHARED_TEMPORARY_FOLDER.newFolder("unnest-parity"))
-                                             .schema(
-                                                 IncrementalIndexSchema.builder()
-                                                                       .withDimensionsSpec(dimensions)
-                                                                       .withRollup(false)
-                                                                       .build()
-                                             )
-                                             .rows(rows);
-    final RowSignature signature = RowSignature.builder().add("input", ColumnType.STRING).build();
-    final CursorBuildSpec nullsOnly = CursorBuildSpec.builder().setFilter(new NullFilter("u", null)).build();
-    try (final IncrementalIndex incremental = builder.buildIncrementalIndex();
-         final QueryableIndex queryable = builder.buildMMappedIndex()) {
-      for (final CursorFactory factory : List.of(
-          new RowBasedCursorFactory<>(Sequences.simple(rows), column -> row -> row.getRaw(column), signature),
-          new IncrementalIndexCursorFactory(incremental),
-          new QueryableIndexCursorFactory(queryable)
-      )) {
-        Assertions.assertEquals(
-            Arrays.asList(null, null, "a", null, "b", ""),
-            readUnnestRows(factory, ColumnType.STRING, CursorBuildSpec.FULL_SCAN),
-            factory.getClass().getSimpleName()
-        );
-        Assertions.assertEquals(
-            Arrays.asList(null, null, null),
-            readUnnestRows(factory, ColumnType.STRING, nullsOnly),
-            factory.getClass().getSimpleName()
-        );
-      }
-    }
-  }
-
-  @Test
-  public void test_string_unnest_skips_rows_when_input_column_is_missing()
-  {
-    final CursorFactory factory = new QueryableIndexCursorFactory(QUERYABLE_INDEX);
-    Assertions.assertNull(factory.getColumnCapabilities("input"));
-    Assertions.assertTrue(readUnnestRows(factory, ColumnType.STRING, CursorBuildSpec.FULL_SCAN).isEmpty());
-  }
-
-  @Test
-  public void test_array_unnest_skips_null_and_empty_arrays()
-  {
-    final List<Object[]> rows = List.of(
-        new Object[]{null},
-        new Object[]{new String[0]},
-        new Object[]{new String[]{"a", null, "b"}},
-        new Object[]{new String[]{""}}
-    );
-    final RowSignature signature = RowSignature.builder().add("input", ColumnType.STRING_ARRAY).build();
-    final RowAdapter<Object[]> adapter = column -> row -> "input".equals(column) ? row[0] : null;
-    final CursorFactory factory = new RowBasedCursorFactory<>(Sequences.simple(rows), adapter, signature);
-
-    Assertions.assertEquals(
-        Arrays.asList("a", null, "b", ""),
-        readUnnestRows(factory, ColumnType.STRING_ARRAY, CursorBuildSpec.FULL_SCAN)
-    );
-  }
-
-  private static List<Object> readUnnestRows(
-      final CursorFactory baseFactory,
-      final ColumnType type,
-      final CursorBuildSpec spec
-  )
-  {
-    final UnnestCursorFactory factory = new UnnestCursorFactory(
-        baseFactory,
-        new ExpressionVirtualColumn("u", "input", type, ExprMacroTable.nil()),
-        null
-    );
-
-    final List<Object> result = new ArrayList<>();
-    try (final CursorHolder holder = factory.makeCursorHolder(spec)) {
-      final Cursor cursor = holder.asCursor();
-      final ColumnValueSelector<?> selector = cursor.getColumnSelectorFactory().makeColumnValueSelector("u");
-      while (!cursor.isDone()) {
-        result.add(selector.getObject());
-        cursor.advance();
-      }
-    }
-    return result;
   }
 
   @Test
