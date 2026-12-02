@@ -170,10 +170,16 @@ public class UnnestCursorFactory implements CursorFactory
               unnestColumn
           );
         } else {
+          // Direct string dimensions emit one null when missing or empty, including on non-dictionary inputs
+          // such as row frames.
+          final boolean preserveNullOrEmptyRows = capabilities != null
+                                                  && capabilities.is(ValueType.STRING)
+                                                  && getUnnestInputIfDirectAccess(unnestColumn) != null;
           unnestCursor = new UnnestColumnValueSelectorCursor(
               cursor,
               cursor.getColumnSelectorFactory(),
-              unnestColumn
+              unnestColumn,
+              preserveNullOrEmptyRows
           );
         }
         return PostJoinCursor.wrap(

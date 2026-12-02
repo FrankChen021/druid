@@ -33,6 +33,7 @@ import org.apache.druid.query.dimension.DefaultDimensionSpec;
 import org.apache.druid.query.filter.DimFilter;
 import org.apache.druid.query.filter.EqualityFilter;
 import org.apache.druid.query.filter.Filter;
+import org.apache.druid.query.filter.NullFilter;
 import org.apache.druid.query.filter.RangeFilter;
 import org.apache.druid.query.filter.SelectorDimFilter;
 import org.apache.druid.query.filter.ValueMatcher;
@@ -164,6 +165,56 @@ public class UnnestCursorFactoryTest extends InitializedNullHandlingTest
   {
     CloseableUtils.closeAndSuppressExceptions(CLOSER, throwable -> {
     });
+  }
+
+  @Test
+  public void test_non_dictionary_string_unnest_preserves_null_and_empty_rows()
+  {
+    Assertions.assertEquals(
+        Arrays.asList(null, null, "a", null, "b", ""),
+        readUnnestRows(ColumnType.STRING, CursorBuildSpec.FULL_SCAN)
+    );
+    Assertions.assertEquals(
+        Arrays.asList(null, null, null),
+        readUnnestRows(ColumnType.STRING, CursorBuildSpec.builder().setFilter(new NullFilter("u", null)).build())
+    );
+  }
+
+  @Test
+  public void test_array_unnest_skips_null_and_empty_arrays()
+  {
+    Assertions.assertEquals(
+        Arrays.asList("a", null, "b", ""),
+        readUnnestRows(ColumnType.STRING_ARRAY, CursorBuildSpec.FULL_SCAN)
+    );
+  }
+
+  private static List<Object> readUnnestRows(final ColumnType type, final CursorBuildSpec spec)
+  {
+    final List<Object[]> rows = List.of(
+        new Object[]{null},
+        new Object[]{new String[0]},
+        new Object[]{new String[]{"a", null, "b"}},
+        new Object[]{new String[]{""}}
+    );
+    final RowSignature signature = RowSignature.builder().add("input", type).build();
+    final RowAdapter<Object[]> adapter = column -> row -> "input".equals(column) ? row[0] : null;
+    final UnnestCursorFactory factory = new UnnestCursorFactory(
+        new RowBasedCursorFactory<>(Sequences.simple(rows), adapter, signature),
+        new ExpressionVirtualColumn("u", "input", type, ExprMacroTable.nil()),
+        null
+    );
+
+    final List<Object> result = new ArrayList<>();
+    try (final CursorHolder holder = factory.makeCursorHolder(spec)) {
+      final Cursor cursor = holder.asCursor();
+      final ColumnValueSelector<?> selector = cursor.getColumnSelectorFactory().makeColumnValueSelector("u");
+      while (!cursor.isDone()) {
+        result.add(selector.getObject());
+        cursor.advance();
+      }
+    }
+    return result;
   }
 
   @Test
