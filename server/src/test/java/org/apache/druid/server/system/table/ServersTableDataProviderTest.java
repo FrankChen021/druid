@@ -38,20 +38,27 @@ import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 public class ServersTableDataProviderTest
 {
-  private static final int IS_LEADER = ServersTableDescriptor.ROW_SIGNATURE.indexOf("is_leader");
-  private static final int START_TIME = ServersTableDescriptor.ROW_SIGNATURE.indexOf("start_time");
-  private static final int LABELS = ServersTableDescriptor.ROW_SIGNATURE.indexOf("labels");
-  private static final int SERVER = ServersTableDescriptor.ROW_SIGNATURE.indexOf("server");
+  private static final int SERVER = ServersTableDescriptor.COL_SERVER.index;
+  private static final int IS_LEADER = ServersTableDescriptor.COL_IS_LEADER.index;
+  private static final int START_TIME = ServersTableDescriptor.COL_START_TIME.index;
+  private static final int LABELS = ServersTableDescriptor.COL_LABELS.index;
 
   private final DiscoveryDruidNode coordinator = new DiscoveryDruidNode(
       new DruidNode("coordinator", "localhost", false, 8081, null, null, true, false, Map.of("environment", "test")),
       NodeRole.COORDINATOR,
+      Map.of(),
+      DateTimes.of("2026-01-01")
+  );
+  private final DiscoveryDruidNode overlord = new DiscoveryDruidNode(
+      new DruidNode("overlord", "localhost", false, 8090, null, true, false),
+      NodeRole.OVERLORD,
       Map.of(),
       DateTimes.of("2026-01-01")
   );
@@ -63,20 +70,23 @@ public class ServersTableDataProviderTest
   @BeforeEach
   public void setUp()
   {
-    final DruidNodeDiscovery emptyDiscovery = Mockito.mock(DruidNodeDiscovery.class);
-    Mockito.when(emptyDiscovery.getAllNodes()).thenReturn(List.of());
-    final DruidNodeDiscovery coordinatorDiscovery = Mockito.mock(DruidNodeDiscovery.class);
-    Mockito.when(coordinatorDiscovery.getAllNodes()).thenReturn(List.of(coordinator));
+    // The discoveries are mocked before the provider is stubbed, since Mockito can't stub one mock while stubbing
+    // another.
+    final DruidNodeDiscovery emptyDiscovery = discovery(List.of());
+    final DruidNodeDiscovery coordinatorDiscovery = discovery(List.of(coordinator));
+    final DruidNodeDiscovery overlordDiscovery = discovery(List.of(overlord));
     final DruidNodeDiscoveryProvider discoveryProvider = Mockito.mock(DruidNodeDiscoveryProvider.class);
     Mockito.when(discoveryProvider.getForNodeRole(ArgumentMatchers.any())).thenReturn(emptyDiscovery);
     Mockito.when(discoveryProvider.getForNodeRole(NodeRole.COORDINATOR)).thenReturn(coordinatorDiscovery);
+    Mockito.when(discoveryProvider.getForNodeRole(NodeRole.OVERLORD)).thenReturn(overlordDiscovery);
 
     coordinatorClient = Mockito.mock(CoordinatorClient.class);
     Mockito.when(coordinatorClient.findCurrentLeader())
            .thenReturn(Futures.immediateFuture(URI.create("http://localhost:8081")));
     overlordClient = Mockito.mock(OverlordClient.class);
+    // Another Overlord leads, so this one isn't flagged as the leader.
     Mockito.when(overlordClient.findCurrentLeader())
-           .thenReturn(Futures.immediateFuture(URI.create("http://localhost:8090")));
+           .thenReturn(Futures.immediateFuture(URI.create("http://otherhost:8090")));
 
     provider = new ServersTableDataProvider(
         discoveryProvider,
@@ -94,14 +104,17 @@ public class ServersTableDataProviderTest
   @Test
   public void testOnlyColumnsReadAreComputed()
   {
-    final List<Object[]> rows = Lists.newArrayList(provider.getRows(List.of(), Set.of("server", "is_leader")));
+    final List<Object[]> rows = rows(columns(Set.of("server", "is_leader")), 512);
 
-    Assertions.assertEquals(1, rows.size());
-    final Object[] row = rows.get(0);
-    Assertions.assertEquals("localhost:8081", row[SERVER]);
-    Assertions.assertEquals(1L, row[IS_LEADER]);
-    Assertions.assertNull(row[START_TIME]);
-    Assertions.assertNull(row[LABELS]);
+    Assertions.assertEquals(2, rows.size());
+    Assertions.assertEquals("localhost:8081", rows.get(0)[SERVER]);
+    Assertions.assertEquals(1L, rows.get(0)[IS_LEADER]);
+    Assertions.assertEquals("localhost:8090", rows.get(1)[SERVER]);
+    Assertions.assertEquals(0L, rows.get(1)[IS_LEADER]);
+    for (final Object[] row : rows) {
+      Assertions.assertNull(row[START_TIME]);
+      Assertions.assertNull(row[LABELS]);
+    }
     Mockito.verify(coordinatorClient).findCurrentLeader();
     Mockito.verify(overlordClient).findCurrentLeader();
   }
@@ -113,14 +126,69 @@ public class ServersTableDataProviderTest
   @Test
   public void testColumnsNotReadAreNotComputed()
   {
-    final List<Object[]> rows = Lists.newArrayList(provider.getRows(List.of(), Set.of("server")));
+    final List<Object[]> rows = rows(columns(Set.of("server")), 512);
 
-    Assertions.assertEquals(1, rows.size());
-    final Object[] row = rows.get(0);
-    Assertions.assertEquals("localhost:8081", row[SERVER]);
-    Assertions.assertNull(row[IS_LEADER]);
-    Assertions.assertNull(row[START_TIME]);
-    Assertions.assertNull(row[LABELS]);
+    Assertions.assertEquals(2, rows.size());
+    for (final Object[] row : rows) {
+      Assertions.assertNotNull(row[SERVER]);
+      Assertions.assertNull(row[IS_LEADER]);
+      Assertions.assertNull(row[START_TIME]);
+      Assertions.assertNull(row[LABELS]);
+    }
     Mockito.verifyNoInteractions(coordinatorClient, overlordClient);
+  }
+
+  /**
+   * The provider refills one row group for each group of rows, and a query that reads every column gets the same rows
+   * however many rows a group holds.
+   * Each pass over the row groups discovers the servers again.
+   */
+  @Test
+  public void testRowGroupsOfOneRowHoldTheSameRows()
+  {
+    final SystemTableColumnSelection all = SystemTableColumnSelection.all(ServersTableDescriptor.ROW_SIGNATURE);
+    final List<Object[]> rows = rows(all, 512);
+
+    Assertions.assertEquals(2, rows.size());
+    Assertions.assertEquals("{\"environment\":\"test\"}", rows.get(0)[LABELS]);
+    Assertions.assertEquals(DateTimes.of("2026-01-01").toString(), rows.get(0)[START_TIME]);
+
+    final List<SystemTableRowGroup> groups = new ArrayList<>();
+    final List<Object[]> rowsOfOneRowGroups = new ArrayList<>();
+    for (final SystemTableRowGroup group : provider.getRowGroups(List.of(), all, 1)) {
+      Assertions.assertEquals(1, group.size());
+      groups.add(group);
+      final Object[] row = new Object[ServersTableDescriptor.ROW_SIGNATURE.size()];
+      for (int column = 0; column < row.length; column++) {
+        row[column] = group.get(column, 0);
+      }
+      rowsOfOneRowGroups.add(row);
+    }
+    Assertions.assertEquals(2, groups.size());
+    Assertions.assertSame(groups.get(0), groups.get(1));
+    for (int i = 0; i < rows.size(); i++) {
+      Assertions.assertArrayEquals(rows.get(i), rowsOfOneRowGroups.get(i));
+    }
+  }
+
+  private List<Object[]> rows(final SystemTableColumnSelection columns, final int maxRows)
+  {
+    return Lists.newArrayList(SystemTableRowGroup.toRows(provider.getRowGroups(List.of(), columns, maxRows), columns));
+  }
+
+  private static DruidNodeDiscovery discovery(final List<DiscoveryDruidNode> nodes)
+  {
+    final DruidNodeDiscovery discovery = Mockito.mock(DruidNodeDiscovery.class);
+    Mockito.when(discovery.getAllNodes()).thenReturn(nodes);
+    return discovery;
+  }
+
+  private static SystemTableColumnSelection columns(final Set<String> queriedColumns)
+  {
+    return SystemTableColumnSelection.of(
+        ServersTableDescriptor.ROW_SIGNATURE,
+        queriedColumns,
+        new ServersTableDescriptor().getAuthorizationColumns()
+    );
   }
 }
