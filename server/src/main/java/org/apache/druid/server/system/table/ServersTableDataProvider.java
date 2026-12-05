@@ -44,7 +44,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -87,12 +86,12 @@ public class ServersTableDataProvider implements SystemTableDataProvider
    * formatted. {@code sys.servers} is authorized with STATE READ, which reads no column.
    */
   @Override
-  public Iterable<Object[]> getRows(final List<Filter> filters, @Nullable final Set<String> columns)
+  public Iterable<Object[]> getRows(final List<Filter> filters, final SystemTableColumns columns)
   {
     final Projection projection = new Projection(
-        isRead(columns, "is_leader"),
-        isRead(columns, "labels"),
-        isRead(columns, "start_time")
+        columns.isRead("is_leader"),
+        columns.isRead("labels"),
+        columns.isRead("start_time")
     );
     final String coordinatorLeader = projection.readLeader ? findLeader(coordinatorClient.findCurrentLeader()) : "";
     final String overlordLeader = projection.readLeader ? findLeader(overlordClient.findCurrentLeader()) : "";
@@ -243,11 +242,6 @@ public class ServersTableDataProvider implements SystemTableDataProvider
   private String toJsonOrNull(final DruidNode node)
   {
     return node.getLabels() == null ? null : JacksonUtils.writeValueAsString(jsonMapper, node.getLabels());
-  }
-
-  private static boolean isRead(@Nullable final Set<String> columns, final String column)
-  {
-    return columns == null || columns.contains(column);
   }
 
   private static Long isLeader(final DiscoveryDruidNode discoveryDruidNode, final String leader)

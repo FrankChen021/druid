@@ -94,7 +94,7 @@ public class ServersTableDataProviderTest
   @Test
   public void testOnlyColumnsReadAreComputed()
   {
-    final List<Object[]> rows = Lists.newArrayList(provider.getRows(List.of(), Set.of("server", "is_leader")));
+    final List<Object[]> rows = Lists.newArrayList(provider.getRows(List.of(), columns(Set.of("server", "is_leader"))));
 
     Assertions.assertEquals(1, rows.size());
     final Object[] row = rows.get(0);
@@ -113,7 +113,7 @@ public class ServersTableDataProviderTest
   @Test
   public void testColumnsNotReadAreNotComputed()
   {
-    final List<Object[]> rows = Lists.newArrayList(provider.getRows(List.of(), Set.of("server")));
+    final List<Object[]> rows = Lists.newArrayList(provider.getRows(List.of(), columns(Set.of("server"))));
 
     Assertions.assertEquals(1, rows.size());
     final Object[] row = rows.get(0);
@@ -122,5 +122,14 @@ public class ServersTableDataProviderTest
     Assertions.assertNull(row[START_TIME]);
     Assertions.assertNull(row[LABELS]);
     Mockito.verifyNoInteractions(coordinatorClient, overlordClient);
+  }
+
+  private static SystemTableColumns columns(final Set<String> queriedColumns)
+  {
+    return SystemTableColumns.of(
+        ServersTableDescriptor.ROW_SIGNATURE,
+        queriedColumns,
+        new ServersTableDescriptor().getAuthorizationColumns()
+    );
   }
 }

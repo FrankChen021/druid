@@ -70,6 +70,7 @@ import org.apache.druid.server.system.table.ServerSegmentsTableDescriptor;
 import org.apache.druid.server.system.table.ServersTableDataProvider;
 import org.apache.druid.server.system.table.ServersTableDescriptor;
 import org.apache.druid.server.system.table.SystemTableAuthorization;
+import org.apache.druid.server.system.table.SystemTableColumns;
 import org.apache.druid.server.system.table.SystemTableRowAuthorizer;
 import org.apache.druid.sql.calcite.planner.PlannerConfig;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
@@ -485,7 +486,10 @@ public class SystemSchema extends AbstractTableSchema
     public Enumerable<Object[]> scan(DataContext root)
     {
       checkStateReadAccessForServers(authenticationResult, authorizerMapper);
-      return Linq4j.asEnumerable(rowsProvider.getRows(Collections.emptyList(), null));
+      return Linq4j.asEnumerable(rowsProvider.getRows(
+          Collections.emptyList(),
+          SystemTableColumns.all(ServersTableDescriptor.ROW_SIGNATURE)
+      ));
     }
   }
 
