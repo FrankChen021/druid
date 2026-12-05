@@ -109,13 +109,35 @@ public class ServerInjectorBuilder
     ServiceInjectorBuilder serviceBuilder = (ServiceInjectorBuilder) new ServiceInjectorBuilder(coreBuilder).addAll(
         Iterables.concat(
             // bind nodeRoles for the new injector as well
-            ImmutableList.of(registerNodeRoleModule),
+            ImmutableList.<Module>of(
+                registerNodeRoleModule,
+                binder -> binder.bind(StartupInjector.class).toInstance(new StartupInjector(baseInjector))
+            ),
             modules
         )
     );
 
     // Override again with extensions.
     return new ExtensionInjectorBuilder(serviceBuilder).build();
+  }
+
+  /**
+   * Holds the startup injector, which is not a parent of the server injector, so that the configurations it provides,
+   * such as those used to load extensions, can be inspected.
+   */
+  public static class StartupInjector
+  {
+    private final Injector injector;
+
+    public StartupInjector(final Injector injector)
+    {
+      this.injector = injector;
+    }
+
+    public Injector getInjector()
+    {
+      return injector;
+    }
   }
 
   public static Module registerNodeRoleModule(Set<NodeRole> nodeRoles)
