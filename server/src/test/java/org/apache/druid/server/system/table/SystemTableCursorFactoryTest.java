@@ -207,7 +207,7 @@ public class SystemTableCursorFactoryTest
     final SystemTableDataProvider provider = new SystemTableDataProvider()
     {
       @Override
-      public Iterable<Object[]> getRows(final List<Filter> filters, @Nullable final Set<String> columns)
+      public Iterable<Object[]> getRows(final List<Filter> filters, final SystemTableColumns columns)
       {
         throw new AssertionError("The cursor factory must pass the query context");
       }
@@ -215,7 +215,7 @@ public class SystemTableCursorFactoryTest
       @Override
       public Iterable<Object[]> getRows(
           final List<Filter> filters,
-          @Nullable final Set<String> columns,
+          final SystemTableColumns columns,
           final QueryContext context
       )
       {
@@ -225,7 +225,7 @@ public class SystemTableCursorFactoryTest
     };
 
     readTaskIds(
-        new SystemTableCursorFactory(provider, SIGNATURE, SystemTableAccess.ALL_ROWS),
+        new SystemTableCursorFactory(provider, SIGNATURE, Set.of(), SystemTableAccess.ALL_ROWS),
         CursorBuildSpec.builder().setQueryContext(queryContext).build()
     );
 
