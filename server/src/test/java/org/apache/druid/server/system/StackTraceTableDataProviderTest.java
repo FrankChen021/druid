@@ -66,7 +66,7 @@ public class StackTraceTableDataProviderTest
   @Test
   public void testReturnsOwnRowsWithoutServerFilter()
   {
-    final List<Object[]> rows = toRows(provider().getRows(List.of()));
+    final List<Object[]> rows = toRows(provider().getRows(List.of(), null));
 
     Assertions.assertFalse(rows.isEmpty());
     Assertions.assertEquals("localhost:8080", rows.get(0)[0]);
@@ -76,7 +76,7 @@ public class StackTraceTableDataProviderTest
   public void testReturnsStackRowsWithNodeMetadata()
   {
     final StackTraceTableDataProvider provider = provider();
-    final List<Object[]> rows = toRows(provider.getRows(SELF_SERVER_FILTER));
+    final List<Object[]> rows = toRows(provider.getRows(SELF_SERVER_FILTER, null));
 
     Assertions.assertFalse(rows.isEmpty());
     final Object[] row = rows.get(0);
@@ -91,6 +91,49 @@ public class StackTraceTableDataProviderTest
     Assertions.assertNull(row[16]);
   }
 
+  /**
+   * Columns that the query doesn't read are left null, so the provider skips the thread dump's costly parts: stack
+   * frames and locks, deadlock detection, per-thread CPU times, and formatting the node roles and collection time.
+   */
+  @Test
+  public void testSkipsColumnsTheQueryDoesNotRead()
+  {
+    final List<Object[]> rows = toRows(provider().getRows(SELF_SERVER_FILTER, Set.of("thread_id", "thread_name")));
+
+    Assertions.assertFalse(rows.isEmpty());
+    for (final Object[] row : rows) {
+      Assertions.assertEquals("localhost:8080", row[0]);
+      Assertions.assertInstanceOf(Long.class, row[4]);
+      Assertions.assertInstanceOf(String.class, row[5]);
+      Assertions.assertNull(row[2], "node_roles");
+      Assertions.assertNull(row[3], "collected_at");
+      Assertions.assertNull(row[9], "cpu_time_ns");
+      Assertions.assertNull(row[10], "user_cpu_time_ns");
+      Assertions.assertNull(row[14], "is_deadlocked");
+      Assertions.assertNull(row[15], "stack");
+    }
+  }
+
+  /**
+   * A column the query reads is computed, even when the query reads no other costly column.
+   */
+  @Test
+  public void testComputesColumnsTheQueryReads()
+  {
+    final List<Object[]> rows = toRows(
+        provider().getRows(SELF_SERVER_FILTER, Set.of("node_roles", "collected_at", "is_deadlocked", "stack"))
+    );
+
+    Assertions.assertFalse(rows.isEmpty());
+    final Object[] row = rows.get(0);
+    Assertions.assertEquals("[coordinator, overlord]", row[2]);
+    Assertions.assertNotNull(row[3]);
+    Assertions.assertInstanceOf(Long.class, row[14]);
+    Assertions.assertNull(row[9], "cpu_time_ns");
+    Assertions.assertTrue(rows.stream().allMatch(thread -> thread[15] instanceof String));
+    Assertions.assertTrue(rows.stream().anyMatch(thread -> ((String) thread[15]).contains("\n\tat ")));
+  }
+
   @Test
   public void testAppliesServerServiceNameAndInFilters()
   {
@@ -98,14 +141,15 @@ public class StackTraceTableDataProviderTest
     final Filter wrongServer = new SelectorFilter("server", "other:8080");
     final Filter wrongService = new EqualityFilter("service_name", ColumnType.STRING, "broker", null);
 
-    Assertions.assertTrue(toRows(provider.getRows(List.of(wrongServer))).isEmpty());
+    Assertions.assertTrue(toRows(provider.getRows(List.of(wrongServer), null)).isEmpty());
     Assertions.assertTrue(
-        toRows(provider.getRows(List.of(SELF_SERVER_FILTER.get(0), wrongService))).isEmpty()
+        toRows(provider.getRows(List.of(SELF_SERVER_FILTER.get(0), wrongService), null)).isEmpty()
     );
     Assertions.assertFalse(
         toRows(
             provider.getRows(
-                List.of(new InDimFilter("server", List.of("other:8080", "localhost:8080"), null))
+                List.of(new InDimFilter("server", List.of("other:8080", "localhost:8080"), null)),
+                null
             )
         ).isEmpty()
     );
@@ -120,7 +164,8 @@ public class StackTraceTableDataProviderTest
                         List.of("localhost:8080", "other:8080"),
                         null
                     )
-                )
+                ),
+                null
             )
         ).isEmpty()
     );
@@ -135,7 +180,8 @@ public class StackTraceTableDataProviderTest
                         )
                     ),
                     new SelectorFilter("service_name", "coordinator")
-                )
+                ),
+                null
             )
         ).isEmpty()
     );
@@ -148,6 +194,7 @@ public class StackTraceTableDataProviderTest
     final List<Object[]> rows = toRows(
         provider.getRows(
             SELF_SERVER_FILTER,
+            null,
             QueryContext.of(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH, 10)
         )
     );
@@ -168,6 +215,7 @@ public class StackTraceTableDataProviderTest
         BadQueryContextException.class,
         () -> provider().getRows(
             List.of(new SelectorFilter("server", "other:8080")),
+            null,
             QueryContext.of(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH, 1001)
         )
     );
@@ -178,7 +226,7 @@ public class StackTraceTableDataProviderTest
   public void testCollectsCurrentThreadWithoutThreadInfoTruncation()
   {
     final Object[] currentThread = findThreadRow(
-        toRows(provider().getRows(SELF_SERVER_FILTER)),
+        toRows(provider().getRows(SELF_SERVER_FILTER, null)),
         Thread.currentThread().threadId()
     );
     Assertions.assertNotNull(currentThread);
@@ -219,7 +267,7 @@ public class StackTraceTableDataProviderTest
       }
 
       final Object[] thread = findThreadRow(
-          toRows(provider().getRows(SELF_SERVER_FILTER)),
+          toRows(provider().getRows(SELF_SERVER_FILTER, null)),
           waitingThread.threadId()
       );
       Assertions.assertNotNull(thread);
@@ -258,7 +306,7 @@ public class StackTraceTableDataProviderTest
       awaitState(lockingThread, State.WAITING);
 
       final Object[] thread = findThreadRow(
-          toRows(provider().getRows(SELF_SERVER_FILTER)),
+          toRows(provider().getRows(SELF_SERVER_FILTER, null)),
           lockingThread.threadId()
       );
       Assertions.assertNotNull(thread);
@@ -294,7 +342,7 @@ public class StackTraceTableDataProviderTest
     synchronized (monitor) {
       blockedThread.start();
       awaitState(blockedThread, State.BLOCKED);
-      thread = findThreadRow(toRows(provider().getRows(SELF_SERVER_FILTER)), blockedThread.threadId());
+      thread = findThreadRow(toRows(provider().getRows(SELF_SERVER_FILTER, null)), blockedThread.threadId());
     }
     blockedThread.join(TimeUnit.SECONDS.toMillis(5));
 
@@ -352,7 +400,7 @@ public class StackTraceTableDataProviderTest
       Assertions.assertEquals(1, threadInfo.getLockedSynchronizers().length);
 
       final Object[] thread = findThreadRow(
-          toRows(provider().getRows(SELF_SERVER_FILTER)),
+          toRows(provider().getRows(SELF_SERVER_FILTER, null)),
           lockingThread.threadId()
       );
       Assertions.assertNotNull(thread);
@@ -389,7 +437,7 @@ public class StackTraceTableDataProviderTest
     }
     Assumptions.assumeFalse(threadIdsWithoutFrames.isEmpty(), "No thread without frames in this JVM");
 
-    final List<Object[]> rows = toRows(provider().getRows(SELF_SERVER_FILTER));
+    final List<Object[]> rows = toRows(provider().getRows(SELF_SERVER_FILTER, null));
     boolean found = false;
     for (final long threadId : threadIdsWithoutFrames) {
       final Object[] thread = findThreadRow(rows, threadId);
