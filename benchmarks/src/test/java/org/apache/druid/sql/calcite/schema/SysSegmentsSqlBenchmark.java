@@ -118,9 +118,10 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Compares Bindable and native execution of the Web Console datasource-tab query over 500,000 segments. Filtered
- * workloads also include a native control that disables provider pushdown while preserving the residual query filter,
- * isolating the amount of work avoided by pushdown.
+ * Compares Bindable and native execution of the Web Console datasource-tab query over 500,000 segments, and of a
+ * COUNT(*) over them.
+ * Filtered workloads also include a native control that disables provider pushdown while preserving the residual query
+ * filter, isolating the amount of work avoided by pushdown.
  */
 @State(Scope.Benchmark)
 @Fork(
@@ -152,17 +153,24 @@ public class SysSegmentsSqlBenchmark
 
   public enum Workload
   {
-    ALL_DATASOURCES("", NUM_DATASOURCES),
-    SINGLE_DATASOURCE_EQUALS("WHERE datasource = 'datasource_0'\n", 1),
-    MULTI_DATASOURCE_IN("WHERE datasource IN ('datasource_0', 'datasource_1', 'datasource_2')\n", 3),
-    SEGMENT_ID_EQUALS("WHERE segment_id = '" + FIRST_SEGMENT_ID + "'\n", 1);
+    ALL_DATASOURCES(SQL_PREFIX + SQL_SUFFIX, NUM_DATASOURCES),
+    SINGLE_DATASOURCE_EQUALS(SQL_PREFIX + "WHERE datasource = 'datasource_0'\n" + SQL_SUFFIX, 1),
+    MULTI_DATASOURCE_IN(
+        SQL_PREFIX + "WHERE datasource IN ('datasource_0', 'datasource_1', 'datasource_2')\n" + SQL_SUFFIX,
+        3
+    ),
+    SEGMENT_ID_EQUALS(SQL_PREFIX + "WHERE segment_id = '" + FIRST_SEGMENT_ID + "'\n" + SQL_SUFFIX, 1),
+    /**
+     * Counts every segment, which reads no column of the table, so no column has to be converted or serialized.
+     */
+    COUNT_ALL("SELECT COUNT(*) FROM sys.segments", 1);
 
-    private final String filterClause;
+    private final String sql;
     private final int expectedResultRows;
 
-    Workload(final String filterClause, final int expectedResultRows)
+    Workload(final String sql, final int expectedResultRows)
     {
-      this.filterClause = filterClause;
+      this.sql = sql;
       this.expectedResultRows = expectedResultRows;
     }
   }
@@ -543,7 +551,7 @@ public class SysSegmentsSqlBenchmark
 
     final DruidPlanner planner = plannerFactory.createPlannerForTesting(
         engine,
-        SQL_PREFIX + workload.filterClause + SQL_SUFFIX,
+        workload.sql,
         context
     );
     try {
