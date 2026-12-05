@@ -175,7 +175,7 @@ public class ServerPropertiesTableDataProviderTest
 
   private static List<Object[]> rows(final ServerPropertiesTableDataProvider supplier, final Filter filter)
   {
-    return toRows(supplier.getRows(List.of(filter), null));
+    return toRows(supplier.getRows(List.of(filter), ALL_COLUMNS));
   }
 
   /**
@@ -193,16 +193,13 @@ public class ServerPropertiesTableDataProviderTest
         new SensitiveProperties(new DruidServerConfig(null, null), null)
     );
 
-    final List<Object[]> rows = toRows(
-        supplier.getRows(List.of(new EqualityFilter("server", ColumnType.STRING, "localhost:9088", null)), null)
-    );
+    final List<Object[]> rows =
+        rows(supplier, new EqualityFilter("server", ColumnType.STRING, "localhost:9088", null));
     Assertions.assertEquals(1, rows.size());
     Assertions.assertEquals("localhost:9088", rows.getFirst()[0]);
     Assertions.assertEquals(NodeAttribute.HOST_AND_PORT.getValue(tlsNode), rows.getFirst()[0]);
     Assertions.assertTrue(
-        toRows(
-            supplier.getRows(List.of(new EqualityFilter("server", ColumnType.STRING, "localhost:8888", null)), null)
-        ).isEmpty()
+        rows(supplier, new EqualityFilter("server", ColumnType.STRING, "localhost:8888", null)).isEmpty()
     );
   }
 

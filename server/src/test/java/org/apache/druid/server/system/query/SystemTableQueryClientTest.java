@@ -419,7 +419,7 @@ public class SystemTableQueryClientTest
     final ServerPropertiesTableDescriptor descriptor = new ServerPropertiesTableDescriptor();
     final ScanQuery query = Druids.ScanQueryBuilder.copy(query(descriptor, Collections.emptyMap()))
                                                    .columns("property")
-                                                   .filters(new SelectorDimFilter("service_name", "druid/broker", null))
+                                                   .filters(new SelectorDimFilter("service_name", "broker-service", null))
                                                    .build();
     final AtomicReference<ScanQuery> nodeQuery = new AtomicReference<>();
     final TestClient client = makeClient(
@@ -433,7 +433,7 @@ public class SystemTableQueryClientTest
                   new ScanResultValue(
                       null,
                       List.of("property", "service_name"),
-                      List.of((Object) new Object[]{"druid.host", "druid/broker"})
+                      List.of((Object) new Object[]{"druid.host", "broker-service"})
                   )
               )
           );
@@ -444,7 +444,7 @@ public class SystemTableQueryClientTest
 
     Assertions.assertEquals(List.of("service_name", "property"), nodeQuery.get().getColumns());
     Assertions.assertArrayEquals(
-        new Object[]{null, "druid/broker", null, "druid.host", null, null},
+        new Object[]{null, "broker-service", null, "druid.host", null, null},
         (Object[]) ((List<?>) results.get(0).getEvents()).get(0)
     );
   }
@@ -474,6 +474,23 @@ public class SystemTableQueryClientTest
 
     Assertions.assertEquals(List.of("server", "property"), captureNodeQuery(descriptor, query).getColumns());
     Assertions.assertEquals(List.of("server"), captureNodeQuery(plainDescriptor, countQuery).getColumns());
+  }
+
+  /**
+   * A {@code sys.stack_trace} query, as SQL plans {@code SELECT thread_name FROM sys.stack_trace WHERE server = ...},
+   * sends each node only the columns it reads.
+   * The node then skips the costly columns, such as {@code stack}, that the query doesn't read.
+   */
+  @Test
+  public void testStackTraceNodeScansReadOnlyQueriedColumns()
+  {
+    final StackTraceTableDescriptor descriptor = new StackTraceTableDescriptor();
+    final ScanQuery query = Druids.ScanQueryBuilder.copy(query(descriptor, Collections.emptyMap()))
+                                                   .columns("thread_name")
+                                                   .filters(new SelectorDimFilter("server", "localhost:8082", null))
+                                                   .build();
+
+    Assertions.assertEquals(List.of("server", "thread_name"), captureNodeQuery(descriptor, query).getColumns());
   }
 
   /**
