@@ -31,6 +31,8 @@ import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.filter.SelectorFilter;
 import org.apache.druid.server.DruidNode;
 import org.apache.druid.server.system.table.StackTraceTableDataProvider;
+import org.apache.druid.server.system.table.StackTraceTableDescriptor;
+import org.apache.druid.server.system.table.SystemTableColumns;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -50,6 +52,7 @@ import java.util.concurrent.locks.ReentrantLock;
 public class StackTraceTableDataProviderTest
 {
   private static final List<Filter> SELF_SERVER_FILTER = List.of(new SelectorFilter("server", "localhost:8080"));
+  private static final SystemTableColumns ALL_COLUMNS = SystemTableColumns.all(StackTraceTableDescriptor.ROW_SIGNATURE);
 
   @Test
   public void testAdvertisesServerAndServiceNamePushdownColumns()
@@ -64,7 +67,7 @@ public class StackTraceTableDataProviderTest
   @Test
   public void testReturnsOwnRowsWithNodeMetadataWithoutServerFilter()
   {
-    final List<Object[]> rows = toRows(provider().getRows(List.of(), null));
+    final List<Object[]> rows = toRows(provider().getRows(List.of(), ALL_COLUMNS));
 
     Assertions.assertFalse(rows.isEmpty());
     final Object[] row = rows.get(0);
@@ -86,7 +89,7 @@ public class StackTraceTableDataProviderTest
   @Test
   public void testSkipsColumnsTheQueryDoesNotRead()
   {
-    final List<Object[]> rows = toRows(provider().getRows(SELF_SERVER_FILTER, Set.of("thread_id", "thread_name")));
+    final List<Object[]> rows = toRows(provider().getRows(SELF_SERVER_FILTER, columns("thread_id", "thread_name")));
 
     Assertions.assertFalse(rows.isEmpty());
     for (final Object[] row : rows) {
@@ -109,7 +112,7 @@ public class StackTraceTableDataProviderTest
   public void testComputesColumnsTheQueryReads()
   {
     final List<Object[]> rows = toRows(
-        provider().getRows(SELF_SERVER_FILTER, Set.of("node_roles", "collected_at", "is_deadlocked", "stack"))
+        provider().getRows(SELF_SERVER_FILTER, columns("node_roles", "collected_at", "is_deadlocked", "stack"))
     );
 
     Assertions.assertFalse(rows.isEmpty());
@@ -134,9 +137,11 @@ public class StackTraceTableDataProviderTest
     final Filter wrongService = new EqualityFilter("service_name", ColumnType.STRING, "broker", null);
     final Filter serverIn = new InDimFilter("server", List.of("other:8080", "localhost:8080"), null);
 
-    Assertions.assertTrue(toRows(provider.getRows(List.of(wrongServer), null)).isEmpty());
-    Assertions.assertTrue(toRows(provider.getRows(List.of(SELF_SERVER_FILTER.get(0), wrongService), null)).isEmpty());
-    Assertions.assertFalse(toRows(provider.getRows(List.of(serverIn), null)).isEmpty());
+    Assertions.assertTrue(toRows(provider.getRows(List.of(wrongServer), ALL_COLUMNS)).isEmpty());
+    Assertions.assertTrue(
+        toRows(provider.getRows(List.of(SELF_SERVER_FILTER.get(0), wrongService), ALL_COLUMNS)).isEmpty()
+    );
+    Assertions.assertFalse(toRows(provider.getRows(List.of(serverIn), ALL_COLUMNS)).isEmpty());
   }
 
   @Test
@@ -146,7 +151,7 @@ public class StackTraceTableDataProviderTest
     final List<Object[]> rows = toRows(
         provider.getRows(
             SELF_SERVER_FILTER,
-            null,
+            ALL_COLUMNS,
             QueryContext.of(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH, 10)
         )
     );
@@ -168,7 +173,7 @@ public class StackTraceTableDataProviderTest
         BadQueryContextException.class,
         () -> provider().getRows(
             List.of(new SelectorFilter("server", "other:8080")),
-            null,
+            ALL_COLUMNS,
             QueryContext.of(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH, 1001)
         )
     );
@@ -179,7 +184,7 @@ public class StackTraceTableDataProviderTest
   public void testCollectsCurrentThreadWithoutThreadInfoTruncation()
   {
     final Object[] currentThread = findThreadRow(
-        toRows(provider().getRows(SELF_SERVER_FILTER, null)),
+        toRows(provider().getRows(SELF_SERVER_FILTER, ALL_COLUMNS)),
         Thread.currentThread().threadId()
     );
     Assertions.assertNotNull(currentThread);
@@ -220,7 +225,7 @@ public class StackTraceTableDataProviderTest
       }
 
       final Object[] thread = findThreadRow(
-          toRows(provider().getRows(SELF_SERVER_FILTER, null)),
+          toRows(provider().getRows(SELF_SERVER_FILTER, ALL_COLUMNS)),
           waitingThread.threadId()
       );
       Assertions.assertNotNull(thread);
@@ -259,7 +264,7 @@ public class StackTraceTableDataProviderTest
       awaitState(lockingThread, State.WAITING);
 
       final Object[] thread = findThreadRow(
-          toRows(provider().getRows(SELF_SERVER_FILTER, null)),
+          toRows(provider().getRows(SELF_SERVER_FILTER, ALL_COLUMNS)),
           lockingThread.threadId()
       );
       Assertions.assertNotNull(thread);
@@ -295,7 +300,7 @@ public class StackTraceTableDataProviderTest
     synchronized (monitor) {
       blockedThread.start();
       awaitState(blockedThread, State.BLOCKED);
-      thread = findThreadRow(toRows(provider().getRows(SELF_SERVER_FILTER, null)), blockedThread.threadId());
+      thread = findThreadRow(toRows(provider().getRows(SELF_SERVER_FILTER, ALL_COLUMNS)), blockedThread.threadId());
     }
     blockedThread.join(TimeUnit.SECONDS.toMillis(5));
 
@@ -353,7 +358,7 @@ public class StackTraceTableDataProviderTest
       Assertions.assertEquals(1, threadInfo.getLockedSynchronizers().length);
 
       final Object[] thread = findThreadRow(
-          toRows(provider().getRows(SELF_SERVER_FILTER, null)),
+          toRows(provider().getRows(SELF_SERVER_FILTER, ALL_COLUMNS)),
           lockingThread.threadId()
       );
       Assertions.assertNotNull(thread);
@@ -390,7 +395,7 @@ public class StackTraceTableDataProviderTest
     }
     Assumptions.assumeFalse(threadIdsWithoutFrames.isEmpty(), "No thread without frames in this JVM");
 
-    final List<Object[]> rows = toRows(provider().getRows(SELF_SERVER_FILTER, null));
+    final List<Object[]> rows = toRows(provider().getRows(SELF_SERVER_FILTER, ALL_COLUMNS));
     boolean found = false;
     for (final long threadId : threadIdsWithoutFrames) {
       final Object[] thread = findThreadRow(rows, threadId);
@@ -443,6 +448,11 @@ public class StackTraceTableDataProviderTest
     catch (InterruptedException e) {
       Thread.currentThread().interrupt();
     }
+  }
+
+  private static SystemTableColumns columns(final String... columns)
+  {
+    return SystemTableColumns.of(StackTraceTableDescriptor.ROW_SIGNATURE, Set.of(columns), Set.of());
   }
 
   private static StackTraceTableDataProvider provider()

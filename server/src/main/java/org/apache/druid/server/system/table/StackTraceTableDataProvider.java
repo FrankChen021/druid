@@ -81,7 +81,7 @@ public class StackTraceTableDataProvider implements SystemTableDataProvider
   }
 
   @Override
-  public Iterable<Object[]> getRows(final List<Filter> filters, @Nullable final Set<String> columns)
+  public Iterable<Object[]> getRows(final List<Filter> filters, final SystemTableColumns columns)
   {
     return getRows(filters, columns, QueryContext.empty());
   }
@@ -90,12 +90,12 @@ public class StackTraceTableDataProvider implements SystemTableDataProvider
    * Returns this service's threads, computing only the columns that the query reads. The columns that cost the most
    * are skipped when unread: {@code stack}, which needs every thread's frames and locks, {@code is_deadlocked}, which
    * needs deadlock detection, the two CPU time columns, which need one call per thread, and {@code node_roles} and
-   * {@code collected_at}, which are formatted. The row authorizer reads no column, so every column can be skipped.
+   * {@code collected_at}, which are formatted. The row authorizer reads no column, so no column must be filled.
    */
   @Override
   public Iterable<Object[]> getRows(
       final List<Filter> filters,
-      @Nullable final Set<String> columns,
+      final SystemTableColumns columns,
       final QueryContext queryContext
   )
   {
@@ -108,18 +108,10 @@ public class StackTraceTableDataProvider implements SystemTableDataProvider
       return Collections.emptyList();
     }
 
-    final String nodeRoles = reads(columns, NODE_ROLES_COLUMN)
+    final String nodeRoles = columns.isRead(NODE_ROLES_COLUMN)
                              ? selfNodeRoles.stream().map(NodeRole::getJsonName).sorted().toList().toString()
                              : null;
     return collectRows(server, selfNode.getServiceName(), nodeRoles, maxStackTraceFrameDepth, columns);
-  }
-
-  /**
-   * Whether the query reads the column, given the columns it reads, or null if it may read every column.
-   */
-  private static boolean reads(@Nullable final Set<String> columns, final String column)
-  {
-    return columns == null || columns.contains(column);
   }
 
   private static List<Object[]> collectRows(
@@ -127,16 +119,16 @@ public class StackTraceTableDataProvider implements SystemTableDataProvider
       final String serviceName,
       @Nullable final String nodeRoles,
       final int maxStackTraceFrameDepth,
-      @Nullable final Set<String> columns
+      final SystemTableColumns columns
   )
   {
-    final boolean readsStack = reads(columns, STACK_COLUMN);
-    final boolean readsCpuTime = reads(columns, CPU_TIME_COLUMN);
-    final boolean readsUserCpuTime = reads(columns, USER_CPU_TIME_COLUMN);
-    final String collectedAt = reads(columns, COLLECTED_AT_COLUMN) ? DateTimes.nowUtc().toString() : null;
+    final boolean readsStack = columns.isRead(STACK_COLUMN);
+    final boolean readsCpuTime = columns.isRead(CPU_TIME_COLUMN);
+    final boolean readsUserCpuTime = columns.isRead(USER_CPU_TIME_COLUMN);
+    final String collectedAt = columns.isRead(COLLECTED_AT_COLUMN) ? DateTimes.nowUtc().toString() : null;
     final ThreadMXBean threadMxBean = ManagementFactory.getThreadMXBean();
     final boolean cpuTimeEnabled = (readsCpuTime || readsUserCpuTime) && isCpuTimeEnabled(threadMxBean);
-    final Set<Long> deadlockedThreadIds = reads(columns, IS_DEADLOCKED_COLUMN)
+    final Set<Long> deadlockedThreadIds = columns.isRead(IS_DEADLOCKED_COLUMN)
                                           ? findDeadlockedThreadIds(threadMxBean)
                                           : null;
     final long[] threadIds = threadMxBean.getAllThreadIds();
