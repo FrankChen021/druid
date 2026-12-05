@@ -169,26 +169,21 @@ public class ServerPropertiesTableDataProviderTest
   {
     final ServerPropertiesTableDataProvider supplier = supplier(new Properties());
 
-    Assertions.assertTrue(
-        toRows(supplier.getRows(List.of(new InDimFilter("server", Set.of("a:1", "b:2")).toFilter()))).isEmpty()
-    );
-    Assertions.assertTrue(
-        toRows(supplier.getRows(List.of(new InDimFilter("service_name", Set.of("broker")).toFilter()))).isEmpty()
-    );
-    Assertions.assertTrue(
-        toRows(supplier.getRows(List.of(or("server", "a:1", "b:2")))).isEmpty()
+    Assertions.assertTrue(rows(supplier, new InDimFilter("server", Set.of("a:1", "b:2")).toFilter()).isEmpty());
+    Assertions.assertTrue(rows(supplier, new InDimFilter("service_name", Set.of("broker")).toFilter()).isEmpty());
+    Assertions.assertTrue(rows(supplier, or("server", "a:1", "b:2")).isEmpty());
+    Assertions.assertFalse(
+        rows(supplier, new InDimFilter("server", Set.of("a:1", "localhost:8080")).toFilter()).isEmpty()
     );
     Assertions.assertFalse(
-        toRows(supplier.getRows(List.of(new InDimFilter("server", Set.of("a:1", "localhost:8080")).toFilter())))
-            .isEmpty()
+        rows(supplier, new InDimFilter("service_name", Set.of("broker", "overlord")).toFilter()).isEmpty()
     );
-    Assertions.assertFalse(
-        toRows(supplier.getRows(List.of(new InDimFilter("service_name", Set.of("broker", "overlord")).toFilter())))
-            .isEmpty()
-    );
-    Assertions.assertFalse(
-        toRows(supplier.getRows(List.of(or("server", "a:1", "localhost:8080")))).isEmpty()
-    );
+    Assertions.assertFalse(rows(supplier, or("server", "a:1", "localhost:8080")).isEmpty());
+  }
+
+  private static List<Object[]> rows(final ServerPropertiesTableDataProvider supplier, final Filter filter)
+  {
+    return toRows(supplier.getRows(List.of(filter), null));
   }
 
   /**
@@ -203,18 +198,18 @@ public class ServerPropertiesTableDataProviderTest
         tlsNode,
         Set.of(NodeRole.ROUTER),
         new Properties(),
-        new DruidServerConfig(null, null)
+        new SensitiveProperties(new DruidServerConfig(null, null), null)
     );
 
     final List<Object[]> rows = toRows(
-        supplier.getRows(List.of(new EqualityFilter("server", ColumnType.STRING, "localhost:9088", null)))
+        supplier.getRows(List.of(new EqualityFilter("server", ColumnType.STRING, "localhost:9088", null)), null)
     );
     Assertions.assertEquals(1, rows.size());
     Assertions.assertEquals("localhost:9088", rows.getFirst()[0]);
     Assertions.assertEquals(NodeAttribute.HOST_AND_PORT.getValue(tlsNode), rows.getFirst()[0]);
     Assertions.assertTrue(
         toRows(
-            supplier.getRows(List.of(new EqualityFilter("server", ColumnType.STRING, "localhost:8888", null)))
+            supplier.getRows(List.of(new EqualityFilter("server", ColumnType.STRING, "localhost:8888", null)), null)
         ).isEmpty()
     );
   }

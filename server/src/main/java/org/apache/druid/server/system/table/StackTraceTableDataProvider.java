@@ -52,6 +52,12 @@ public class StackTraceTableDataProvider implements SystemTableDataProvider
 {
   static final String SERVER_COLUMN = "server";
   private static final String SERVICE_NAME_COLUMN = "service_name";
+  private static final String NODE_ROLES_COLUMN = "node_roles";
+  private static final String COLLECTED_AT_COLUMN = "collected_at";
+  private static final String CPU_TIME_COLUMN = "cpu_time_ns";
+  private static final String USER_CPU_TIME_COLUMN = "user_cpu_time_ns";
+  private static final String IS_DEADLOCKED_COLUMN = "is_deadlocked";
+  private static final String STACK_COLUMN = "stack";
 
   private static final Set<String> PUSHDOWN_COLUMNS = Set.of(SERVER_COLUMN, SERVICE_NAME_COLUMN);
 
@@ -75,13 +81,23 @@ public class StackTraceTableDataProvider implements SystemTableDataProvider
   }
 
   @Override
-  public Iterable<Object[]> getRows(final List<Filter> filters)
+  public Iterable<Object[]> getRows(final List<Filter> filters, @Nullable final Set<String> columns)
   {
-    return getRows(filters, QueryContext.empty());
+    return getRows(filters, columns, QueryContext.empty());
   }
 
+  /**
+   * Returns this service's threads, computing only the columns that the query reads. The columns that cost the most
+   * are skipped when unread: {@code stack}, which needs every thread's frames and locks, {@code is_deadlocked}, which
+   * needs deadlock detection, the two CPU time columns, which need one call per thread, and {@code node_roles} and
+   * {@code collected_at}, which are formatted. The row authorizer reads no column, so every column can be skipped.
+   */
   @Override
-  public Iterable<Object[]> getRows(final List<Filter> filters, final QueryContext queryContext)
+  public Iterable<Object[]> getRows(
+      final List<Filter> filters,
+      @Nullable final Set<String> columns,
+      final QueryContext queryContext
+  )
   {
     // Read the depth first, so an invalid value fails the query even on a service that returns no rows.
     final int maxStackTraceFrameDepth = queryContext.get(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH);
@@ -92,31 +108,44 @@ public class StackTraceTableDataProvider implements SystemTableDataProvider
       return Collections.emptyList();
     }
 
-    final String nodeRoles = selfNodeRoles.stream()
-                                          .map(NodeRole::getJsonName)
-                                          .sorted()
-                                          .toList()
-                                          .toString();
-    return collectRows(server, selfNode.getServiceName(), nodeRoles, maxStackTraceFrameDepth);
+    final String nodeRoles = reads(columns, NODE_ROLES_COLUMN)
+                             ? selfNodeRoles.stream().map(NodeRole::getJsonName).sorted().toList().toString()
+                             : null;
+    return collectRows(server, selfNode.getServiceName(), nodeRoles, maxStackTraceFrameDepth, columns);
+  }
+
+  /**
+   * Whether the query reads the column, given the columns it reads, or null if it may read every column.
+   */
+  private static boolean reads(@Nullable final Set<String> columns, final String column)
+  {
+    return columns == null || columns.contains(column);
   }
 
   private static List<Object[]> collectRows(
       final String server,
       final String serviceName,
-      final String nodeRoles,
-      final int maxStackTraceFrameDepth
+      @Nullable final String nodeRoles,
+      final int maxStackTraceFrameDepth,
+      @Nullable final Set<String> columns
   )
   {
-    final String collectedAt = DateTimes.nowUtc().toString();
+    final boolean readsStack = reads(columns, STACK_COLUMN);
+    final boolean readsCpuTime = reads(columns, CPU_TIME_COLUMN);
+    final boolean readsUserCpuTime = reads(columns, USER_CPU_TIME_COLUMN);
+    final String collectedAt = reads(columns, COLLECTED_AT_COLUMN) ? DateTimes.nowUtc().toString() : null;
     final ThreadMXBean threadMxBean = ManagementFactory.getThreadMXBean();
-    final boolean cpuTimeEnabled = isCpuTimeEnabled(threadMxBean);
-    final Set<Long> deadlockedThreadIds = findDeadlockedThreadIds(threadMxBean);
+    final boolean cpuTimeEnabled = (readsCpuTime || readsUserCpuTime) && isCpuTimeEnabled(threadMxBean);
+    final Set<Long> deadlockedThreadIds = reads(columns, IS_DEADLOCKED_COLUMN)
+                                          ? findDeadlockedThreadIds(threadMxBean)
+                                          : null;
     final long[] threadIds = threadMxBean.getAllThreadIds();
+    // Frames and held locks are only needed to format the stack.
     final ThreadInfo[] threadInfos = threadMxBean.getThreadInfo(
         threadIds,
-        threadMxBean.isObjectMonitorUsageSupported(),
-        threadMxBean.isSynchronizerUsageSupported(),
-        maxStackTraceFrameDepth
+        readsStack && threadMxBean.isObjectMonitorUsageSupported(),
+        readsStack && threadMxBean.isSynchronizerUsageSupported(),
+        readsStack ? maxStackTraceFrameDepth : 0
     );
     final List<Object[]> rows = new ArrayList<>(threadInfos.length);
 
@@ -138,13 +167,13 @@ public class StackTraceTableDataProvider implements SystemTableDataProvider
               threadInfo.getThreadState().name(),
               threadInfo.isDaemon() ? 1L : 0L,
               (long) threadInfo.getPriority(),
-              cpuTimeEnabled ? getThreadTime(threadMxBean::getThreadCpuTime, threadId) : null,
-              cpuTimeEnabled ? getThreadTime(threadMxBean::getThreadUserTime, threadId) : null,
+              cpuTimeEnabled && readsCpuTime ? getThreadTime(threadMxBean::getThreadCpuTime, threadId) : null,
+              cpuTimeEnabled && readsUserCpuTime ? getThreadTime(threadMxBean::getThreadUserTime, threadId) : null,
               threadInfo.getLockName(),
               rawLockOwnerId < 0 ? null : rawLockOwnerId,
               threadInfo.getLockOwnerName(),
-              deadlockedThreadIds.contains(threadId) ? 1L : 0L,
-              formatThreadInfo(threadInfo),
+              deadlockedThreadIds == null ? null : (deadlockedThreadIds.contains(threadId) ? 1L : 0L),
+              readsStack ? formatThreadInfo(threadInfo) : null,
               null
           }
       );
