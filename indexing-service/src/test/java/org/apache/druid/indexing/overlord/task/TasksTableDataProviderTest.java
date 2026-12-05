@@ -1,0 +1,238 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+package org.apache.druid.indexing.overlord.task;
+
+import com.google.common.base.Optional;
+import com.google.common.collect.Lists;
+import org.apache.druid.error.DruidException;
+import org.apache.druid.indexer.TaskStatusPlus;
+import org.apache.druid.indexing.overlord.GlobalTaskLockbox;
+import org.apache.druid.indexing.overlord.TaskMaster;
+import org.apache.druid.indexing.overlord.TaskQueryTool;
+import org.apache.druid.indexing.overlord.TaskRunner;
+import org.apache.druid.indexing.overlord.TaskStorage;
+import org.apache.druid.indexing.overlord.http.TaskStateLookup;
+import org.apache.druid.metadata.TaskStorageQueryFilter;
+import org.apache.druid.query.filter.DimFilter;
+import org.apache.druid.query.filter.EqualityFilter;
+import org.apache.druid.query.filter.Filter;
+import org.apache.druid.query.filter.InDimFilter;
+import org.apache.druid.query.filter.SelectorDimFilter;
+import org.apache.druid.query.filter.TypedInFilter;
+import org.apache.druid.segment.column.ColumnType;
+import org.apache.druid.server.system.table.SystemTableColumns;
+import org.apache.druid.server.system.table.TaskTableDescriptor;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mockito;
+
+import java.util.Collections;
+import java.util.List;
+import java.util.Set;
+
+public class TasksTableDataProviderTest
+{
+  private static final Set<String> ALL_PUSHDOWN_COLUMNS = Set.of("task_id", "group_id", "type", "datasource", "status");
+  private static final SystemTableColumns ALL_COLUMNS = SystemTableColumns.all(TaskTableDescriptor.ROW_SIGNATURE);
+
+  /**
+   * Only status is pushed down when the task storage can't filter; it narrows the active and complete lookups.
+   */
+  @Test
+  public void testPushdownColumnsDependOnStorageSupport()
+  {
+    final TaskQueryTool supportingStorage = Mockito.mock(TaskQueryTool.class);
+    Mockito.when(supportingStorage.supportsTaskStatusQueryFilter()).thenReturn(true);
+
+    Assertions.assertEquals(ALL_PUSHDOWN_COLUMNS, new TasksTableDataProvider(supportingStorage, null).getPushdownColumns());
+    Assertions.assertEquals(
+        Set.of("status"),
+        new TasksTableDataProvider(Mockito.mock(TaskQueryTool.class), null).getPushdownColumns()
+    );
+  }
+
+  /**
+   * A standby Overlord rejects {@code sys.tasks} instead of returning an incorrectly empty table.
+   */
+  @Test
+  public void testRejectsRowsOnStandbyOverlord()
+  {
+    final TasksTableDataProvider provider = new TasksTableDataProvider(
+        Mockito.mock(TaskQueryTool.class),
+        Mockito.mock(TaskMaster.class)
+    );
+
+    assertServiceUnavailable(() -> provider.getRows(Collections.emptyList(), ALL_COLUMNS));
+  }
+
+  /**
+   * A leadership loss before the task-runner snapshot fails instead of returning an incorrectly empty table.
+   */
+  @Test
+  public void testRejectsRowsWhenTaskRunnerDisappearsDuringLeaderTransition()
+  {
+    final TaskMaster taskMaster = Mockito.mock(TaskMaster.class);
+    Mockito.when(taskMaster.isHalfOrFullLeader()).thenReturn(true);
+    Mockito.when(taskMaster.getTaskRunner()).thenReturn(Optional.absent());
+    final TaskQueryTool taskQueryTool = new TaskQueryTool(
+        Mockito.mock(TaskStorage.class),
+        Mockito.mock(GlobalTaskLockbox.class),
+        taskMaster,
+        null
+    );
+
+    assertServiceUnavailable(() -> new TasksTableDataProvider(taskQueryTool, taskMaster).getRows(List.of(), ALL_COLUMNS));
+  }
+
+  /**
+   * Losing the selected task runner while reading also fails instead of returning a stale or empty table.
+   */
+  @Test
+  public void testRejectsRowsWhenTaskRunnerDisappearsAfterSnapshot()
+  {
+    final TaskMaster taskMaster = Mockito.mock(TaskMaster.class);
+    final TaskRunner taskRunner = Mockito.mock(TaskRunner.class);
+    final TaskStorage taskStorage = Mockito.mock(TaskStorage.class);
+    Mockito.when(taskMaster.isHalfOrFullLeader()).thenReturn(true);
+    Mockito.when(taskMaster.getTaskRunner()).thenReturn(Optional.of(taskRunner), Optional.absent());
+    Mockito.when(taskRunner.getKnownTasks()).thenReturn(Collections.emptyList());
+    Mockito.when(
+        taskStorage.getTaskStatusPlusListWithFilter(Mockito.anyMap(), Mockito.any(TaskStorageQueryFilter.class))
+    ).thenReturn(Collections.emptyList());
+    final TaskQueryTool taskQueryTool = new TaskQueryTool(
+        taskStorage,
+        Mockito.mock(GlobalTaskLockbox.class),
+        taskMaster,
+        null
+    );
+
+    assertServiceUnavailable(() -> new TasksTableDataProvider(taskQueryTool, taskMaster).getRows(List.of(), ALL_COLUMNS));
+  }
+
+  /**
+   * Filters on a column task storage can't filter on are left to the query.
+   * {@code error_msg} isn't a storage column, and pushdown limited to {@code status} drops {@code datasource}.
+   * Filters that don't match a set of string values are covered by {@code SystemTableStringFiltersTest}.
+   */
+  @Test
+  public void testSkipsFiltersTaskStorageCannotApply()
+  {
+    Assertions.assertEquals(
+        List.of(),
+        TasksTableDataProvider.toStorageFilters(
+            List.of(new SelectorDimFilter("error_msg", "failed", null).toFilter()),
+            ALL_PUSHDOWN_COLUMNS
+        )
+    );
+    Assertions.assertEquals(
+        List.of(),
+        TasksTableDataProvider.toStorageFilters(
+            List.of(new SelectorDimFilter("datasource", "native_sys_a", null).toFilter()),
+            Set.of("status")
+        )
+    );
+  }
+
+  @Test
+  public void testConvertsEveryStorageBackedColumn()
+  {
+    final List<Filter> filters = List.of(
+        new TypedInFilter("task_id", ColumnType.STRING, List.of("task-a", "task-b"), null, null),
+        new SelectorDimFilter("group_id", "group-a", null).toFilter(),
+        new InDimFilter("type", Set.of("noop"), null),
+        new EqualityFilter("datasource", ColumnType.STRING, "native_sys_a", null),
+        new SelectorDimFilter("status", "SUCCESS", null).toFilter()
+    );
+
+    final List<DimFilter> storageFilters = TasksTableDataProvider.toStorageFilters(filters, ALL_PUSHDOWN_COLUMNS);
+    final TaskStorageQueryFilter taskStorageQueryFilter = new TaskStorageQueryFilter(storageFilters);
+
+    Assertions.assertEquals(
+        List.of(
+            new InDimFilter("id", Set.of("task-a", "task-b"), null),
+            new InDimFilter("group_id", Set.of("group-a"), null),
+            new InDimFilter("type", Set.of("noop"), null),
+            new InDimFilter("datasource", Set.of("native_sys_a"), null),
+            new InDimFilter("status", Set.of("SUCCESS"), null)
+        ),
+        storageFilters
+    );
+    Assertions.assertFalse(taskStorageQueryFilter.includesActiveTasks());
+    Assertions.assertTrue(taskStorageQueryFilter.includesCompleteTasks());
+  }
+
+  /**
+   * Columns the query doesn't read are left null and not computed.
+   * {@code datasource} is still filled, since the table's authorization columns are always selected.
+   * The mocked task shows that the getters of unread columns, such as the timestamps that would be formatted, aren't
+   * called.
+   * The {@code task_id} filter also reaches {@link TaskQueryTool} as a storage filter on {@code id}.
+   */
+  @Test
+  public void testComputesOnlyColumnsTheQueryReads()
+  {
+    final TaskStatusPlus task = Mockito.mock(TaskStatusPlus.class);
+    Mockito.when(task.getId()).thenReturn("task-a");
+    Mockito.when(task.getDataSource()).thenReturn("native_sys_a");
+    final TaskQueryTool taskQueryTool = Mockito.mock(TaskQueryTool.class);
+    Mockito.when(taskQueryTool.supportsTaskStatusQueryFilter()).thenReturn(true);
+    Mockito.when(
+        taskQueryTool.getTaskStatusPlusList(Mockito.eq(TaskStateLookup.ALL), Mockito.any(TaskStorageQueryFilter.class))
+    ).thenReturn(List.of(task));
+    final TaskMaster taskMaster = Mockito.mock(TaskMaster.class);
+    Mockito.when(taskMaster.isHalfOrFullLeader()).thenReturn(true);
+
+    final List<Object[]> rows = Lists.newArrayList(
+        new TasksTableDataProvider(taskQueryTool, taskMaster).getRows(
+            List.of(new SelectorDimFilter("task_id", "task-a", null).toFilter()),
+            SystemTableColumns.of(
+                TaskTableDescriptor.ROW_SIGNATURE,
+                Set.of("task_id"),
+                new TaskTableDescriptor().getAuthorizationColumns()
+            )
+        )
+    );
+
+    final ArgumentCaptor<TaskStorageQueryFilter> filtersCaptor = ArgumentCaptor.forClass(TaskStorageQueryFilter.class);
+    Mockito.verify(taskQueryTool).getTaskStatusPlusList(Mockito.eq(TaskStateLookup.ALL), filtersCaptor.capture());
+    Assertions.assertEquals(
+        List.of(new InDimFilter("id", Set.of("task-a"), null)),
+        filtersCaptor.getValue().getFilters()
+    );
+
+    final Object[] expected = new Object[TaskTableDescriptor.ROW_SIGNATURE.size()];
+    expected[TaskTableDescriptor.ROW_SIGNATURE.indexOf("task_id")] = "task-a";
+    expected[TaskTableDescriptor.ROW_SIGNATURE.indexOf("datasource")] = "native_sys_a";
+    Assertions.assertEquals(1, rows.size());
+    Assertions.assertArrayEquals(expected, rows.get(0));
+    Mockito.verify(task, Mockito.never()).getCreatedTime();
+    Mockito.verify(task, Mockito.never()).getQueueInsertionTime();
+    Mockito.verify(task, Mockito.never()).getLocation();
+    Mockito.verify(task, Mockito.never()).getErrorMsg();
+  }
+
+  private static void assertServiceUnavailable(final Executable executable)
+  {
+    final DruidException e = Assertions.assertThrows(DruidException.class, executable);
+    Assertions.assertEquals(DruidException.Category.SERVICE_UNAVAILABLE, e.getCategory());
+  }
+}
