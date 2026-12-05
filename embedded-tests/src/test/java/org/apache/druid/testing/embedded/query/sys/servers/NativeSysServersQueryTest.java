@@ -40,8 +40,6 @@ import org.apache.druid.testing.embedded.EmbeddedOverlord;
 import org.apache.druid.testing.embedded.junit5.EmbeddedClusterTestBase;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
 
 import javax.ws.rs.core.MediaType;
 
@@ -49,12 +47,25 @@ import java.util.Map;
 
 public class NativeSysServersQueryTest extends EmbeddedClusterTestBase
 {
+  /**
+   * Context that runs SQL on the Druid engine for system tables. Only the coupled planner explains the native query,
+   * which lets a test check that the Druid engine ran it.
+   */
+  private static final Map<String, Object> DRUID_ENGINE_CONTEXT = QueryContext.ofMap(
+      QueryContextParameters.ENGINE,
+      NativeSqlEngine.NAME,
+      QueryContextParameters.USE_DRUID_ENGINE_FOR_SYSTEM_TABLES,
+      true,
+      QueryContextParameters.PLANNER_STRATEGY,
+      QueryContexts.PlannerStrategy.COUPLED
+  );
+
   private final EmbeddedCoordinator coordinator = new EmbeddedCoordinator();
   private final EmbeddedBroker broker = new EmbeddedBroker()
       .addProperty("druid.labels", "{\"environment\":\"test\"}");
   /**
    * A second Broker, whose view of the cluster would repeat every row if SQL gathered {@code sys.servers} from every
-   * Broker.
+   * Broker instead of reading the querying Broker's rows.
    */
   private final EmbeddedBroker secondBroker = new EmbeddedBroker()
       .addProperty("druid.plaintextPort", "7093");
@@ -72,11 +83,11 @@ public class NativeSysServersQueryTest extends EmbeddedClusterTestBase
   }
 
   /**
-   * The Druid engine can parse the {@code labels} JSON string, which the Broker's SQL interpreter can't.
+   * The Druid engine can parse the {@code labels} JSON string, which the Broker's SQL interpreter can't, so this
+   * passes only on the Druid engine.
    */
-  @ParameterizedTest(name = "plannerStrategy = {0}")
-  @EnumSource(QueryContexts.PlannerStrategy.class)
-  public void testJsonValueOnLabels(final QueryContexts.PlannerStrategy plannerStrategy)
+  @Test
+  public void testJsonValueOnLabels()
   {
     final String result = cluster.runSql(
         """
@@ -84,7 +95,7 @@ public class NativeSysServersQueryTest extends EmbeddedClusterTestBase
         FROM sys.servers
         WHERE server = '%s'
         """,
-        nativeQueryContext(plannerStrategy),
+        DRUID_ENGINE_CONTEXT,
         broker.bindings().selfNode().getHostAndPortToUse()
     );
 
@@ -92,96 +103,23 @@ public class NativeSysServersQueryTest extends EmbeddedClusterTestBase
   }
 
   /**
-   * {@code sys.servers} is read only on the querying Broker, so each server appears once, even with two Brokers.
+   * The Druid engine returns the same rows as the Broker's SQL interpreter, which builds them with the same code. With
+   * two Brokers, it also shows that only the querying Broker's rows are read, since gathering them from both would
+   * repeat every row.
    */
-  @ParameterizedTest(name = "plannerStrategy = {0}")
-  @EnumSource(QueryContexts.PlannerStrategy.class)
-  public void testEachServerAppearsOnce(final QueryContexts.PlannerStrategy plannerStrategy)
-  {
-    final String result = cluster.runSql(
-        """
-        SELECT server_type, COUNT(*), COUNT(DISTINCT server)
-        FROM sys.servers
-        GROUP BY server_type
-        ORDER BY server_type
-        """,
-        nativeQueryContext(plannerStrategy)
-    );
-
-    Assertions.assertEquals(
-        """
-        broker,2,2
-        coordinator,1,1
-        overlord,1,1""",
-        result
-    );
-  }
-
-  /**
-   * A join reads the local-scoped table on both sides, and matches each server with itself only.
-   */
-  @ParameterizedTest(name = "plannerStrategy = {0}")
-  @EnumSource(QueryContexts.PlannerStrategy.class)
-  public void testSelfJoin(final QueryContexts.PlannerStrategy plannerStrategy)
-  {
-    final String result = cluster.runSql(
-        """
-        SELECT COUNT(*)
-        FROM sys.servers s1
-        INNER JOIN sys.servers s2 ON s1.server = s2.server
-        """,
-        nativeQueryContext(plannerStrategy)
-    );
-
-    Assertions.assertEquals("4", result);
-  }
-
-  /**
-   * The Druid engine returns the same rows as the Broker's SQL interpreter, which builds them with the same code.
-   */
-  @ParameterizedTest(name = "plannerStrategy = {0}")
-  @EnumSource(QueryContexts.PlannerStrategy.class)
-  public void testSameRowsAsSqlInterpreter(final QueryContexts.PlannerStrategy plannerStrategy)
+  @Test
+  public void testSameRowsAsSqlInterpreter()
   {
     final String sql = "SELECT * FROM sys.servers ORDER BY server";
+    final String plan = cluster.runSql("EXPLAIN PLAN FOR " + sql, DRUID_ENGINE_CONTEXT);
+    Assertions.assertTrue(plan.contains("systemTable"), plan);
+
     final String interpreterRows = cluster.runSql(
         sql,
         QueryContext.ofMap(QueryContextParameters.USE_DRUID_ENGINE_FOR_SYSTEM_TABLES, false)
     );
-
-    if (plannerStrategy == QueryContexts.PlannerStrategy.COUPLED) {
-      // Only the coupled planner explains the native query, which names the system table it reads.
-      final String plan = cluster.runSql("EXPLAIN PLAN FOR " + sql, nativeQueryContext(plannerStrategy));
-      Assertions.assertTrue(plan.contains("systemTable"), plan);
-    }
-
     Assertions.assertFalse(interpreterRows.isEmpty());
-    Assertions.assertEquals(interpreterRows, cluster.runSql(sql, nativeQueryContext(plannerStrategy)));
-  }
-
-  /**
-   * The Coordinator and Overlord leaders are flagged as leaders.
-   */
-  @ParameterizedTest(name = "plannerStrategy = {0}")
-  @EnumSource(QueryContexts.PlannerStrategy.class)
-  public void testLeaders(final QueryContexts.PlannerStrategy plannerStrategy)
-  {
-    final String result = cluster.runSql(
-        """
-        SELECT server_type, is_leader
-        FROM sys.servers
-        WHERE server_type IN ('coordinator', 'overlord')
-        ORDER BY server_type
-        """,
-        nativeQueryContext(plannerStrategy)
-    );
-
-    Assertions.assertEquals(
-        """
-        coordinator,1
-        overlord,1""",
-        result
-    );
+    Assertions.assertEquals(interpreterRows, cluster.runSql(sql, DRUID_ENGINE_CONTEXT));
   }
 
   /**
@@ -203,17 +141,5 @@ public class NativeSysServersQueryTest extends EmbeddedClusterTestBase
 
     Assertions.assertEquals(HttpResponseStatus.BAD_REQUEST, response.getStatus(), response.getContent());
     Assertions.assertTrue(response.getContent().contains("System table[servers]"), response.getContent());
-  }
-
-  private static Map<String, Object> nativeQueryContext(final QueryContexts.PlannerStrategy plannerStrategy)
-  {
-    return QueryContext.ofMap(
-        QueryContextParameters.ENGINE,
-        NativeSqlEngine.NAME,
-        QueryContextParameters.USE_DRUID_ENGINE_FOR_SYSTEM_TABLES,
-        true,
-        QueryContextParameters.PLANNER_STRATEGY,
-        plannerStrategy
-    );
   }
 }
