@@ -77,7 +77,7 @@ public class SegmentsTableDataProviderTest
     );
     final List<Filter> filters = List.of(new SelectorFilter("datasource", "foo"));
 
-    Assertions.assertTrue(toRows(provider.getRows(filters)).isEmpty());
+    Assertions.assertTrue(toRows(provider.getRows(filters, null)).isEmpty());
     Mockito.verify(metadataView).getSegments(Set.of("foo"));
     Mockito.verify(metadataCache).iterateSegmentMetadata(Set.of("foo"));
     Mockito.verify(metadataCache, Mockito.never()).getTotalSegments();
@@ -97,8 +97,9 @@ public class SegmentsTableDataProviderTest
         new DefaultObjectMapper()
     );
 
-    final List<Filter> filters = List.of(new SelectorFilter("datasource", "foo"), new SelectorFilter("datasource", "bar"));
-    Assertions.assertTrue(toRows(provider.getRows(filters)).isEmpty());
+    final List<Filter> filters =
+        List.of(new SelectorFilter("datasource", "foo"), new SelectorFilter("datasource", "bar"));
+    Assertions.assertTrue(toRows(provider.getRows(filters, null)).isEmpty());
     Mockito.verifyNoInteractions(metadataCache, metadataView);
   }
 
@@ -120,9 +121,7 @@ public class SegmentsTableDataProviderTest
         metadataView,
         new DefaultObjectMapper()
     );
-    final Iterable<Object[]> rows = provider.getRows(
-        List.of(new SelectorFilter("datasource", "foo"))
-    );
+    final Iterable<Object[]> rows = provider.getRows(List.of(new SelectorFilter("datasource", "foo")), null);
 
     Mockito.verify(metadataView, Mockito.never()).getSegments(ArgumentMatchers.any());
     Assertions.assertTrue(toRows(rows).isEmpty());
@@ -143,7 +142,7 @@ public class SegmentsTableDataProviderTest
     Mockito.when(metadataView.getSegments((Set<String>) null))
            .thenReturn(
                CloseableIterators.withEmptyBaggage(
-                   List.of(new SegmentStatusInCluster(segment, false, 1, 10L, false)).iterator()
+                   List.of(new SegmentStatusInCluster(segment, false, 1, 10L, false, true)).iterator()
                )
            )
            .thenReturn(CloseableIterators.withEmptyBaggage(Collections.emptyIterator()));
@@ -158,7 +157,7 @@ public class SegmentsTableDataProviderTest
         () -> metadataCache,
         metadataView,
         new DefaultObjectMapper()
-    ).getRows(Collections.emptyList());
+    ).getRows(Collections.emptyList(), null);
     final int isPublished = SegmentsTableDescriptor.ROW_SIGNATURE.indexOf("is_published");
 
     final List<Object[]> firstPass = toRows(rows);
@@ -179,8 +178,8 @@ public class SegmentsTableDataProviderTest
         SegmentId.of("foo", Intervals.of("2001/2002"), "v2", null)
     ).build();
     final List<SegmentStatusInCluster> segments = List.of(
-        new SegmentStatusInCluster(matchingSegment, false, 1, 10L, false),
-        new SegmentStatusInCluster(otherSegment, false, 1, 10L, false)
+        new SegmentStatusInCluster(matchingSegment, false, 1, 10L, false, true),
+        new SegmentStatusInCluster(otherSegment, false, 1, 10L, false, true)
     );
     final BrokerSegmentMetadataCache metadataCache = Mockito.mock(BrokerSegmentMetadataCache.class);
     final MetadataSegmentView metadataView = Mockito.mock(MetadataSegmentView.class);
@@ -204,7 +203,8 @@ public class SegmentsTableDataProviderTest
     for (final Map.Entry<String, String> filter : filters.entrySet()) {
       final List<Object[]> rows = toRows(
           provider.getRows(
-              List.of(new SelectorFilter(filter.getKey(), filter.getValue()))
+              List.of(new SelectorFilter(filter.getKey(), filter.getValue())),
+              null
           )
       );
       Assertions.assertEquals(1, rows.size(), filter.getKey());
@@ -239,7 +239,8 @@ public class SegmentsTableDataProviderTest
     );
     final List<Object[]> rows = toRows(
         provider.getRows(
-            List.of(new SelectorFilter("segment_id", matchingSegment.getId().toString()))
+            List.of(new SelectorFilter("segment_id", matchingSegment.getId().toString())),
+            null
         )
     );
 
@@ -282,7 +283,8 @@ public class SegmentsTableDataProviderTest
     ).dimensions(List.of("dim1")).build();
     final BrokerSegmentMetadataCache metadataCache = Mockito.mock(BrokerSegmentMetadataCache.class);
     final MetadataSegmentView metadataView = Mockito.mock(MetadataSegmentView.class);
-    final List<SegmentStatusInCluster> segments = List.of(new SegmentStatusInCluster(segment, false, 1, 10L, false));
+    final List<SegmentStatusInCluster> segments =
+        List.of(new SegmentStatusInCluster(segment, false, 1, 10L, false, true));
     Mockito.when(metadataView.getSegments((Set<String>) null))
            .thenAnswer(ignored -> CloseableIterators.withEmptyBaggage(segments.iterator()));
     Mockito.when(metadataCache.iterateSegmentMetadata(null)).thenAnswer(ignored -> Collections.emptyIterator());
@@ -314,8 +316,8 @@ public class SegmentsTableDataProviderTest
     final BrokerSegmentMetadataCache metadataCache = Mockito.mock(BrokerSegmentMetadataCache.class);
     final MetadataSegmentView metadataView = Mockito.mock(MetadataSegmentView.class);
     final List<SegmentStatusInCluster> segments = List.of(
-        new SegmentStatusInCluster(segment, false, 1, 10L, false),
-        new SegmentStatusInCluster(segment, false, 1, 10L, false)
+        new SegmentStatusInCluster(segment, false, 1, 10L, false, true),
+        new SegmentStatusInCluster(segment, false, 1, 10L, false, true)
     );
     Mockito.when(metadataView.getSegments((Set<String>) null))
            .thenReturn(CloseableIterators.wrap(segments.iterator(), () -> closed.set(true)));
@@ -325,7 +327,7 @@ public class SegmentsTableDataProviderTest
         () -> metadataCache,
         metadataView,
         new DefaultObjectMapper()
-    ).getRows(Collections.emptyList()).iterator();
+    ).getRows(Collections.emptyList(), null).iterator();
     rows.next();
     Assertions.assertFalse(closed.get());
 

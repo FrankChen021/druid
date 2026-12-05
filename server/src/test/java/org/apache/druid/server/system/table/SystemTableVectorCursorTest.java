@@ -134,7 +134,7 @@ public class SystemTableVectorCursorTest
   public void testResetReadsRowsAgainOnlyAfterAdvancing()
   {
     final AtomicInteger reads = new AtomicInteger();
-    final SystemTableDataProvider provider = filters -> () -> {
+    final SystemTableDataProvider provider = (filters, columns) -> () -> {
       reads.incrementAndGet();
       return ROWS.iterator();
     };
@@ -159,7 +159,7 @@ public class SystemTableVectorCursorTest
   public void testClosesProviderIteratorWhenQueryStopsEarly()
   {
     final AtomicBoolean closed = new AtomicBoolean();
-    final SystemTableDataProvider provider = filters -> () -> CloseableIterators.wrap(
+    final SystemTableDataProvider provider = (filters, columns) -> () -> CloseableIterators.wrap(
         ROWS.iterator(),
         () -> closed.set(true)
     );
@@ -176,7 +176,7 @@ public class SystemTableVectorCursorTest
   @Test
   public void testRejectsValueOfWrongType()
   {
-    final SystemTableDataProvider provider = filters -> List.<Object[]>of(new Object[]{"allowed", "not a number"});
+    final SystemTableDataProvider provider = (filters, columns) -> List.<Object[]>of(new Object[]{"allowed", "not a number"});
 
     try (CursorHolder holder = new SystemTableCursorFactory(provider, SIGNATURE, SystemTableAccess.ALL_ROWS)
         .makeCursorHolder(spec(2, null))) {
@@ -187,7 +187,7 @@ public class SystemTableVectorCursorTest
 
   private static SystemTableCursorFactory cursorFactory(final SystemTableAccess access)
   {
-    return new SystemTableCursorFactory(filters -> ROWS, SIGNATURE, access);
+    return new SystemTableCursorFactory((filters, columns) -> ROWS, SIGNATURE, access);
   }
 
   private static CursorBuildSpec spec(final int vectorSize, @Nullable final Set<String> physicalColumns)

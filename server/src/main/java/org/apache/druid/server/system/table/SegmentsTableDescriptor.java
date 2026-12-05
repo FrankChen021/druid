@@ -53,6 +53,7 @@ public class SegmentsTableDescriptor implements SystemTableDescriptor
       .add("projections", ColumnType.STRING)
       .add("last_compaction_state", ColumnType.STRING)
       .add("replication_factor", ColumnType.LONG)
+      .add("binary_version", ColumnType.LONG)
       .build();
 
   private static final Set<NodeRole> NODE_ROLES = Set.of(NodeRole.BROKER);

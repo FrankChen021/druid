@@ -94,9 +94,9 @@ public class SegmentsTableNativeQueryTest
   {
     // Published in descending start order so that ordering by start is observable.
     final List<SegmentStatusInCluster> publishedSegments = List.of(
-        new SegmentStatusInCluster(ALLOWED_SEGMENT_2, false, 1, 10L, false),
-        new SegmentStatusInCluster(DENIED_SEGMENT, false, 1, 10L, false),
-        new SegmentStatusInCluster(ALLOWED_SEGMENT_1, false, 1, 10L, false)
+        new SegmentStatusInCluster(ALLOWED_SEGMENT_2, false, 1, 10L, false, true),
+        new SegmentStatusInCluster(DENIED_SEGMENT, false, 1, 10L, false, true),
+        new SegmentStatusInCluster(ALLOWED_SEGMENT_1, false, 1, 10L, false, true)
     );
     metadataView = Mockito.mock(MetadataSegmentView.class);
     Mockito.when(metadataView.getSegments(ArgumentMatchers.any())).thenAnswer(

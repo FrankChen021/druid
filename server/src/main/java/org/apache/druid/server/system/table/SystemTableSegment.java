@@ -82,7 +82,7 @@ public class SystemTableSegment implements Segment
       // column: the rows aren't read through a cursor, so no filter is pushed down and no column is left out. Reading
       // them through a sequence closes the provider's rows even if reading them fails.
       final ArrayList<Object[]> rows = SystemTableCursorFactory
-          .makeAuthorizedRowSequence(provider.getRows(List.of()), access)
+          .makeAuthorizedRowSequence(provider.getRows(List.of(), null), access)
           .accumulate(new ArrayList<>(), Accumulators.list());
       return new ArrayListSegment<>(rows, cursorFactory.getRowAdapter(), rowSignature).as(clazz);
     }

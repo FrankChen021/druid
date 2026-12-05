@@ -45,7 +45,7 @@ public class ServerPropertiesTableDataProviderTest
     properties.setProperty("druid.test.password", "hidden");
 
     final ServerPropertiesTableDataProvider supplier = supplier(properties);
-    final List<Object[]> rows = toRows(supplier.getRows(List.of()));
+    final List<Object[]> rows = toRows(supplier.getRows(List.of(), null));
 
     Assertions.assertEquals(1, rows.size());
     Assertions.assertArrayEquals(
@@ -88,7 +88,7 @@ public class ServerPropertiesTableDataProviderTest
             null
         )
     );
-    final List<Object[]> rows = toRows(supplier.getRows(List.of()));
+    final List<Object[]> rows = toRows(supplier.getRows(List.of(), null));
 
     Assertions.assertEquals(1, rows.size());
     Assertions.assertEquals("druid.test.visible", rows.getFirst()[3]);
@@ -124,7 +124,7 @@ public class ServerPropertiesTableDataProviderTest
             }
         )
     );
-    final List<Object[]> rows = toRows(supplier.getRows(List.of()));
+    final List<Object[]> rows = toRows(supplier.getRows(List.of(), null));
 
     Assertions.assertEquals(1, rows.size());
     Assertions.assertEquals("druid.test.visible", rows.getFirst()[3]);
@@ -137,16 +137,16 @@ public class ServerPropertiesTableDataProviderTest
     final Filter wrongServer = new SelectorDimFilter("server", "other:8080", null).toFilter();
     final Filter wrongService = new EqualityFilter("service_name", ColumnType.STRING, "broker", null);
 
-    Assertions.assertTrue(toRows(supplier.getRows(List.of(wrongServer))).isEmpty());
-    Assertions.assertTrue(toRows(supplier.getRows(List.of(wrongService))).isEmpty());
+    Assertions.assertTrue(toRows(supplier.getRows(List.of(wrongServer), null)).isEmpty());
+    Assertions.assertTrue(toRows(supplier.getRows(List.of(wrongService), null)).isEmpty());
     Assertions.assertFalse(
         toRows(
-            supplier.getRows(List.of(new SelectorDimFilter("server", "localhost:8080", null).toFilter()))
+            supplier.getRows(List.of(new SelectorDimFilter("server", "localhost:8080", null).toFilter()), null)
         ).isEmpty()
     );
     Assertions.assertFalse(
         toRows(
-            supplier.getRows(List.of(new EqualityFilter("server", ColumnType.STRING, "localhost:8080", null)))
+            supplier.getRows(List.of(new EqualityFilter("server", ColumnType.STRING, "localhost:8080", null)), null)
         ).isEmpty()
     );
   }
@@ -161,14 +161,14 @@ public class ServerPropertiesTableDataProviderTest
     final ServerPropertiesTableDataProvider supplier = supplier("1", new Properties());
     final Filter numericEquality = new EqualityFilter("service_name", ColumnType.LONG, "01", null);
 
-    Assertions.assertFalse(toRows(supplier.getRows(List.of(numericEquality))).isEmpty());
+    Assertions.assertFalse(toRows(supplier.getRows(List.of(numericEquality), null)).isEmpty());
   }
 
   @Test
   public void testReturnsPlaceholderWhenNoPropertiesExist()
   {
     final ServerPropertiesTableDataProvider supplier = supplier(new Properties());
-    final List<Object[]> rows = toRows(supplier.getRows(List.of()));
+    final List<Object[]> rows = toRows(supplier.getRows(List.of(), null));
 
     Assertions.assertEquals(1, rows.size());
     Assertions.assertNull(rows.get(0)[3]);

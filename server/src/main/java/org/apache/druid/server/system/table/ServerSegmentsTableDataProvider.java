@@ -25,6 +25,7 @@ import org.apache.druid.client.ImmutableDruidDataSource;
 import org.apache.druid.client.ImmutableDruidServer;
 import org.apache.druid.client.TimelineServerView;
 import org.apache.druid.query.filter.Filter;
+import org.apache.druid.timeline.DataSegment;
 
 import javax.annotation.Nullable;
 import java.util.List;
@@ -53,8 +54,12 @@ public class ServerSegmentsTableDataProvider implements SystemTableDataProvider
     return PUSHDOWN_COLUMNS;
   }
 
+  /**
+   * Returns rows that hold {@code segment_id} only if the query reads it, since it is formatted for every row. The
+   * other columns are always filled: they cost nothing, and rows are authorized by {@code datasource}.
+   */
   @Override
-  public Iterable<Object[]> getRows(final List<Filter> filters)
+  public Iterable<Object[]> getRows(final List<Filter> filters, @Nullable final Set<String> columns)
   {
     final Map<String, Set<String>> stringValues = SystemTableStringFilters.getStringValues(filters);
     if (stringValues.values().stream().anyMatch(Set::isEmpty)) {
@@ -68,15 +73,20 @@ public class ServerSegmentsTableDataProvider implements SystemTableDataProvider
         serverView.getDruidServers(),
         server -> SystemTableStringFilters.matches(serverFilter, server.getHost())
     );
+    final boolean readSegmentId = columns == null || columns.contains("segment_id");
     return Iterables.concat(
-        Iterables.transform(servers, server -> getServerRows(server, segmentFilter, dataSourceFilter))
+        Iterables.transform(
+            servers,
+            server -> getServerRows(server, segmentFilter, dataSourceFilter, readSegmentId)
+        )
     );
   }
 
   private static Iterable<Object[]> getServerRows(
       final ImmutableDruidServer server,
       @Nullable final Set<String> segmentFilter,
-      @Nullable final Set<String> dataSourceFilter
+      @Nullable final Set<String> dataSourceFilter,
+      final boolean readSegmentId
   )
   {
     final Iterable<ImmutableDruidDataSource> dataSources = dataSourceFilter == null
@@ -88,10 +98,23 @@ public class ServerSegmentsTableDataProvider implements SystemTableDataProvider
                                                                ),
                                                                Objects::nonNull
                                                            );
+    final Iterable<DataSegment> segments =
+        Iterables.concat(Iterables.transform(dataSources, ImmutableDruidDataSource::getSegments));
+    if (segmentFilter == null) {
+      return Iterables.transform(
+          segments,
+          segment -> new Object[]{
+              server.getHost(),
+              readSegmentId ? segment.getId().toString() : null,
+              segment.getDataSource()
+          }
+      );
+    }
+    // The segment id is formatted to be matched against the filter anyway, so the rows hold it.
     final Iterable<Object[]> rows = Iterables.transform(
-        Iterables.concat(Iterables.transform(dataSources, ImmutableDruidDataSource::getSegments)),
+        segments,
         segment -> new Object[]{server.getHost(), segment.getId().toString(), segment.getDataSource()}
     );
-    return Iterables.filter(rows, row -> SystemTableStringFilters.matches(segmentFilter, (String) row[1]));
+    return Iterables.filter(rows, row -> segmentFilter.contains((String) row[1]));
   }
 }

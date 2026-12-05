@@ -90,7 +90,8 @@ public class SegmentsTableDataProvider implements SystemTableDataProvider
   /**
    * Columns read from the Broker's segment metadata cache for published segments.
    */
-  private static final Set<String> AVAILABILITY_COLUMNS = Set.of("num_replicas", "is_available", "num_rows");
+  private static final Set<String> AVAILABILITY_COLUMNS =
+      Set.of("num_replicas", "is_available", "num_rows", "is_realtime", "is_active");
   private static final Set<String> PUSHDOWN_COLUMNS = Set.of("datasource", "segment_id", "start", "end", "version");
   private static final int DATASOURCE_COLUMN = SegmentsTableDescriptor.ROW_SIGNATURE.indexOf("datasource");
 
@@ -114,12 +115,6 @@ public class SegmentsTableDataProvider implements SystemTableDataProvider
   public Set<String> getPushdownColumns()
   {
     return PUSHDOWN_COLUMNS;
-  }
-
-  @Override
-  public Iterable<Object[]> getRows(final List<Filter> filters)
-  {
-    return getRows(filters, null);
   }
 
   /**
@@ -201,7 +196,8 @@ public class SegmentsTableDataProvider implements SystemTableDataProvider
         .filter(val -> segmentFilter.test(val.getDataSegment()))
         .transform(val -> {
           final DataSegment segment = val.getDataSegment();
-          // Without the availability columns, num_replicas, is_available and num_rows aren't read.
+          // Without the availability columns, num_replicas, is_available, num_rows, is_realtime and is_active aren't
+          // read.
           final AvailableSegmentMetadata availableSegmentMetadata = readAvailability
                                                                     ? segmentMetadataCache.getAvailableSegmentMetadata(
                                                                         segment.getDataSource(),
@@ -228,9 +224,23 @@ public class SegmentsTableDataProvider implements SystemTableDataProvider
             numRows = 0L;
           }
 
-          final long isRealtime = val.isRealtime() ? 1 : 0;
-          final boolean isPublished = !val.isRealtime();
-          final boolean isActive = isPublished ? !val.isOvershadowed() : val.isRealtime();
+          // The Coordinator returns the published segments and, if centralized datasource schema is enabled, the
+          // segments that are served but not published. Those are realtime segments, and segments that are no
+          // longer used but that a Historical has not dropped yet.
+          final boolean isPublished = val.isPublished();
+
+          // The flag from the Coordinator does not say who serves a published segment: it is unset even for one
+          // that has not been handed off yet and is served only by realtime tasks. The Broker knows which servers
+          // serve the segment, so prefer what it knows.
+          final long isRealtime;
+          if (availableSegmentMetadata != null && numReplicas > 0) {
+            isRealtime = availableSegmentMetadata.isRealtime();
+          } else {
+            isRealtime = val.isRealtime() ? 1 : 0;
+          }
+
+          // is_active is documented as (is_published = 1 AND is_overshadowed = 0) OR is_realtime = 1
+          final boolean isActive = (isPublished && !val.isOvershadowed()) || isRealtime == 1;
 
           return new Object[]{
               segment.getId(),
@@ -252,7 +262,8 @@ public class SegmentsTableDataProvider implements SystemTableDataProvider
               segment.getMetrics(),
               segment.getProjections(),
               segment.getLastCompactionState(),
-              val.getReplicationFactor() == null ? REPLICATION_FACTOR_UNKNOWN : (long) val.getReplicationFactor()
+              val.getReplicationFactor() == null ? REPLICATION_FACTOR_UNKNOWN : (long) val.getReplicationFactor(),
+              getBinaryVersion(segment)
           };
         });
 
@@ -284,7 +295,8 @@ public class SegmentsTableDataProvider implements SystemTableDataProvider
               segment.getMetrics(),
               segment.getProjections(),
               null,
-              REPLICATION_FACTOR_UNKNOWN
+              REPLICATION_FACTOR_UNKNOWN,
+              getBinaryVersion(segment)
           };
         });
 
@@ -306,6 +318,17 @@ public class SegmentsTableDataProvider implements SystemTableDataProvider
       projectedRow[i] = convertValue(nonNullProjects[i], row[nonNullProjects[i]], jsonMapper);
     }
     return projectedRow;
+  }
+
+  /**
+   * Returns the segment's binary format version, or null if it is unknown. 0 is the placeholder version of realtime
+   * segments that have not been handed off yet.
+   */
+  @Nullable
+  private static Long getBinaryVersion(final DataSegment segment)
+  {
+    final Integer binaryVersion = segment.getBinaryVersion();
+    return binaryVersion == null || binaryVersion == 0 ? null : (long) binaryVersion;
   }
 
   /**

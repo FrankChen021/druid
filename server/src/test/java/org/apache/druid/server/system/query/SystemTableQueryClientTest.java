@@ -161,7 +161,7 @@ public class SystemTableQueryClientTest
     node.addNodeRole(brokerNode.getNodeRole());
     Mockito.when(nodeLocator.locate(Mockito.eq(descriptor))).thenReturn(List.of(node));
 
-    final SystemTableDataProvider provider = filters -> List.<Object[]>of(new Object[]{"local"});
+    final SystemTableDataProvider provider = (filters, columns) -> List.<Object[]>of(new Object[]{"local"});
     final SystemTableSegmentWrangler segmentWrangler = new SystemTableSegmentWrangler(
         Map.of(descriptor.getTableName(), provider),
         Map.of(descriptor.getTableName(), descriptor)

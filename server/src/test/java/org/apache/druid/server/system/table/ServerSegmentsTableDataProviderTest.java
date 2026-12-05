@@ -67,7 +67,8 @@ public class ServerSegmentsTableDataProviderTest
                 new SelectorFilter("server", "selected:8083"),
                 new EqualityFilter("segment_id", ColumnType.STRING, selectedSegment.getId().toString(), null),
                 new InDimFilter("datasource", Set.of("selected", "missing"))
-            )
+            ),
+            null
         )
     );
 
@@ -76,6 +77,38 @@ public class ServerSegmentsTableDataProviderTest
     Assertions.assertArrayEquals(
         new Object[]{"selected:8083", selectedSegment.getId().toString(), "selected"},
         rows.get(0)
+    );
+    EasyMock.verify(serverView);
+  }
+
+  /**
+   * A query that doesn't read {@code segment_id} gets rows without it, since it is formatted for every row, unless a
+   * filter on it needs it.
+   */
+  @Test
+  public void testFillsSegmentIdOnlyWhenReadOrFiltered()
+  {
+    final DataSegment segment = segment("foo", "2024-01-01/2024-01-02");
+    final TimelineServerView serverView = EasyMock.mock(TimelineServerView.class);
+    EasyMock.expect(serverView.getDruidServers())
+            .andReturn(List.of(server("historical:8083", segment).toImmutableDruidServer()))
+            .times(3);
+    EasyMock.replay(serverView);
+    final ServerSegmentsTableDataProvider provider = new ServerSegmentsTableDataProvider(serverView);
+
+    Assertions.assertArrayEquals(
+        new Object[]{"historical:8083", null, "foo"},
+        toRows(provider.getRows(List.of(), Set.of("datasource"))).get(0)
+    );
+    Assertions.assertArrayEquals(
+        new Object[]{"historical:8083", segment.getId().toString(), "foo"},
+        toRows(provider.getRows(List.of(), Set.of("segment_id"))).get(0)
+    );
+    Assertions.assertArrayEquals(
+        new Object[]{"historical:8083", segment.getId().toString(), "foo"},
+        toRows(
+            provider.getRows(List.of(new SelectorFilter("segment_id", segment.getId().toString())), Set.of("server"))
+        ).get(0)
     );
     EasyMock.verify(serverView);
   }
@@ -91,7 +124,8 @@ public class ServerSegmentsTableDataProviderTest
 
     final List<Object[]> rows = toRows(
         new ServerSegmentsTableDataProvider(serverView).getRows(
-            List.of(new SelectorFilter("datasource", "foo"), new SelectorFilter("datasource", "bar"))
+            List.of(new SelectorFilter("datasource", "foo"), new SelectorFilter("datasource", "bar")),
+            null
         )
     );
 

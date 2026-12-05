@@ -501,7 +501,7 @@ public class SysSegmentsSqlBenchmark
           new LinearShardSpec(0)
       );
       final DataSegment segment = DataSegment.builder(segmentId).size(1_000L).totalRows(100).build();
-      segments.add(new SegmentStatusInCluster(segment, false, 1, 100L, false));
+      segments.add(new SegmentStatusInCluster(segment, false, 1, 100L, false, true));
     }
     segments.sort(Comparator.naturalOrder());
     return ImmutableList.copyOf(segments);

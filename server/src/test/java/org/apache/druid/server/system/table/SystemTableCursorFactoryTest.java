@@ -129,7 +129,7 @@ public class SystemTableCursorFactoryTest
   public void testClosesProviderIteratorWhenQueryStopsEarly()
   {
     final AtomicBoolean closed = new AtomicBoolean();
-    final SystemTableDataProvider provider = filters -> () -> CloseableIterators.wrap(
+    final SystemTableDataProvider provider = (filters, columns) -> () -> CloseableIterators.wrap(
         ROWS.iterator(),
         () -> closed.set(true)
     );
@@ -164,7 +164,7 @@ public class SystemTableCursorFactoryTest
         throw new IllegalStateException("failed to read rows");
       }
     };
-    final SystemTableDataProvider provider = filters -> () -> CloseableIterators.wrap(
+    final SystemTableDataProvider provider = (filters, columns) -> () -> CloseableIterators.wrap(
         failingRows,
         () -> closed.set(true)
     );
@@ -205,17 +205,11 @@ public class SystemTableCursorFactoryTest
     }
 
     @Override
-    public Iterable<Object[]> getRows(final List<Filter> filters)
-    {
-      this.filters = filters;
-      return ROWS;
-    }
-
-    @Override
     public Iterable<Object[]> getRows(final List<Filter> filters, @Nullable final Set<String> columns)
     {
+      this.filters = filters;
       this.columns = columns;
-      return getRows(filters);
+      return ROWS;
     }
   }
 }
