@@ -484,7 +484,7 @@ public class SystemSchema extends AbstractTableSchema
     public Enumerable<Object[]> scan(DataContext root)
     {
       checkStateReadAccessForServers(authenticationResult, authorizerMapper);
-      return Linq4j.asEnumerable(rowsProvider.getRows(Collections.emptyList(), null));
+      return Linq4j.asEnumerable(rowsProvider.getAllRows());
     }
   }
 

@@ -31,25 +31,44 @@ import java.util.Set;
 public class ServersTableDescriptor implements SystemTableDescriptor
 {
   public static final String TABLE_NAME = "servers";
-  public static final RowSignature ROW_SIGNATURE = RowSignature
-      .builder()
-      .add("server", ColumnType.STRING)
-      .add("host", ColumnType.STRING)
-      .add("plaintext_port", ColumnType.LONG)
-      .add("tls_port", ColumnType.LONG)
-      .add("server_type", ColumnType.STRING)
-      .add("tier", ColumnType.STRING)
-      .add("curr_size", ColumnType.LONG)
-      .add("max_size", ColumnType.LONG)
-      .add("storage_size", ColumnType.LONG)
-      .add("is_leader", ColumnType.LONG)
-      .add("start_time", ColumnType.STRING)
-      .add("version", ColumnType.STRING)
-      .add("build_revision", ColumnType.STRING)
-      .add("labels", ColumnType.STRING)
-      .add("available_processors", ColumnType.LONG)
-      .add("total_memory", ColumnType.LONG)
-      .build();
+  public static final SystemTableColumn COL_SERVER = new SystemTableColumn("server", ColumnType.STRING, 0);
+  public static final SystemTableColumn COL_HOST = new SystemTableColumn("host", ColumnType.STRING, 1);
+  public static final SystemTableColumn COL_PLAINTEXT_PORT =
+      new SystemTableColumn("plaintext_port", ColumnType.LONG, 2);
+  public static final SystemTableColumn COL_TLS_PORT = new SystemTableColumn("tls_port", ColumnType.LONG, 3);
+  public static final SystemTableColumn COL_SERVER_TYPE = new SystemTableColumn("server_type", ColumnType.STRING, 4);
+  public static final SystemTableColumn COL_TIER = new SystemTableColumn("tier", ColumnType.STRING, 5);
+  public static final SystemTableColumn COL_CURR_SIZE = new SystemTableColumn("curr_size", ColumnType.LONG, 6);
+  public static final SystemTableColumn COL_MAX_SIZE = new SystemTableColumn("max_size", ColumnType.LONG, 7);
+  public static final SystemTableColumn COL_STORAGE_SIZE = new SystemTableColumn("storage_size", ColumnType.LONG, 8);
+  public static final SystemTableColumn COL_IS_LEADER = new SystemTableColumn("is_leader", ColumnType.LONG, 9);
+  public static final SystemTableColumn COL_START_TIME = new SystemTableColumn("start_time", ColumnType.STRING, 10);
+  public static final SystemTableColumn COL_VERSION = new SystemTableColumn("version", ColumnType.STRING, 11);
+  public static final SystemTableColumn COL_BUILD_REVISION =
+      new SystemTableColumn("build_revision", ColumnType.STRING, 12);
+  public static final SystemTableColumn COL_LABELS = new SystemTableColumn("labels", ColumnType.STRING, 13);
+  public static final SystemTableColumn COL_AVAILABLE_PROCESSORS =
+      new SystemTableColumn("available_processors", ColumnType.LONG, 14);
+  public static final SystemTableColumn COL_TOTAL_MEMORY = new SystemTableColumn("total_memory", ColumnType.LONG, 15);
+
+  public static final RowSignature ROW_SIGNATURE = SystemTableColumn.toRowSignature(
+      COL_SERVER,
+      COL_HOST,
+      COL_PLAINTEXT_PORT,
+      COL_TLS_PORT,
+      COL_SERVER_TYPE,
+      COL_TIER,
+      COL_CURR_SIZE,
+      COL_MAX_SIZE,
+      COL_STORAGE_SIZE,
+      COL_IS_LEADER,
+      COL_START_TIME,
+      COL_VERSION,
+      COL_BUILD_REVISION,
+      COL_LABELS,
+      COL_AVAILABLE_PROCESSORS,
+      COL_TOTAL_MEMORY
+  );
 
   private static final Set<NodeRole> NODE_ROLES = Set.of(NodeRole.BROKER);
 
