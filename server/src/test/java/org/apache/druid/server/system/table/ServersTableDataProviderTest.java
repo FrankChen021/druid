@@ -88,19 +88,22 @@ public class ServersTableDataProviderTest
   }
 
   /**
-   * A query that reads every column gets the leadership, start time and labels.
+   * A query that reads {@code is_leader} gets it, from the leaders the Coordinator and the Overlord report, while the
+   * other costly columns it doesn't read stay null.
    */
   @Test
-  public void testAllColumnsAreComputed()
+  public void testOnlyColumnsReadAreComputed()
   {
-    final List<Object[]> rows = Lists.newArrayList(provider.getRows(List.of(), null));
+    final List<Object[]> rows = Lists.newArrayList(provider.getRows(List.of(), Set.of("server", "is_leader")));
 
     Assertions.assertEquals(1, rows.size());
     final Object[] row = rows.get(0);
     Assertions.assertEquals("localhost:8081", row[SERVER]);
     Assertions.assertEquals(1L, row[IS_LEADER]);
-    Assertions.assertEquals(DateTimes.of("2026-01-01").toString(), row[START_TIME]);
-    Assertions.assertEquals("{\"environment\":\"test\"}", row[LABELS]);
+    Assertions.assertNull(row[START_TIME]);
+    Assertions.assertNull(row[LABELS]);
+    Mockito.verify(coordinatorClient).findCurrentLeader();
+    Mockito.verify(overlordClient).findCurrentLeader();
   }
 
   /**
