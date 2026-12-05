@@ -19,6 +19,7 @@
 
 package org.apache.druid.server.system.table;
 
+import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.filter.Filter;
 
 import java.util.List;
@@ -42,12 +43,38 @@ public interface SystemTableDataProvider
   }
 
   /**
-   * Returns the table's rows, in row-signature order, each time it's called. It's called synchronously on the thread
-   * that runs the query.
+   * Returns the table's rows, in row-signature order, each time it's called. A {@code STRING} column holds a single
+   * {@link String} or null, and a {@code LONG} column holds a {@link Number} or null. It's called synchronously on
+   * the thread that runs the query.
+   *
+   * <p>A provider must fill the columns that {@code columns} says are read, and can leave the others null to skip
+   * computing them.
+   * If the iterator of the returned rows is {@link java.io.Closeable}, it's closed once the query stops reading it,
+   * even if the query stops early.</p>
    *
    * @param filters filters that read only {@link #getPushdownColumns() pushdown columns}. The result must include
    *                every row matching all of them, and may include other rows: the query applies its whole filter to
    *                the result.
+   * @param columns the columns to fill: the columns the query reads, and the columns the table's row authorizer reads
    */
-  Iterable<Object[]> getRows(List<Filter> filters);
+  Iterable<Object[]> getRows(List<Filter> filters, SystemTableColumns columns);
+
+  /**
+   * Returns the table's rows like {@link #getRows(List, SystemTableColumns)}, for a query with the given context.
+   * Providers with options that the query sets through its context override this method; the default ignores the
+   * context.
+   *
+   * @param filters      filters that read only {@link #getPushdownColumns() pushdown columns}, as for
+   *                     {@link #getRows(List, SystemTableColumns)}
+   * @param columns      columns to fill, as for {@link #getRows(List, SystemTableColumns)}
+   * @param queryContext context of the query that reads the table
+   */
+  default Iterable<Object[]> getRows(
+      final List<Filter> filters,
+      final SystemTableColumns columns,
+      final QueryContext queryContext
+  )
+  {
+    return getRows(filters, columns);
+  }
 }

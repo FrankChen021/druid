@@ -20,6 +20,10 @@
 package org.apache.druid.sql.calcite.schema;
 
 import org.apache.calcite.plan.RelOptTable;
+import org.apache.calcite.schema.ScannableTable;
+import org.apache.calcite.schema.Schema;
+import org.apache.druid.error.DruidExceptionMatcher;
+import org.apache.druid.query.SystemTableDataSource;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.run.NativeSqlEngine;
 import org.apache.druid.sql.calcite.run.SqlEngine;
@@ -29,6 +33,60 @@ import org.junit.jupiter.api.Test;
 
 public class SystemSchemaDataSourceTableTest
 {
+  /**
+   * The segment tables offer a native datasource only when the Druid engine is enabled for system tables.
+   */
+  @Test
+  public void testSegmentsTablesOfferDataSourceOnlyWhenEnabled()
+  {
+    Assertions.assertNull(new SystemSchema.SegmentsTable(null, null, null, null, null, false).asDataSourceTable());
+    Assertions.assertInstanceOf(
+        SegmentsDataSourceTable.class,
+        new SystemSchema.SegmentsTable(null, null, null, null, null, true).asDataSourceTable()
+    );
+    Assertions.assertNull(new SystemSchema.ServerSegmentsTable(null, null, null, false).asDataSourceTable());
+    Assertions.assertInstanceOf(
+        ServerSegmentsDataSourceTable.class,
+        new SystemSchema.ServerSegmentsTable(null, null, null, true).asDataSourceTable()
+    );
+  }
+
+  /**
+   * {@code sys.stack_trace} is read only through its native datasource, which it offers only when the Druid engine is
+   * enabled for system tables.
+   */
+  @Test
+  public void testStackTraceTable()
+  {
+    final StackTraceDataSourceTable stackTrace = new StackTraceDataSourceTable();
+    Assertions.assertEquals(
+        "stack_trace",
+        ((SystemTableDataSource) stackTrace.getDataSource()).getTable()
+    );
+    Assertions.assertFalse(stackTrace.isJoinable());
+    Assertions.assertFalse(stackTrace.isBroadcast());
+    Assertions.assertEquals(Schema.TableType.SYSTEM_TABLE, stackTrace.getJdbcTableType());
+
+    final SystemStackTraceTable systemStackTrace = new SystemStackTraceTable(true);
+    Assertions.assertInstanceOf(StackTraceDataSourceTable.class, systemStackTrace.asDataSourceTable());
+    Assertions.assertNull(new SystemStackTraceTable(false).asDataSourceTable());
+  }
+
+  /**
+   * {@code sys.stack_trace} is a {@link ScannableTable} only so that a query that mixes it with tables served by the
+   * Broker's SQL interpreter can plan there; its scan always fails with an error that explains how to query the table.
+   */
+  @Test
+  public void testStackTraceInterpreterScanFails()
+  {
+    final ScannableTable table = Assertions.assertInstanceOf(ScannableTable.class, new SystemStackTraceTable(true));
+    DruidExceptionMatcher.invalidInput().expectMessageIs(
+        "sys.stack_trace can only be queried with the Druid engine: set the query context parameter "
+        + "useDruidEngineForSystemTables to true and use the native SQL engine. The Druid engine must also be "
+        + "enabled with druid.query.enableDruidEngineForSystemTables on all services."
+    ).assertThrowsAndMatches(() -> table.scan(null));
+  }
+
   /**
    * A system table is read through its native datasource only when the flag is on, the engine is the native engine,
    * and the table has a native datasource.

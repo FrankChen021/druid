@@ -21,6 +21,7 @@ package org.apache.druid.server.system.query;
 
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Iterables;
+import com.google.common.collect.Sets;
 import com.google.inject.Inject;
 import io.netty.channel.ChannelException;
 import org.apache.druid.client.DirectDruidClient;
@@ -54,18 +55,23 @@ import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.context.ResponseContext;
 import org.apache.druid.query.filter.AndDimFilter;
 import org.apache.druid.query.filter.DimFilter;
+import org.apache.druid.query.filter.Filter;
 import org.apache.druid.query.scan.ScanQuery;
 import org.apache.druid.query.scan.ScanResultValue;
 import org.apache.druid.query.union.UnionQuery;
 import org.apache.druid.segment.Segment;
 import org.apache.druid.segment.SegmentWrangler;
 import org.apache.druid.segment.column.RowSignature;
+import org.apache.druid.segment.filter.Filters;
 import org.apache.druid.server.DruidNode;
 import org.apache.druid.server.QueryScheduler;
 import org.apache.druid.server.SetAndVerifyContextQueryRunner;
 import org.apache.druid.server.coordination.ServerType;
 import org.apache.druid.server.initialization.ServerConfig;
+import org.apache.druid.server.system.table.NodeAttribute;
+import org.apache.druid.server.system.table.SystemTableColumns;
 import org.apache.druid.server.system.table.SystemTableDescriptor;
+import org.apache.druid.server.system.table.SystemTableFilters;
 import org.apache.druid.utils.CloseableUtils;
 
 import javax.annotation.Nullable;
@@ -76,6 +82,7 @@ import java.net.SocketException;
 import java.net.UnknownHostException;
 import java.nio.channels.ClosedChannelException;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -91,9 +98,9 @@ import java.util.function.Supplier;
  *
  * <p>{@link #resolve} replaces each system table with the {@link SystemTableDataSource.Scope#CLUSTER} scope with an
  * {@link InlineDataSource} holding the rows that the caller may read, gathered with a Scan of the table on each
- * service. The caller then runs the resolved query as usual. Services read the table with an escalated identity, so
- * the rows are filtered here with the caller's {@link SystemTableAccess}, which the Broker attached when it authorized
- * the query.</p>
+ * service that serves it and that the query's filter doesn't rule out. The caller then runs the resolved query as
+ * usual. Services read the table with an escalated identity, so the rows are filtered here with the caller's
+ * {@link SystemTableAccess}, which the Broker attached when it authorized the query.</p>
  */
 public class SystemTableQueryClient
 {
@@ -132,8 +139,8 @@ public class SystemTableQueryClient
 
   /**
    * Replaces each system table in the query that has the cluster scope with the rows of the table that the caller may
-   * read. The rows are gathered from every service before this method returns. The returned closer cancels any node
-   * queries that are still running; the caller must close it once the resolved query is done.
+   * read. The rows are gathered from every service it queries before this method returns. The returned closer cancels
+   * any node queries that are still running; the caller must close it once the resolved query is done.
    */
   public <T> ResolvedQuery<T> resolve(final Query<T> query)
   {
@@ -173,6 +180,11 @@ public class SystemTableQueryClient
     if (dataSource instanceof SystemTableDataSource systemTableDataSource) {
       if (systemTableDataSource.getScope() != SystemTableDataSource.Scope.CLUSTER) {
         return systemTableDataSource;
+      }
+      final SystemTableDescriptor descriptor = tableDescriptors.get(systemTableDataSource.getTable());
+      if (descriptor != null && descriptor.isLocalOnly()) {
+        // This Broker serves the whole table, so read its own rows rather than gathering them from every service.
+        return systemTableDataSource.withScope(SystemTableDataSource.Scope.LOCAL);
       }
       return resolveSystemTableDataSource(
           systemTableDataSource,
@@ -250,16 +262,20 @@ public class SystemTableQueryClient
       throw DruidException.defensive("System table[%s] was not authorized before execution", dataSource.getTable());
     }
     final ScanQuery nodeQuery = makeNodeQuery(dataSource, descriptor, owningQuery);
-    final List<QueryRunner<ScanResultValue>> nodeRunners = makeNodeRunners(
-        nodeQuery,
-        descriptor,
-        nodeSequencesCloser
-    );
-    if (nodeRunners.isEmpty() && !descriptor.isEmptyDiscoveryAllowed()) {
+    descriptor.validateNodeQuery(nodeQuery);
+    final List<SystemTableNode> locatedNodes = nodeLocator.locate(descriptor);
+    if (locatedNodes.isEmpty() && !descriptor.isEmptyDiscoveryAllowed()) {
       throw DruidException.forPersona(DruidException.Persona.OPERATOR)
                           .ofCategory(DruidException.Category.SERVICE_UNAVAILABLE)
                           .build("No node is available to serve system table[%s]", dataSource.getTable());
     }
+    // Nodes were discovered, so if the filter matches none of them, the table is just empty for this query.
+    final List<QueryRunner<ScanResultValue>> nodeRunners = makeNodeRunners(
+        nodeQuery,
+        descriptor,
+        selectNodes(locatedNodes, nodeQuery, descriptor),
+        nodeSequencesCloser
+    );
 
     final NodeSequenceCloser nodeSequenceCloser = new NodeSequenceCloser();
     nodeSequencesCloser.add(nodeSequenceCloser);
@@ -270,6 +286,7 @@ public class SystemTableQueryClient
         nodeRunners,
         nodeQuery,
         DirectDruidClient.makeResponseContextForQuery(),
+        descriptor.getRowSignature(),
         nodeSequenceCloser
     );
     // Collect the rows into a list: an inline datasource backed by a list can be read more than once, and window
@@ -294,7 +311,7 @@ public class SystemTableQueryClient
                  .resultFormat(ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST)
                  .limit(Long.MAX_VALUE)
                  .filters(getNodeScanFilter(dataSource, descriptor, owningQuery))
-                 .columns(descriptor.getRowSignature())
+                 .columns(getNodeScanColumns(dataSource, descriptor, owningQuery))
                  .context(owningQuery.withOverriddenContext(
                      QueryContext.ofMap(
                          QueryContextParameters.QUERY_FAIL_TIME,
@@ -306,14 +323,63 @@ public class SystemTableQueryClient
                  .build();
   }
 
+  /**
+   * Returns the nodes whose {@link SystemTableDescriptor#getNodeColumns() node columns} the node Scan's filter allows.
+   * For example, a filter {@code server IN ('a:8082', 'b:8083')} keeps only the nodes whose {@code host:port} is one
+   * of those values. This is best-effort: a column that the filter doesn't restrict with {@code =}, {@code IN}, or an
+   * {@code OR} of them, as read by {@link SystemTableFilters#getStringValues(Filter, String)}, doesn't remove any node.
+   *
+   * <p>A node that this removes would otherwise return no rows that the filter keeps. Every row it returns, including
+   * the {@link SystemTableDescriptor#getNodeFailureRow failure row} that {@code stack_trace} or
+   * {@code server_properties} returns for a node that can't be reached, holds the node's own values in its node
+   * columns, so the full filter drops it. The behavior differs only when a node fails in a way that fails the query,
+   * such as an error response or a timeout: a node that the filter rules out isn't contacted, so its failure no longer
+   * fails the query. For example, a {@code sys.server_properties} query with {@code server = 'a:8082'} no longer fails
+   * because another server returns an error.</p>
+   */
+  private static List<SystemTableNode> selectNodes(
+      final List<SystemTableNode> nodes,
+      final ScanQuery nodeQuery,
+      final SystemTableDescriptor descriptor
+  )
+  {
+    final Map<String, NodeAttribute> nodeColumns = descriptor.getNodeColumns();
+    final Filter filter = Filters.toFilter(nodeQuery.getFilter());
+    if (nodeColumns.isEmpty() || filter == null) {
+      return nodes;
+    }
+
+    final Map<NodeAttribute, Set<String>> allowedValues = new EnumMap<>(NodeAttribute.class);
+    for (final Map.Entry<String, NodeAttribute> nodeColumn : nodeColumns.entrySet()) {
+      final Set<String> values = SystemTableFilters.getStringValues(filter, nodeColumn.getKey());
+      if (values != null) {
+        // Two columns holding the same attribute must both allow the node's value.
+        allowedValues.merge(nodeColumn.getValue(), values, Sets::intersection);
+      }
+    }
+    if (allowedValues.isEmpty()) {
+      return nodes;
+    }
+    return nodes.stream()
+                .filter(
+                    node -> allowedValues.entrySet()
+                                         .stream()
+                                         .allMatch(entry -> entry.getValue().contains(
+                                             entry.getKey().getValue(node.getDiscoveryNode().getDruidNode())
+                                         ))
+                )
+                .toList();
+  }
+
   private List<QueryRunner<ScanResultValue>> makeNodeRunners(
       final ScanQuery nodeQuery,
       final SystemTableDescriptor descriptor,
+      final List<SystemTableNode> nodes,
       final NodeSequencesCloser nodeSequencesCloser
   )
   {
     final List<QueryRunner<ScanResultValue>> nodeRunners = new ArrayList<>();
-    for (final SystemTableNode node : nodeLocator.locate(descriptor)) {
+    for (final SystemTableNode node : nodes) {
       nodeRunners.add(
           (queryPlus, responseContext) -> recoverNodeFailure(
               () -> runNodeQuery(nodeQuery, node, nodeSequencesCloser, queryPlus, responseContext),
@@ -384,14 +450,21 @@ public class SystemTableQueryClient
         nodeRunners,
         nodeQuery,
         responseContext,
+        null,
         new NodeSequenceCloser()
     );
   }
 
+  /**
+   * @param signature if not null, the table's row signature.
+   *                  Each row is returned with the table's columns, in the signature's order, and the columns the node
+   *                  scans didn't read are null.
+   */
   private static Iterable<Object[]> scanNodeRows(
       final List<QueryRunner<ScanResultValue>> nodeRunners,
       final Query<ScanResultValue> nodeQuery,
       final ResponseContext responseContext,
+      @Nullable final RowSignature signature,
       final NodeSequenceCloser nodeSequenceCloser
   )
   {
@@ -404,7 +477,7 @@ public class SystemTableQueryClient
       }
       // Node scans have no cross-node ordering. Consume them in discovery order so a ready node can yield rows without
       // MergeSequence first initializing every other node sequence. The HTTP requests were all started above.
-      return Sequences.concat(nodeSequences).flatMap(SystemTableQueryClient::rowsFromScanResult);
+      return Sequences.concat(nodeSequences).flatMap(scanResult -> rowsFromScanResult(scanResult, signature));
     });
     return sequenceAsIterable(rows, nodeSequenceCloser);
   }
@@ -504,10 +577,68 @@ public class SystemTableQueryClient
     }
   }
 
-  private static Sequence<Object[]> rowsFromScanResult(final ScanResultValue scanResult)
+  private static Sequence<Object[]> rowsFromScanResult(
+      final ScanResultValue scanResult,
+      @Nullable final RowSignature signature
+  )
   {
-    return Sequences.simple((List<?>) scanResult.getEvents())
-                    .map(event -> event instanceof Object[] ? (Object[]) event : ((List<?>) event).toArray());
+    final Sequence<Object[]> rows =
+        Sequences.simple((List<?>) scanResult.getEvents())
+                 .map(event -> event instanceof Object[] ? (Object[]) event : ((List<?>) event).toArray());
+    final List<String> columns = scanResult.getColumns();
+    if (signature == null || signature.getColumnNames().equals(columns)) {
+      return rows;
+    }
+    // The node scan read only some columns of the table.
+    // Return its rows with every column of the table, in the table's order, as the gathered rows are given the table's
+    // row signature.
+    // Failure rows already have every column.
+    final int[] positions = new int[columns.size()];
+    for (int i = 0; i < positions.length; i++) {
+      positions[i] = signature.indexOf(columns.get(i));
+    }
+    return rows.map(row -> {
+      final Object[] tableRow = new Object[signature.size()];
+      for (int i = 0; i < positions.length; i++) {
+        if (positions[i] >= 0) {
+          tableRow[positions[i]] = row[i];
+        }
+      }
+      return tableRow;
+    });
+  }
+
+  /**
+   * Returns the columns to read on each node, with their types, in the table's order.
+   * They are the columns of the table that the query reads, and the columns that the table's row authorizer reads,
+   * since the gathered rows are authorized on the Broker.
+   * Every column is read when the query reads the table through another datasource, such as a join, a union datasource
+   * or an unnest, whose columns can't be attributed to the table, or when the query can't say which columns it reads.
+   * A subquery owns the table it reads, so its own columns are read.
+   */
+  private static RowSignature getNodeScanColumns(
+      final SystemTableDataSource dataSource,
+      final SystemTableDescriptor descriptor,
+      final Query<?> query
+  )
+  {
+    final RowSignature signature = descriptor.getRowSignature();
+    final Set<String> requiredColumns = dataSource.equals(query.getDataSource()) ? query.getRequiredColumns() : null;
+    final SystemTableColumns columns =
+        SystemTableColumns.of(signature, requiredColumns, descriptor.getAuthorizationColumns());
+    final RowSignature.Builder nodeScanColumns = RowSignature.builder();
+    boolean anyColumn = false;
+    for (int column = 0; column < signature.size(); column++) {
+      if (columns.isRead(column)) {
+        nodeScanColumns.add(signature.getColumnName(column), signature.getColumnType(column).orElse(null));
+        anyColumn = true;
+      }
+    }
+    if (!anyColumn) {
+      // A Scan without columns reads every column, so read one column when the query reads none, as COUNT(*) does.
+      nodeScanColumns.add(signature.getColumnName(0), signature.getColumnType(0).orElse(null));
+    }
+    return nodeScanColumns.build();
   }
 
   private static long getNodeFailTime(final Query<?> query)
@@ -796,8 +927,8 @@ public class SystemTableQueryClient
 
   /**
    * Returns the filter to put on the Scan sent to each node, or null: the part of the query filter that the nodes can
-   * apply themselves. It doesn't choose which nodes are queried; {@link SystemTableNodeLocator} does. Filtering on the
-   * nodes only reduces the rows they return: the resolved query applies its whole filter to the gathered rows.
+   * apply themselves. {@link #selectNodes} also reads it to skip the nodes it rules out. Filtering on the nodes only
+   * reduces the rows they return: the resolved query applies its whole filter to the gathered rows.
    *
    * <p>Only conjuncts that read columns of the table are pushed down, and only for a query that reads the table
    * directly. Virtual columns are never pushed down: a virtual column can replace a column of the table, and the

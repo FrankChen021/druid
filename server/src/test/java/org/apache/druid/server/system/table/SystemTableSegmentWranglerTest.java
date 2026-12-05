@@ -81,7 +81,39 @@ public class SystemTableSegmentWranglerTest
     );
   }
 
+  /**
+   * The segment asks its provider for the columns that the table's row authorizer reads, even if the query doesn't
+   * read them, so the rows can be authorized.
+   */
+  @Test
+  public void testPassesAuthorizationColumnsToProvider()
+  {
+    final SystemTableCursorFactoryTest.RecordingProvider provider =
+        new SystemTableCursorFactoryTest.RecordingProvider();
+    final SystemTableAccess access = new SystemTableAccess(row -> "allowed".equals(row[0]));
+    final Segment segment = wrangler(provider, Set.of("datasource")).getSegmentsForIntervals(
+        new SystemTableDataSource("tasks").withAccess(access),
+        List.of()
+    ).iterator().next();
+
+    final List<Object> taskIds = SystemTableCursorFactoryTest.readTaskIds(
+        segment.as(CursorFactory.class),
+        CursorBuildSpec.builder().setPhysicalColumns(Set.of("task_id")).build()
+    );
+
+    Assertions.assertTrue(provider.columns.isRead("datasource"));
+    Assertions.assertEquals(List.of("task1"), taskIds);
+  }
+
   private static SystemTableSegmentWrangler wrangler()
+  {
+    return wrangler(new SystemTableCursorFactoryTest.RecordingProvider(), Set.of());
+  }
+
+  private static SystemTableSegmentWrangler wrangler(
+      final SystemTableDataProvider provider,
+      final Set<String> authorizationColumns
+  )
   {
     final SystemTableDescriptor descriptor = new SystemTableDescriptor()
     {
@@ -108,9 +140,15 @@ public class SystemTableSegmentWranglerTest
       {
         return (authenticationResult, authorizerMapper) -> SystemTableAccess.ALL_ROWS;
       }
+
+      @Override
+      public Set<String> getAuthorizationColumns()
+      {
+        return authorizationColumns;
+      }
     };
     return new SystemTableSegmentWrangler(
-        Map.of("tasks", new SystemTableCursorFactoryTest.RecordingProvider()),
+        Map.of("tasks", provider),
         Map.of("tasks", descriptor)
     );
   }

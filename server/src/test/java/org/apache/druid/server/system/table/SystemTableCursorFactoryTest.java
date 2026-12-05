@@ -19,10 +19,14 @@
 
 package org.apache.druid.server.system.table;
 
+import org.apache.druid.java.util.common.CloseableIterators;
 import org.apache.druid.math.expr.ExprMacroTable;
+import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.SystemTableAccess;
+import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.filter.EqualityFilter;
 import org.apache.druid.query.filter.Filter;
+import org.apache.druid.segment.CloseableShapeshifter;
 import org.apache.druid.segment.ColumnValueSelector;
 import org.apache.druid.segment.Cursor;
 import org.apache.druid.segment.CursorBuildSpec;
@@ -37,8 +41,11 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class SystemTableCursorFactoryTest
 {
@@ -62,7 +69,7 @@ public class SystemTableCursorFactoryTest
     final Filter onTaskId = new EqualityFilter("task_id", ColumnType.STRING, "task1", null);
 
     final List<Object> taskIds = readTaskIds(
-        new SystemTableCursorFactory(provider, SIGNATURE, SystemTableAccess.ALL_ROWS),
+        new SystemTableCursorFactory(provider, SIGNATURE, Set.of(), SystemTableAccess.ALL_ROWS),
         CursorBuildSpec.builder().setFilter(new AndFilter(List.of(onDatasource, onTaskId))).build()
     );
 
@@ -77,7 +84,7 @@ public class SystemTableCursorFactoryTest
     final RecordingProvider provider = new RecordingProvider();
 
     readTaskIds(
-        new SystemTableCursorFactory(provider, SIGNATURE, SystemTableAccess.ALL_ROWS),
+        new SystemTableCursorFactory(provider, SIGNATURE, Set.of(), SystemTableAccess.ALL_ROWS),
         CursorBuildSpec.builder()
                        .setVirtualColumns(VirtualColumns.create(spoofedDatasource()))
                        .setFilter(new EqualityFilter("datasource", ColumnType.STRING, "allowed", null))
@@ -97,11 +104,132 @@ public class SystemTableCursorFactoryTest
     final SystemTableAccess access = new SystemTableAccess(row -> "allowed".equals(row[0]));
 
     final List<Object> taskIds = readTaskIds(
-        new SystemTableCursorFactory(new RecordingProvider(), SIGNATURE, access),
+        new SystemTableCursorFactory(new RecordingProvider(), SIGNATURE, Set.of(), access),
         CursorBuildSpec.builder().setVirtualColumns(VirtualColumns.create(spoofedDatasource())).build()
     );
 
     Assertions.assertEquals(List.of("task1"), taskIds);
+  }
+
+  @Test
+  public void testPassesQueriedColumnsToProvider()
+  {
+    final RecordingProvider provider = new RecordingProvider();
+
+    readTaskIds(
+        new SystemTableCursorFactory(provider, SIGNATURE, Set.of(), SystemTableAccess.ALL_ROWS),
+        CursorBuildSpec.builder().setPhysicalColumns(Set.of("task_id")).build()
+    );
+
+    Assertions.assertEquals(SystemTableColumns.of(SIGNATURE, Set.of("task_id"), Set.of()), provider.columns);
+    Assertions.assertFalse(provider.columns.isRead("datasource"));
+  }
+
+  /**
+   * The provider fills the columns the table's row authorizer reads, even if the query doesn't read them, since rows
+   * are authorized after the provider returns them.
+   */
+  @Test
+  public void testPassesAuthorizationColumnsToProvider()
+  {
+    final RecordingProvider provider = new RecordingProvider();
+
+    readTaskIds(
+        new SystemTableCursorFactory(provider, SIGNATURE, Set.of("datasource"), SystemTableAccess.ALL_ROWS),
+        CursorBuildSpec.builder().setPhysicalColumns(Set.of("task_id")).build()
+    );
+
+    Assertions.assertTrue(provider.columns.isRead("task_id"));
+    Assertions.assertTrue(provider.columns.isRead("datasource"));
+  }
+
+  /**
+   * A query that stops reading early, like one with a limit, still closes the iterator of the provider's rows.
+   */
+  @Test
+  public void testClosesProviderIteratorWhenQueryStopsEarly()
+  {
+    final AtomicBoolean closed = new AtomicBoolean();
+    final SystemTableDataProvider provider = (filters, columns) -> () -> CloseableIterators.wrap(
+        ROWS.iterator(),
+        () -> closed.set(true)
+    );
+
+    try (CursorHolder holder = new SystemTableCursorFactory(provider, SIGNATURE, Set.of(), SystemTableAccess.ALL_ROWS)
+        .makeCursorHolder(CursorBuildSpec.FULL_SCAN)) {
+      Assertions.assertFalse(holder.asCursor().isDone());
+    }
+
+    Assertions.assertTrue(closed.get());
+  }
+
+  /**
+   * Window queries read every row of the segment at once. If reading the provider's rows fails, their iterator is still
+   * closed.
+   */
+  @Test
+  public void testWindowReadClosesProviderIteratorOnFailure()
+  {
+    final AtomicBoolean closed = new AtomicBoolean();
+    final Iterator<Object[]> failingRows = new Iterator<>()
+    {
+      @Override
+      public boolean hasNext()
+      {
+        return true;
+      }
+
+      @Override
+      public Object[] next()
+      {
+        throw new IllegalStateException("failed to read rows");
+      }
+    };
+    final SystemTableDataProvider provider = (filters, columns) -> () -> CloseableIterators.wrap(
+        failingRows,
+        () -> closed.set(true)
+    );
+    final SystemTableSegment segment =
+        new SystemTableSegment(provider, SIGNATURE, Set.of(), SystemTableAccess.ALL_ROWS);
+
+    Assertions.assertThrows(IllegalStateException.class, () -> segment.as(CloseableShapeshifter.class));
+    Assertions.assertTrue(closed.get());
+  }
+
+  /**
+   * The provider receives the context of the query that reads the table, for options that the query sets there.
+   */
+  @Test
+  public void testPassesQueryContextToProvider()
+  {
+    final QueryContext queryContext = QueryContext.of(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH, 10);
+    final AtomicReference<QueryContext> receivedContext = new AtomicReference<>();
+    final SystemTableDataProvider provider = new SystemTableDataProvider()
+    {
+      @Override
+      public Iterable<Object[]> getRows(final List<Filter> filters, final SystemTableColumns columns)
+      {
+        throw new AssertionError("The cursor factory must pass the query context");
+      }
+
+      @Override
+      public Iterable<Object[]> getRows(
+          final List<Filter> filters,
+          final SystemTableColumns columns,
+          final QueryContext context
+      )
+      {
+        receivedContext.set(context);
+        return ROWS;
+      }
+    };
+
+    readTaskIds(
+        new SystemTableCursorFactory(provider, SIGNATURE, Set.of(), SystemTableAccess.ALL_ROWS),
+        CursorBuildSpec.builder().setQueryContext(queryContext).build()
+    );
+
+    Assertions.assertSame(queryContext, receivedContext.get());
   }
 
   private static ExpressionVirtualColumn spoofedDatasource()
@@ -125,7 +253,8 @@ public class SystemTableCursorFactoryTest
 
   static class RecordingProvider implements SystemTableDataProvider
   {
-    private List<Filter> filters;
+    List<Filter> filters;
+    SystemTableColumns columns;
 
     @Override
     public Set<String> getPushdownColumns()
@@ -134,9 +263,10 @@ public class SystemTableCursorFactoryTest
     }
 
     @Override
-    public Iterable<Object[]> getRows(final List<Filter> filters)
+    public Iterable<Object[]> getRows(final List<Filter> filters, final SystemTableColumns columns)
     {
       this.filters = filters;
+      this.columns = columns;
       return ROWS;
     }
   }
