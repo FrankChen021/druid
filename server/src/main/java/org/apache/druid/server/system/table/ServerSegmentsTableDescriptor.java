@@ -39,6 +39,10 @@ public class ServerSegmentsTableDescriptor implements SystemTableDescriptor
       .build();
 
   private static final Set<NodeRole> NODE_ROLES = Set.of(NodeRole.BROKER);
+  /**
+   * Rows are authorized by their datasource.
+   */
+  private static final Set<String> AUTHORIZATION_COLUMNS = Set.of("datasource");
   private static final SystemTableRowAuthorizer DATASOURCE_READ_ROW_AUTHORIZER =
       SystemTableAuthorization.dataSourceReadRowAuthorizer(ROW_SIGNATURE.indexOf("datasource"));
 
@@ -79,5 +83,11 @@ public class ServerSegmentsTableDescriptor implements SystemTableDescriptor
   public SystemTableRowAuthorizer getRowAuthorizer()
   {
     return ROW_AUTHORIZER;
+  }
+
+  @Override
+  public Set<String> getAuthorizationColumns()
+  {
+    return AUTHORIZATION_COLUMNS;
   }
 }

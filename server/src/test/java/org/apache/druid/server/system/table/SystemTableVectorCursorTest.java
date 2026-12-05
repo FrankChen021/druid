@@ -139,7 +139,7 @@ public class SystemTableVectorCursorTest
       return ROWS.iterator();
     };
 
-    try (CursorHolder holder = new SystemTableCursorFactory(provider, SIGNATURE, SystemTableAccess.ALL_ROWS)
+    try (CursorHolder holder = new SystemTableCursorFactory(provider, SIGNATURE, Set.of(), SystemTableAccess.ALL_ROWS)
         .makeCursorHolder(spec(2, null))) {
       final VectorCursor cursor = holder.asVectorCursor();
       cursor.reset();
@@ -164,7 +164,7 @@ public class SystemTableVectorCursorTest
         () -> closed.set(true)
     );
 
-    try (CursorHolder holder = new SystemTableCursorFactory(provider, SIGNATURE, SystemTableAccess.ALL_ROWS)
+    try (CursorHolder holder = new SystemTableCursorFactory(provider, SIGNATURE, Set.of(), SystemTableAccess.ALL_ROWS)
         .makeCursorHolder(spec(1, null))) {
       Assertions.assertFalse(holder.asVectorCursor().isDone());
       Assertions.assertFalse(closed.get());
@@ -178,7 +178,7 @@ public class SystemTableVectorCursorTest
   {
     final SystemTableDataProvider provider = (filters, columns) -> List.<Object[]>of(new Object[]{"allowed", "not a number"});
 
-    try (CursorHolder holder = new SystemTableCursorFactory(provider, SIGNATURE, SystemTableAccess.ALL_ROWS)
+    try (CursorHolder holder = new SystemTableCursorFactory(provider, SIGNATURE, Set.of(), SystemTableAccess.ALL_ROWS)
         .makeCursorHolder(spec(2, null))) {
       final DruidException e = Assertions.assertThrows(DruidException.class, holder::asVectorCursor);
       Assertions.assertEquals("Column[size] of type[LONG] has a value of class[java.lang.String]", e.getMessage());
@@ -187,7 +187,7 @@ public class SystemTableVectorCursorTest
 
   private static SystemTableCursorFactory cursorFactory(final SystemTableAccess access)
   {
-    return new SystemTableCursorFactory((filters, columns) -> ROWS, SIGNATURE, access);
+    return new SystemTableCursorFactory((filters, columns) -> ROWS, SIGNATURE, Set.of(), access);
   }
 
   private static CursorBuildSpec spec(final int vectorSize, @Nullable final Set<String> physicalColumns)

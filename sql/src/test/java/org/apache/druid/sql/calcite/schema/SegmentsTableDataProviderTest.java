@@ -28,6 +28,7 @@ import org.apache.druid.query.filter.Filter;
 import org.apache.druid.segment.filter.SelectorFilter;
 import org.apache.druid.segment.metadata.AvailableSegmentMetadata;
 import org.apache.druid.server.system.table.SegmentsTableDescriptor;
+import org.apache.druid.server.system.table.SystemTableColumns;
 import org.apache.druid.timeline.DataSegment;
 import org.apache.druid.timeline.SegmentId;
 import org.apache.druid.timeline.SegmentStatusInCluster;
@@ -46,6 +47,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 public class SegmentsTableDataProviderTest
 {
+  private static final SystemTableColumns ALL_COLUMNS =
+      SystemTableColumns.all(SegmentsTableDescriptor.ROW_SIGNATURE);
+
   @Test
   public void testPushdownFilters()
   {
@@ -77,7 +81,7 @@ public class SegmentsTableDataProviderTest
     );
     final List<Filter> filters = List.of(new SelectorFilter("datasource", "foo"));
 
-    Assertions.assertTrue(toRows(provider.getRows(filters, null)).isEmpty());
+    Assertions.assertTrue(toRows(provider.getRows(filters, ALL_COLUMNS)).isEmpty());
     Mockito.verify(metadataView).getSegments(Set.of("foo"));
     Mockito.verify(metadataCache).iterateSegmentMetadata(Set.of("foo"));
     Mockito.verify(metadataCache, Mockito.never()).getTotalSegments();
@@ -99,7 +103,7 @@ public class SegmentsTableDataProviderTest
 
     final List<Filter> filters =
         List.of(new SelectorFilter("datasource", "foo"), new SelectorFilter("datasource", "bar"));
-    Assertions.assertTrue(toRows(provider.getRows(filters, null)).isEmpty());
+    Assertions.assertTrue(toRows(provider.getRows(filters, ALL_COLUMNS)).isEmpty());
     Mockito.verifyNoInteractions(metadataCache, metadataView);
   }
 
@@ -121,7 +125,7 @@ public class SegmentsTableDataProviderTest
         metadataView,
         new DefaultObjectMapper()
     );
-    final Iterable<Object[]> rows = provider.getRows(List.of(new SelectorFilter("datasource", "foo")), null);
+    final Iterable<Object[]> rows = provider.getRows(List.of(new SelectorFilter("datasource", "foo")), ALL_COLUMNS);
 
     Mockito.verify(metadataView, Mockito.never()).getSegments(ArgumentMatchers.any());
     Assertions.assertTrue(toRows(rows).isEmpty());
@@ -157,7 +161,7 @@ public class SegmentsTableDataProviderTest
         () -> metadataCache,
         metadataView,
         new DefaultObjectMapper()
-    ).getRows(Collections.emptyList(), null);
+    ).getRows(Collections.emptyList(), ALL_COLUMNS);
     final int isPublished = SegmentsTableDescriptor.ROW_SIGNATURE.indexOf("is_published");
 
     final List<Object[]> firstPass = toRows(rows);
@@ -204,7 +208,7 @@ public class SegmentsTableDataProviderTest
       final List<Object[]> rows = toRows(
           provider.getRows(
               List.of(new SelectorFilter(filter.getKey(), filter.getValue())),
-              null
+              ALL_COLUMNS
           )
       );
       Assertions.assertEquals(1, rows.size(), filter.getKey());
@@ -240,7 +244,7 @@ public class SegmentsTableDataProviderTest
     final List<Object[]> rows = toRows(
         provider.getRows(
             List.of(new SelectorFilter("segment_id", matchingSegment.getId().toString())),
-            null
+            ALL_COLUMNS
         )
     );
 
@@ -292,7 +296,14 @@ public class SegmentsTableDataProviderTest
 
     final List<Object[]> rows = toRows(
         new SegmentsTableDataProvider(() -> metadataCache, metadataView, mapper)
-            .getRows(Collections.emptyList(), Set.of("segment_id"))
+            .getRows(
+                Collections.emptyList(),
+                SystemTableColumns.of(
+                    SegmentsTableDescriptor.ROW_SIGNATURE,
+                    Set.of("segment_id"),
+                    new SegmentsTableDescriptor().getAuthorizationColumns()
+                )
+            )
     );
 
     final Object[] expectedRow = new Object[SegmentsTableDescriptor.ROW_SIGNATURE.size()];
@@ -327,7 +338,7 @@ public class SegmentsTableDataProviderTest
         () -> metadataCache,
         metadataView,
         new DefaultObjectMapper()
-    ).getRows(Collections.emptyList(), null).iterator();
+    ).getRows(Collections.emptyList(), ALL_COLUMNS).iterator();
     rows.next();
     Assertions.assertFalse(closed.get());
 

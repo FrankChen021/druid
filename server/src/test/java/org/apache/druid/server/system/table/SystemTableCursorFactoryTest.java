@@ -38,7 +38,6 @@ import org.apache.druid.segment.virtual.ExpressionVirtualColumn;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
-import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -67,7 +66,7 @@ public class SystemTableCursorFactoryTest
     final Filter onTaskId = new EqualityFilter("task_id", ColumnType.STRING, "task1", null);
 
     final List<Object> taskIds = readTaskIds(
-        new SystemTableCursorFactory(provider, SIGNATURE, SystemTableAccess.ALL_ROWS),
+        new SystemTableCursorFactory(provider, SIGNATURE, Set.of(), SystemTableAccess.ALL_ROWS),
         CursorBuildSpec.builder().setFilter(new AndFilter(List.of(onDatasource, onTaskId))).build()
     );
 
@@ -82,7 +81,7 @@ public class SystemTableCursorFactoryTest
     final RecordingProvider provider = new RecordingProvider();
 
     readTaskIds(
-        new SystemTableCursorFactory(provider, SIGNATURE, SystemTableAccess.ALL_ROWS),
+        new SystemTableCursorFactory(provider, SIGNATURE, Set.of(), SystemTableAccess.ALL_ROWS),
         CursorBuildSpec.builder()
                        .setVirtualColumns(VirtualColumns.create(spoofedDatasource()))
                        .setFilter(new EqualityFilter("datasource", ColumnType.STRING, "allowed", null))
@@ -102,7 +101,7 @@ public class SystemTableCursorFactoryTest
     final SystemTableAccess access = new SystemTableAccess(row -> "allowed".equals(row[0]));
 
     final List<Object> taskIds = readTaskIds(
-        new SystemTableCursorFactory(new RecordingProvider(), SIGNATURE, access),
+        new SystemTableCursorFactory(new RecordingProvider(), SIGNATURE, Set.of(), access),
         CursorBuildSpec.builder().setVirtualColumns(VirtualColumns.create(spoofedDatasource())).build()
     );
 
@@ -115,11 +114,30 @@ public class SystemTableCursorFactoryTest
     final RecordingProvider provider = new RecordingProvider();
 
     readTaskIds(
-        new SystemTableCursorFactory(provider, SIGNATURE, SystemTableAccess.ALL_ROWS),
+        new SystemTableCursorFactory(provider, SIGNATURE, Set.of(), SystemTableAccess.ALL_ROWS),
         CursorBuildSpec.builder().setPhysicalColumns(Set.of("task_id")).build()
     );
 
-    Assertions.assertEquals(Set.of("task_id"), provider.columns);
+    Assertions.assertEquals(SystemTableColumns.of(SIGNATURE, Set.of("task_id"), Set.of()), provider.columns);
+    Assertions.assertFalse(provider.columns.isRead("datasource"));
+  }
+
+  /**
+   * The provider fills the columns the table's row authorizer reads, even if the query doesn't read them, since rows
+   * are authorized after the provider returns them.
+   */
+  @Test
+  public void testPassesAuthorizationColumnsToProvider()
+  {
+    final RecordingProvider provider = new RecordingProvider();
+
+    readTaskIds(
+        new SystemTableCursorFactory(provider, SIGNATURE, Set.of("datasource"), SystemTableAccess.ALL_ROWS),
+        CursorBuildSpec.builder().setPhysicalColumns(Set.of("task_id")).build()
+    );
+
+    Assertions.assertTrue(provider.columns.isRead("task_id"));
+    Assertions.assertTrue(provider.columns.isRead("datasource"));
   }
 
   /**
@@ -134,7 +152,7 @@ public class SystemTableCursorFactoryTest
         () -> closed.set(true)
     );
 
-    try (CursorHolder holder = new SystemTableCursorFactory(provider, SIGNATURE, SystemTableAccess.ALL_ROWS)
+    try (CursorHolder holder = new SystemTableCursorFactory(provider, SIGNATURE, Set.of(), SystemTableAccess.ALL_ROWS)
         .makeCursorHolder(CursorBuildSpec.FULL_SCAN)) {
       Assertions.assertFalse(holder.asCursor().isDone());
     }
@@ -168,7 +186,8 @@ public class SystemTableCursorFactoryTest
         failingRows,
         () -> closed.set(true)
     );
-    final SystemTableSegment segment = new SystemTableSegment(provider, SIGNATURE, SystemTableAccess.ALL_ROWS);
+    final SystemTableSegment segment =
+        new SystemTableSegment(provider, SIGNATURE, Set.of(), SystemTableAccess.ALL_ROWS);
 
     Assertions.assertThrows(IllegalStateException.class, () -> segment.as(CloseableShapeshifter.class));
     Assertions.assertTrue(closed.get());
@@ -195,8 +214,8 @@ public class SystemTableCursorFactoryTest
 
   static class RecordingProvider implements SystemTableDataProvider
   {
-    private List<Filter> filters;
-    private Set<String> columns;
+    List<Filter> filters;
+    SystemTableColumns columns;
 
     @Override
     public Set<String> getPushdownColumns()
@@ -205,7 +224,7 @@ public class SystemTableCursorFactoryTest
     }
 
     @Override
-    public Iterable<Object[]> getRows(final List<Filter> filters, @Nullable final Set<String> columns)
+    public Iterable<Object[]> getRows(final List<Filter> filters, final SystemTableColumns columns)
     {
       this.filters = filters;
       this.columns = columns;

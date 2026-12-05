@@ -34,6 +34,7 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /**
  * The rows of a system table on this server, as read by one caller.
@@ -45,16 +46,20 @@ public class SystemTableSegment implements Segment
   private final SystemTableAccess access;
   private final SystemTableCursorFactory cursorFactory;
 
+  /**
+   * @param authorizationColumns columns that the access reads, which are read whatever columns the query reads
+   */
   public SystemTableSegment(
       final SystemTableDataProvider provider,
       final RowSignature rowSignature,
+      final Set<String> authorizationColumns,
       final SystemTableAccess access
   )
   {
     this.provider = provider;
     this.rowSignature = rowSignature;
     this.access = access;
-    this.cursorFactory = new SystemTableCursorFactory(provider, rowSignature, access);
+    this.cursorFactory = new SystemTableCursorFactory(provider, rowSignature, authorizationColumns, access);
   }
 
   @Nullable
@@ -82,7 +87,7 @@ public class SystemTableSegment implements Segment
       // column: the rows aren't read through a cursor, so no filter is pushed down and no column is left out. Reading
       // them through a sequence closes the provider's rows even if reading them fails.
       final ArrayList<Object[]> rows = SystemTableCursorFactory
-          .makeAuthorizedRowSequence(provider.getRows(List.of(), null), access)
+          .makeAuthorizedRowSequence(provider.getRows(List.of(), SystemTableColumns.all(rowSignature)), access)
           .accumulate(new ArrayList<>(), Accumulators.list());
       return new ArrayListSegment<>(rows, cursorFactory.getRowAdapter(), rowSignature).as(clazz);
     }

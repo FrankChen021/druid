@@ -21,7 +21,6 @@ package org.apache.druid.server.system.table;
 
 import org.apache.druid.query.filter.Filter;
 
-import javax.annotation.Nullable;
 import java.util.List;
 import java.util.Set;
 
@@ -47,15 +46,15 @@ public interface SystemTableDataProvider
    * {@link String} or null, and a {@code LONG} column holds a {@link Number} or null. It's called synchronously on
    * the thread that runs the query.
    *
-   * <p>A provider can leave the columns the query doesn't read null to skip computing them. It must still fill every
-   * column that the table's {@link SystemTableRowAuthorizer} reads, since rows are authorized after this method
-   * returns. If the iterator of the returned rows is {@link java.io.Closeable}, it's closed once the query stops
-   * reading it, even if the query stops early.</p>
+   * <p>A provider must fill the columns that {@code columns} says are read, and can leave the others null to skip
+   * computing them.
+   * If the iterator of the returned rows is {@link java.io.Closeable}, it's closed once the query stops reading it,
+   * even if the query stops early.</p>
    *
    * @param filters filters that read only {@link #getPushdownColumns() pushdown columns}. The result must include
    *                every row matching all of them, and may include other rows: the query applies its whole filter to
    *                the result.
-   * @param columns columns the query reads, or null if it may read every column
+   * @param columns the columns to fill: the columns the query reads, and the columns the table's row authorizer reads
    */
-  Iterable<Object[]> getRows(List<Filter> filters, @Nullable Set<String> columns);
+  Iterable<Object[]> getRows(List<Filter> filters, SystemTableColumns columns);
 }

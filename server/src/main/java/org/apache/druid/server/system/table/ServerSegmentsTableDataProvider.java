@@ -38,6 +38,7 @@ import java.util.Set;
  */
 public class ServerSegmentsTableDataProvider implements SystemTableDataProvider
 {
+  private static final int SEGMENT_ID_COLUMN = ServerSegmentsTableDescriptor.ROW_SIGNATURE.indexOf("segment_id");
   private static final Set<String> PUSHDOWN_COLUMNS = Set.of("server", "segment_id", "datasource");
 
   private final TimelineServerView serverView;
@@ -55,11 +56,11 @@ public class ServerSegmentsTableDataProvider implements SystemTableDataProvider
   }
 
   /**
-   * Returns rows that hold {@code segment_id} only if the query reads it, since it is formatted for every row. The
-   * other columns are always filled: they cost nothing, and rows are authorized by {@code datasource}.
+   * Returns rows that hold {@code segment_id} only if it is read, since it is formatted for every row.
+   * The other columns cost nothing, so they are always filled.
    */
   @Override
-  public Iterable<Object[]> getRows(final List<Filter> filters, @Nullable final Set<String> columns)
+  public Iterable<Object[]> getRows(final List<Filter> filters, final SystemTableColumns columns)
   {
     final Map<String, Set<String>> stringValues = SystemTableStringFilters.getStringValues(filters);
     if (stringValues.values().stream().anyMatch(Set::isEmpty)) {
@@ -73,7 +74,7 @@ public class ServerSegmentsTableDataProvider implements SystemTableDataProvider
         serverView.getDruidServers(),
         server -> SystemTableStringFilters.matches(serverFilter, server.getHost())
     );
-    final boolean readSegmentId = columns == null || columns.contains("segment_id");
+    final boolean readSegmentId = columns.isRead(SEGMENT_ID_COLUMN);
     return Iterables.concat(
         Iterables.transform(
             servers,

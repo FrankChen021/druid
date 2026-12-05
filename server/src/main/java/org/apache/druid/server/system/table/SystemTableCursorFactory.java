@@ -66,18 +66,24 @@ public class SystemTableCursorFactory implements ResidentCursorFactory
 {
   private final SystemTableDataProvider provider;
   private final RowSignature rowSignature;
+  private final Set<String> authorizationColumns;
   private final SystemTableAccess access;
   private final RowAdapter<Object[]> rowAdapter;
   private final RowBasedCursorFactory<Object[]> capabilitiesCursorFactory;
 
+  /**
+   * @param authorizationColumns columns that the access reads, which are read whatever columns the query reads
+   */
   public SystemTableCursorFactory(
       final SystemTableDataProvider provider,
       final RowSignature rowSignature,
+      final Set<String> authorizationColumns,
       final SystemTableAccess access
   )
   {
     this.provider = provider;
     this.rowSignature = rowSignature;
+    this.authorizationColumns = authorizationColumns;
     this.access = access;
     this.rowAdapter = columnName -> {
       final int columnNumber = rowSignature.indexOf(columnName);
@@ -90,7 +96,10 @@ public class SystemTableCursorFactory implements ResidentCursorFactory
   @Override
   public CursorHolder makeCursorHolder(final CursorBuildSpec spec)
   {
-    final Iterable<Object[]> providerRows = provider.getRows(getPushdownFilters(spec), spec.getPhysicalColumns());
+    final Iterable<Object[]> providerRows = provider.getRows(
+        getPushdownFilters(spec),
+        SystemTableColumns.of(rowSignature, spec.getPhysicalColumns(), authorizationColumns)
+    );
     final Supplier<Sequence<Object[]>> rows = () -> makeAuthorizedRowSequence(providerRows, access);
     // Row-based cursor holders read their rows only once a cursor is made, so this reads nothing yet.
     final CursorHolder rowCursorHolder =

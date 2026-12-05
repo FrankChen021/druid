@@ -44,6 +44,9 @@ import java.util.Set;
 
 public class ServerSegmentsTableDataProviderTest
 {
+  private static final SystemTableColumns ALL_COLUMNS =
+      SystemTableColumns.all(ServerSegmentsTableDescriptor.ROW_SIGNATURE);
+
   private static final AuthenticationResult AUTHENTICATION_RESULT =
       new AuthenticationResult("test-user", "test", null, null);
 
@@ -68,7 +71,7 @@ public class ServerSegmentsTableDataProviderTest
                 new EqualityFilter("segment_id", ColumnType.STRING, selectedSegment.getId().toString(), null),
                 new InDimFilter("datasource", Set.of("selected", "missing"))
             ),
-            null
+            ALL_COLUMNS
         )
     );
 
@@ -98,16 +101,19 @@ public class ServerSegmentsTableDataProviderTest
 
     Assertions.assertArrayEquals(
         new Object[]{"historical:8083", null, "foo"},
-        toRows(provider.getRows(List.of(), Set.of("datasource"))).get(0)
+        toRows(provider.getRows(List.of(), columns(Set.of("datasource")))).get(0)
     );
     Assertions.assertArrayEquals(
         new Object[]{"historical:8083", segment.getId().toString(), "foo"},
-        toRows(provider.getRows(List.of(), Set.of("segment_id"))).get(0)
+        toRows(provider.getRows(List.of(), columns(Set.of("segment_id")))).get(0)
     );
     Assertions.assertArrayEquals(
         new Object[]{"historical:8083", segment.getId().toString(), "foo"},
         toRows(
-            provider.getRows(List.of(new SelectorFilter("segment_id", segment.getId().toString())), Set.of("server"))
+            provider.getRows(
+                List.of(new SelectorFilter("segment_id", segment.getId().toString())),
+                columns(Set.of("server"))
+            )
         ).get(0)
     );
     EasyMock.verify(serverView);
@@ -125,7 +131,7 @@ public class ServerSegmentsTableDataProviderTest
     final List<Object[]> rows = toRows(
         new ServerSegmentsTableDataProvider(serverView).getRows(
             List.of(new SelectorFilter("datasource", "foo"), new SelectorFilter("datasource", "bar")),
-            null
+            ALL_COLUMNS
         )
     );
 
@@ -183,6 +189,18 @@ public class ServerSegmentsTableDataProviderTest
             ResourceType.STATE.equals(resource.getType()) ? Access.DENIED : Access.OK;
       }
     };
+  }
+
+  /**
+   * Returns the columns a query reads, with the columns the table's row authorizer reads.
+   */
+  private static SystemTableColumns columns(final Set<String> queriedColumns)
+  {
+    return SystemTableColumns.of(
+        ServerSegmentsTableDescriptor.ROW_SIGNATURE,
+        queriedColumns,
+        new ServerSegmentsTableDescriptor().getAuthorizationColumns()
+    );
   }
 
   private static DruidServer server(final String host, final DataSegment... segments)

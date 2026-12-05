@@ -35,6 +35,7 @@ import org.apache.druid.query.filter.Filter;
 import org.apache.druid.segment.column.ValueType;
 import org.apache.druid.segment.metadata.AvailableSegmentMetadata;
 import org.apache.druid.server.system.table.SegmentsTableDescriptor;
+import org.apache.druid.server.system.table.SystemTableColumns;
 import org.apache.druid.server.system.table.SystemTableDataProvider;
 import org.apache.druid.server.system.table.SystemTableStringFilters;
 import org.apache.druid.timeline.DataSegment;
@@ -93,7 +94,6 @@ public class SegmentsTableDataProvider implements SystemTableDataProvider
   private static final Set<String> AVAILABILITY_COLUMNS =
       Set.of("num_replicas", "is_available", "num_rows", "is_realtime", "is_active");
   private static final Set<String> PUSHDOWN_COLUMNS = Set.of("datasource", "segment_id", "start", "end", "version");
-  private static final int DATASOURCE_COLUMN = SegmentsTableDescriptor.ROW_SIGNATURE.indexOf("datasource");
 
   private final Provider<BrokerSegmentMetadataCache> segmentMetadataCacheProvider;
   private final MetadataSegmentView metadataView;
@@ -118,20 +118,20 @@ public class SegmentsTableDataProvider implements SystemTableDataProvider
   }
 
   /**
-   * Returns rows that hold only the given columns, and {@code datasource}, which rows are authorized by. The other
-   * columns are null, so the query doesn't pay for serializing JSON columns it doesn't read. Each pass over the rows
-   * fetches the published segments again, and its iterator closes the Coordinator response when closed.
+   * Returns rows that hold only the given columns.
+   * The other columns are null, so the query doesn't pay for serializing JSON columns it doesn't read.
+   * Each pass over the rows fetches the published segments again, and its iterator closes the Coordinator response
+   * when closed.
    */
   @Override
-  public Iterable<Object[]> getRows(final List<Filter> filters, @Nullable final Set<String> columns)
+  public Iterable<Object[]> getRows(final List<Filter> filters, final SystemTableColumns columns)
   {
     final Map<String, Set<String>> stringValues = SystemTableStringFilters.getStringValues(filters);
     if (stringValues.values().stream().anyMatch(Set::isEmpty)) {
       // The filters allow no value of some column, such as datasource = 'a' AND datasource = 'b'.
       return List.of();
     }
-    final boolean[] projects = getProjects(columns);
-    final boolean readAvailability = columns == null || columns.stream().anyMatch(AVAILABILITY_COLUMNS::contains);
+    final boolean readAvailability = AVAILABILITY_COLUMNS.stream().anyMatch(columns::isRead);
     return () -> {
       final Closer closer = Closer.create();
       final Iterator<Object[]> rawRows = Iterators.filter(
@@ -145,7 +145,7 @@ public class SegmentsTableDataProvider implements SystemTableDataProvider
           ),
           Objects::nonNull
       );
-      return CloseableIterators.wrap(Iterators.transform(rawRows, row -> fillRow(row, projects, jsonMapper)), closer);
+      return CloseableIterators.wrap(Iterators.transform(rawRows, row -> fillRow(row, columns, jsonMapper)), closer);
     };
   }
 
@@ -358,27 +358,12 @@ public class SegmentsTableDataProvider implements SystemTableDataProvider
   /**
    * Converts the given columns of the raw row to their declared types, in place, and sets the other columns to null.
    */
-  private static Object[] fillRow(final Object[] row, final boolean[] projects, final ObjectMapper jsonMapper)
+  private static Object[] fillRow(final Object[] row, final SystemTableColumns columns, final ObjectMapper jsonMapper)
   {
     for (int column = 0; column < row.length; column++) {
-      row[column] = projects[column] ? convertValue(column, row[column], jsonMapper) : null;
+      row[column] = columns.isRead(column) ? convertValue(column, row[column], jsonMapper) : null;
     }
     return row;
-  }
-
-  /**
-   * Returns the columns to fill for a query that reads the given columns, or every column if null. The
-   * {@code datasource} column is always filled, since rows are authorized by it.
-   */
-  private static boolean[] getProjects(@Nullable final Set<String> columns)
-  {
-    final boolean[] projects = new boolean[SegmentsTableDescriptor.ROW_SIGNATURE.size()];
-    for (int column = 0; column < projects.length; column++) {
-      projects[column] = columns == null
-                         || column == DATASOURCE_COLUMN
-                         || columns.contains(SegmentsTableDescriptor.ROW_SIGNATURE.getColumnName(column));
-    }
-    return projects;
   }
 
   /**
