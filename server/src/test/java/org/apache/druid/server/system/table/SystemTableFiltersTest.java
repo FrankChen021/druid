@@ -149,6 +149,11 @@ public class SystemTableFiltersTest
             SERVER
         )
     );
+    // An empty IN, which the query matches against no row anyway.
+    Assertions.assertNull(values(new InDimFilter(SERVER, Set.of())));
+    Assertions.assertNull(
+        SystemTableFilters.getStringValues(new TypedInFilter(SERVER, ColumnType.STRING, List.of(), null, null), SERVER)
+    );
     // A null value, as in IS NULL.
     Assertions.assertNull(SystemTableFilters.getStringValues(new SelectorFilter(SERVER, null), SERVER));
     // A non-string match type compares values as that type.

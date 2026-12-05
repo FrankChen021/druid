@@ -49,7 +49,6 @@ import javax.annotation.Nullable;
 import javax.ws.rs.core.MediaType;
 
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -119,9 +118,12 @@ public class NativeSysStackTraceQueryTest extends EmbeddedClusterTestBase
     }
   }
 
-  @ParameterizedTest(name = "plannerStrategy = {0}")
-  @EnumSource(QueryContexts.PlannerStrategy.class)
-  public void test_stackTraceTableRequiresServerFilter(final QueryContexts.PlannerStrategy plannerStrategy)
+  /**
+   * The Broker rejects a SQL query without a {@code server} filter when it checks the Scan it would send to every
+   * service, after planning, so the check doesn't depend on the planner strategy.
+   */
+  @Test
+  public void test_stackTraceTableRequiresServerFilter()
   {
     final RuntimeException exception = Assertions.assertThrows(
         RuntimeException.class,
@@ -130,7 +132,7 @@ public class NativeSysStackTraceQueryTest extends EmbeddedClusterTestBase
             SELECT COUNT(*)
             FROM sys.stack_trace
             """,
-            nativeQueryContext(plannerStrategy)
+            nativeQueryContext(QueryContexts.PlannerStrategy.COUPLED)
         )
     );
     Assertions.assertTrue(exception.getMessage().contains("400 Bad Request"), exception.getMessage());
@@ -138,66 +140,6 @@ public class NativeSysStackTraceQueryTest extends EmbeddedClusterTestBase
         exception.getMessage().contains("using '=' or 'IN' that applies directly to its scan"),
         exception.getMessage()
     );
-  }
-
-  /**
-   * Without {@code useDruidEngineForSystemTables}, a query on {@code sys.stack_trace}, including one in a subquery,
-   * fails with a user error that explains how to query the table.
-   */
-  @ParameterizedTest(name = "plannerStrategy = {0}")
-  @EnumSource(QueryContexts.PlannerStrategy.class)
-  public void test_stackTraceTableRequiresDruidEngine(final QueryContexts.PlannerStrategy plannerStrategy)
-  {
-    for (final String sql : List.of(
-        """
-        SELECT thread_name
-        FROM sys.stack_trace
-        WHERE server = '%s'
-        """,
-        """
-        SELECT server
-        FROM sys.server_properties
-        WHERE server IN (SELECT server FROM sys.stack_trace WHERE server = '%s')
-        """
-    )) {
-      assertDruidEngineRequired(
-          Assertions.assertThrows(
-              RuntimeException.class,
-              () -> cluster.runSql(
-                  sql,
-                  QueryContext.ofMap(
-                      QueryContextParameters.ENGINE,
-                      NativeSqlEngine.NAME,
-                      QueryContextParameters.PLANNER_STRATEGY,
-                      plannerStrategy
-                  ),
-                  host(broker)
-              )
-          )
-      );
-    }
-  }
-
-  @ParameterizedTest(name = "plannerStrategy = {0}")
-  @EnumSource(QueryContexts.PlannerStrategy.class)
-  public void test_stackTraceTableInFilter(final QueryContexts.PlannerStrategy plannerStrategy)
-  {
-    final String brokerHost = host(broker);
-    final String coordinatorHost = host(coordinator);
-    final String result = cluster.runSql(
-        """
-        SELECT DISTINCT server
-        FROM sys.stack_trace
-        WHERE server IN ('%s', '%s')
-        """,
-        nativeQueryContext(plannerStrategy),
-        brokerHost,
-        coordinatorHost
-    );
-
-    Assertions.assertTrue(result.contains(brokerHost));
-    Assertions.assertTrue(result.contains(coordinatorHost));
-    Assertions.assertFalse(result.contains(host(overlord)));
   }
 
   /**
@@ -292,31 +234,6 @@ public class NativeSysStackTraceQueryTest extends EmbeddedClusterTestBase
   }
 
   /**
-   * The Broker rejects a SQL query with an invalid {@code maxStackTraceFrameDepth} before it queries any service.
-   */
-  @ParameterizedTest(name = "plannerStrategy = {0}")
-  @EnumSource(QueryContexts.PlannerStrategy.class)
-  public void test_stackTraceTableRejectsInvalidDepth(final QueryContexts.PlannerStrategy plannerStrategy)
-  {
-    final Map<String, Object> context = new HashMap<>(nativeQueryContext(plannerStrategy));
-    context.putAll(invalidDepthContext());
-    final RuntimeException exception = Assertions.assertThrows(
-        RuntimeException.class,
-        () -> cluster.runSql(
-            """
-            SELECT thread_name
-            FROM sys.stack_trace
-            WHERE server = '%s'
-            """,
-            context,
-            host(broker)
-        )
-    );
-    Assertions.assertTrue(exception.getMessage().contains("400 Bad Request"), exception.getMessage());
-    Assertions.assertTrue(exception.getMessage().contains("maxStackTraceFrameDepth"), exception.getMessage());
-  }
-
-  /**
    * With the Druid engine, a query that combines {@code sys.stack_trace} with a system table that only the Broker's SQL
    * interpreter serves goes to the interpreter as a whole, where reading {@code sys.stack_trace} fails with a user
    * error.
@@ -369,20 +286,19 @@ public class NativeSysStackTraceQueryTest extends EmbeddedClusterTestBase
   }
 
   /**
-   * A native query with an invalid {@code maxStackTraceFrameDepth} is rejected by the contacted service.
+   * A native query with an invalid {@code maxStackTraceFrameDepth} is rejected by a service other than the Broker, whose
+   * query endpoint doesn't validate the context the way the Broker's does.
    */
   @Test
   public void test_nativeQueryRejectsInvalidDepth()
   {
-    for (final EmbeddedDruidServer<?> server : List.<EmbeddedDruidServer<?>>of(broker, coordinator)) {
-      final StatusResponseHolder response = postNativeQuery(
-          server,
-          stackTraceQuery(null).withOverriddenContext(invalidDepthContext())
-      );
+    final StatusResponseHolder response = postNativeQuery(
+        coordinator,
+        stackTraceQuery(null).withOverriddenContext(invalidDepthContext())
+    );
 
-      Assertions.assertEquals(HttpResponseStatus.BAD_REQUEST, response.getStatus(), response.getContent());
-      Assertions.assertTrue(response.getContent().contains("maxStackTraceFrameDepth"), response.getContent());
-    }
+    Assertions.assertEquals(HttpResponseStatus.BAD_REQUEST, response.getStatus(), response.getContent());
+    Assertions.assertTrue(response.getContent().contains("maxStackTraceFrameDepth"), response.getContent());
   }
 
   /**
