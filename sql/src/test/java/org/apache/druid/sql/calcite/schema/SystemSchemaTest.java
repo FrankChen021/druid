@@ -114,6 +114,7 @@ import org.apache.druid.server.security.AuthorizerMapper;
 import org.apache.druid.server.security.NoopEscalator;
 import org.apache.druid.server.security.ResourceType;
 import org.apache.druid.server.system.table.ServerSegmentsTableDescriptor;
+import org.apache.druid.server.system.table.ServersTableDescriptor;
 import org.apache.druid.sql.calcite.planner.PlannerConfig;
 import org.apache.druid.sql.calcite.run.SqlEngine;
 import org.apache.druid.sql.calcite.schema.SystemSchema.QueriesTable;
@@ -1063,7 +1064,8 @@ public class SystemSchemaTest extends CalciteTestBase
                                                          overlordClient,
                                                          coordinatorClient,
                                                          MAPPER,
-                                                         createAuthResult(Users.SUPER)
+                                                         createAuthResult(Users.SUPER),
+                                                         false
                                                      )
                                                      .createMock();
     EasyMock.replay(serversTable);
@@ -1450,7 +1452,7 @@ public class SystemSchemaTest extends CalciteTestBase
     }
 
     // Verify value types.
-    verifyTypes(rows, SystemSchema.SERVERS_SIGNATURE);
+    verifyTypes(rows, ServersTableDescriptor.ROW_SIGNATURE);
   }
 
   private DruidServer mockDataServer(String name, long currentSize, long maxSize, String tier)
