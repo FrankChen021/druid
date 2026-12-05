@@ -27,9 +27,7 @@ import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.filter.EqualityFilter;
 import org.apache.druid.query.filter.Filter;
 import org.apache.druid.query.filter.InDimFilter;
-import org.apache.druid.query.filter.TypedInFilter;
 import org.apache.druid.segment.column.ColumnType;
-import org.apache.druid.segment.filter.OrFilter;
 import org.apache.druid.segment.filter.SelectorFilter;
 import org.apache.druid.server.DruidNode;
 import org.apache.druid.server.system.table.StackTraceTableDataProvider;
@@ -64,19 +62,9 @@ public class StackTraceTableDataProviderTest
    * {@code server} filter. The filter is required only for SQL, before fan-out.
    */
   @Test
-  public void testReturnsOwnRowsWithoutServerFilter()
+  public void testReturnsOwnRowsWithNodeMetadataWithoutServerFilter()
   {
     final List<Object[]> rows = toRows(provider().getRows(List.of(), null));
-
-    Assertions.assertFalse(rows.isEmpty());
-    Assertions.assertEquals("localhost:8080", rows.get(0)[0]);
-  }
-
-  @Test
-  public void testReturnsStackRowsWithNodeMetadata()
-  {
-    final StackTraceTableDataProvider provider = provider();
-    final List<Object[]> rows = toRows(provider.getRows(SELF_SERVER_FILTER, null));
 
     Assertions.assertFalse(rows.isEmpty());
     final Object[] row = rows.get(0);
@@ -134,57 +122,21 @@ public class StackTraceTableDataProviderTest
     Assertions.assertTrue(rows.stream().anyMatch(thread -> ((String) thread[15]).contains("\n\tat ")));
   }
 
+  /**
+   * The provider returns no rows when the {@code server} or {@code service_name} filters rule this service out. Which
+   * filters it can read is covered by {@code SystemTableFiltersTest}.
+   */
   @Test
-  public void testAppliesServerServiceNameAndInFilters()
+  public void testAppliesServerAndServiceNameFilters()
   {
     final StackTraceTableDataProvider provider = provider();
     final Filter wrongServer = new SelectorFilter("server", "other:8080");
     final Filter wrongService = new EqualityFilter("service_name", ColumnType.STRING, "broker", null);
+    final Filter serverIn = new InDimFilter("server", List.of("other:8080", "localhost:8080"), null);
 
     Assertions.assertTrue(toRows(provider.getRows(List.of(wrongServer), null)).isEmpty());
-    Assertions.assertTrue(
-        toRows(provider.getRows(List.of(SELF_SERVER_FILTER.get(0), wrongService), null)).isEmpty()
-    );
-    Assertions.assertFalse(
-        toRows(
-            provider.getRows(
-                List.of(new InDimFilter("server", List.of("other:8080", "localhost:8080"), null)),
-                null
-            )
-        ).isEmpty()
-    );
-    Assertions.assertFalse(
-        toRows(
-            provider.getRows(
-                List.of(
-                    new TypedInFilter(
-                        "server",
-                        ColumnType.STRING,
-                        null,
-                        List.of("localhost:8080", "other:8080"),
-                        null
-                    )
-                ),
-                null
-            )
-        ).isEmpty()
-    );
-    Assertions.assertFalse(
-        toRows(
-            provider.getRows(
-                List.of(
-                    new OrFilter(
-                        List.of(
-                            new EqualityFilter("server", ColumnType.STRING, "other:8080", null),
-                            new EqualityFilter("server", ColumnType.STRING, "localhost:8080", null)
-                        )
-                    ),
-                    new SelectorFilter("service_name", "coordinator")
-                ),
-                null
-            )
-        ).isEmpty()
-    );
+    Assertions.assertTrue(toRows(provider.getRows(List.of(SELF_SERVER_FILTER.get(0), wrongService), null)).isEmpty());
+    Assertions.assertFalse(toRows(provider.getRows(List.of(serverIn), null)).isEmpty());
   }
 
   @Test
@@ -199,10 +151,11 @@ public class StackTraceTableDataProviderTest
         )
     );
 
-    Assertions.assertFalse(rows.isEmpty());
-    Assertions.assertTrue(
-        rows.stream().allMatch(row -> countStackFrames((String) row[15]) <= 10)
-    );
+    final Object[] currentThread = findThreadRow(rows, Thread.currentThread().threadId());
+    Assertions.assertNotNull(currentThread);
+    // The test runs well over 10 frames deep, so its stack is cut at exactly 10.
+    Assertions.assertEquals(10, countStackFrames((String) currentThread[15]), (String) currentThread[15]);
+    Assertions.assertTrue(rows.stream().allMatch(row -> countStackFrames((String) row[15]) <= 10));
   }
 
   /**

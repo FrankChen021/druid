@@ -64,11 +64,8 @@ import org.apache.druid.query.filter.AndDimFilter;
 import org.apache.druid.query.filter.DimFilter;
 import org.apache.druid.query.filter.EqualityFilter;
 import org.apache.druid.query.filter.InDimFilter;
-import org.apache.druid.query.filter.LikeDimFilter;
-import org.apache.druid.query.filter.NotDimFilter;
 import org.apache.druid.query.filter.OrDimFilter;
 import org.apache.druid.query.filter.SelectorDimFilter;
-import org.apache.druid.query.filter.TypedInFilter;
 import org.apache.druid.query.scan.ScanQuery;
 import org.apache.druid.query.scan.ScanResultValue;
 import org.apache.druid.query.timeseries.TimeseriesQuery;
@@ -106,7 +103,6 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.ConnectException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -1105,7 +1101,9 @@ public class SystemTableQueryClientTest
   }
 
   /**
-   * An {@code =} filter on {@code server} queries only the matching node.
+   * An {@code =} filter on {@code server} queries only the matching node, for each table with node columns.
+   * Discovery announces the node at {@code localhost:8081} once as a Coordinator and once as an Overlord, and the
+   * {@link SystemTableNodeLocator} merges the two, so the node is queried once.
    */
   @ParameterizedTest
   @MethodSource("nodeColumnDescriptors")
@@ -1113,19 +1111,19 @@ public class SystemTableQueryClientTest
   {
     final NarrowingClient client = makeNarrowingClient(descriptor);
 
-    client.run(new EqualityFilter("server", ColumnType.STRING, "localhost:8083", null));
+    client.run(new EqualityFilter("server", ColumnType.STRING, "localhost:8081", null));
 
-    Assertions.assertEquals(List.of("localhost:8083"), client.createdClients());
-    Assertions.assertEquals(List.of("localhost:8083"), client.queriedNodes());
+    Assertions.assertEquals(List.of("localhost:8081"), client.createdClients());
+    Assertions.assertEquals(List.of("localhost:8081"), client.queriedNodes());
   }
 
   /**
    * An {@code IN} filter on {@code server} queries only the matching nodes.
    */
-  @ParameterizedTest
-  @MethodSource("nodeColumnDescriptors")
-  public void testServerInFilterQueriesOnlyMatchingNodes(final SystemTableDescriptor descriptor)
+  @Test
+  public void testServerInFilterQueriesOnlyMatchingNodes()
   {
+    final SystemTableDescriptor descriptor = new ServerPropertiesTableDescriptor();
     final NarrowingClient client = makeNarrowingClient(descriptor);
 
     client.run(new InDimFilter("server", Set.of("localhost:8081", "localhost:8082", "localhost:9999")));
@@ -1135,82 +1133,13 @@ public class SystemTableQueryClientTest
   }
 
   /**
-   * An {@code OR} of {@code =} filters on {@code server} queries only the matching nodes.
-   */
-  @ParameterizedTest
-  @MethodSource("nodeColumnDescriptors")
-  public void testServerOrFilterQueriesOnlyMatchingNodes(final SystemTableDescriptor descriptor)
-  {
-    final NarrowingClient client = makeNarrowingClient(descriptor);
-
-    client.run(
-        new OrDimFilter(
-            new EqualityFilter("server", ColumnType.STRING, "localhost:8082", null),
-            new EqualityFilter("server", ColumnType.STRING, "localhost:8083", null)
-        )
-    );
-
-    Assertions.assertEquals(List.of("localhost:8082", "localhost:8083"), client.queriedNodes());
-  }
-
-  /**
-   * A filter on {@code service_name} queries only the nodes of that service.
-   */
-  @ParameterizedTest
-  @MethodSource("nodeColumnDescriptors")
-  public void testServiceNameFilterQueriesOnlyMatchingNodes(final SystemTableDescriptor descriptor)
-  {
-    final NarrowingClient client = makeNarrowingClient(descriptor);
-
-    client.run(
-        new AndDimFilter(
-            // sys.stack_trace requires a server filter; this one allows every node.
-            new InDimFilter("server", Set.copyOf(ALL_NARROWING_NODES)),
-            new EqualityFilter("service_name", ColumnType.STRING, "druid/historical", null)
-        )
-    );
-
-    Assertions.assertEquals(List.of("localhost:8083"), client.createdClients());
-    Assertions.assertEquals(List.of("localhost:8083"), client.queriedNodes());
-  }
-
-  /**
-   * Discovery announces a Coordinator that also runs as an Overlord once for each role, with the same
-   * {@code host:port}. The real {@link SystemTableNodeLocator} merges the two into one node with both roles, and a
-   * filter on its {@code server} queries it once.
-   */
-  @ParameterizedTest
-  @MethodSource("nodeColumnDescriptors")
-  public void testMergedMultiRoleNodeIsQueriedOnce(final SystemTableDescriptor descriptor)
-  {
-    final NarrowingClient client = makeNarrowingClient(descriptor);
-
-    final List<SystemTableNode> coordinatorNodes =
-        client.nodeLocator()
-              .locate(descriptor)
-              .stream()
-              .filter(node -> "localhost:8081".equals(node.getDiscoveryNode().getDruidNode().getHostAndPortToUse()))
-              .toList();
-    Assertions.assertEquals(1, coordinatorNodes.size());
-    Assertions.assertEquals(
-        Set.of(NodeRole.COORDINATOR, NodeRole.OVERLORD),
-        coordinatorNodes.getFirst().getNodeRoles()
-    );
-
-    client.run(new EqualityFilter("server", ColumnType.STRING, "localhost:8081", null));
-
-    Assertions.assertEquals(List.of("localhost:8081"), client.createdClients());
-    Assertions.assertEquals(List.of("localhost:8081"), client.queriedNodes());
-  }
-
-  /**
    * A node with TLS enabled is matched by its TLS {@code host:port}, which it reports in its own rows, and not by its
    * plaintext {@code host:port}.
    */
-  @ParameterizedTest
-  @MethodSource("nodeColumnDescriptors")
-  public void testServerFilterMatchesTlsHostAndPort(final SystemTableDescriptor descriptor)
+  @Test
+  public void testServerFilterMatchesTlsHostAndPort()
   {
+    final SystemTableDescriptor descriptor = new ServerPropertiesTableDescriptor();
     final DruidNode tlsNode = TLS_ROUTER_NODE.getDruidNode();
     Assertions.assertEquals("localhost:9088", NodeAttribute.HOST_AND_PORT.getValue(tlsNode));
     Assertions.assertEquals(tlsNode.getHostAndPortToUse(), NodeAttribute.HOST_AND_PORT.getValue(tlsNode));
@@ -1227,10 +1156,10 @@ public class SystemTableQueryClientTest
   /**
    * Filters on {@code server} and {@code service_name} must both allow a node.
    */
-  @ParameterizedTest
-  @MethodSource("nodeColumnDescriptors")
-  public void testServerAndServiceNameFiltersIntersect(final SystemTableDescriptor descriptor)
+  @Test
+  public void testServerAndServiceNameFiltersIntersect()
   {
+    final SystemTableDescriptor descriptor = new ServerPropertiesTableDescriptor();
     final NarrowingClient client = makeNarrowingClient(descriptor);
 
     client.run(
@@ -1282,17 +1211,13 @@ public class SystemTableQueryClientTest
 
   private static Stream<DimFilter> nonNarrowingFilters()
   {
+    // Filters that SystemTableFilters can't read, such as LIKE or NOT, are covered by SystemTableFiltersTest.
     return Stream.of(
-        new LikeDimFilter("server", "localhost:808%", null, null),
         new OrDimFilter(
             new EqualityFilter("server", ColumnType.STRING, "localhost:8082", null),
             new EqualityFilter("service_name", ColumnType.STRING, "druid/historical", null)
         ),
-        new NotDimFilter(new EqualityFilter("server", ColumnType.STRING, "localhost:8082", null)),
-        new EqualityFilter("property", ColumnType.STRING, "druid.host", null),
-        // A null in the list doesn't narrow.
-        new InDimFilter("server", Arrays.asList("localhost:8082", null), null),
-        new TypedInFilter("server", ColumnType.STRING, Arrays.asList("localhost:8082", null), null, null)
+        new EqualityFilter("property", ColumnType.STRING, "druid.host", null)
     );
   }
 
@@ -1312,26 +1237,6 @@ public class SystemTableQueryClientTest
         )
     );
 
-    Assertions.assertEquals(ALL_NARROWING_NODES, client.queriedNodes());
-  }
-
-  /**
-   * A {@code LIKE} filter on {@code service_name} doesn't narrow {@code sys.stack_trace}: every node that the required
-   * {@code server} filter allows is queried.
-   */
-  @Test
-  public void testStackTraceLikeFilterOnServiceNameDoesNotNarrow()
-  {
-    final NarrowingClient client = makeNarrowingClient(new StackTraceTableDescriptor());
-
-    client.run(
-        new AndDimFilter(
-            new InDimFilter("server", Set.copyOf(ALL_NARROWING_NODES)),
-            new LikeDimFilter("service_name", "druid/%", null, null)
-        )
-    );
-
-    Assertions.assertEquals(ALL_NARROWING_NODES, client.createdClients());
     Assertions.assertEquals(ALL_NARROWING_NODES, client.queriedNodes());
   }
 

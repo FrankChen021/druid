@@ -135,35 +135,11 @@ public class CalciteSysQueryTest extends BaseCalciteQueryTest
   /**
    * Setting {@code useDruidEngineForSystemTables} isn't enough when {@code druid.query.enableDruidEngineForSystemTables}
    * is off, as it is in this test, because {@code sys.stack_trace} then has no datasource representation.
-   */
-  @ParameterizedTest(name = "plannerStrategy = {0}")
-  @EnumSource(QueryContexts.PlannerStrategy.class)
-  public void testStackTraceWithoutDruidEngineEnabled(final QueryContexts.PlannerStrategy plannerStrategy)
-  {
-    testQueryThrows(
-        """
-        EXPLAIN PLAN FOR
-        SELECT thread_name
-        FROM sys.stack_trace
-        WHERE server = 'localhost:8082'
-        """,
-        QueryContext.ofMap(
-            QueryContextParameters.USE_DRUID_ENGINE_FOR_SYSTEM_TABLES,
-            true,
-            QueryContextParameters.PLANNER_STRATEGY,
-            plannerStrategy
-        ),
-        DruidException.class,
-        DruidExceptionMatcher.invalidInput().expectMessageIs(STACK_TRACE_REQUIRES_DRUID_ENGINE_MESSAGE)
-    );
-  }
-
-  /**
    * The error is raised wherever the table appears in the query, including subqueries and {@code EXPLAIN}.
    */
   @ParameterizedTest(name = "plannerStrategy = {0}")
   @EnumSource(QueryContexts.PlannerStrategy.class)
-  public void testStackTraceInSubqueryWithoutDruidEngineEnabled(final QueryContexts.PlannerStrategy plannerStrategy)
+  public void testStackTraceWithoutDruidEngineEnabled(final QueryContexts.PlannerStrategy plannerStrategy)
   {
     final Map<String, Object> context = QueryContext.ofMap(
         QueryContextParameters.USE_DRUID_ENGINE_FOR_SYSTEM_TABLES,
@@ -172,6 +148,7 @@ public class CalciteSysQueryTest extends BaseCalciteQueryTest
         plannerStrategy
     );
     for (final String sql : List.of(
+        "SELECT thread_name FROM sys.stack_trace WHERE server = 'x'",
         "SELECT dim1 FROM foo WHERE dim1 IN (SELECT thread_name FROM sys.stack_trace WHERE server = 'x')",
         "SELECT * FROM sys.servers WHERE server IN (SELECT server FROM sys.stack_trace WHERE server = 'x')",
         "SELECT dim1, (SELECT COUNT(*) FROM sys.stack_trace WHERE server = 'x') FROM foo",

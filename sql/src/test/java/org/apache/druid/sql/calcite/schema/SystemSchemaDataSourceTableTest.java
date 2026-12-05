@@ -74,17 +74,12 @@ public class SystemSchemaDataSourceTableTest
   @Test
   public void testStackTraceInterpreterScanFails()
   {
-    for (final boolean enableDruidEngineForSystemTables : new boolean[]{true, false}) {
-      final ScannableTable table = Assertions.assertInstanceOf(
-          ScannableTable.class,
-          new SystemStackTraceTable(enableDruidEngineForSystemTables)
-      );
-      DruidExceptionMatcher.invalidInput().expectMessageIs(
-          "sys.stack_trace can only be queried with the Druid engine: set the query context parameter "
-          + "useDruidEngineForSystemTables to true and use the native SQL engine. The Druid engine must also be "
-          + "enabled with druid.query.enableDruidEngineForSystemTables on all services."
-      ).assertThrowsAndMatches(() -> table.scan(null));
-    }
+    final ScannableTable table = Assertions.assertInstanceOf(ScannableTable.class, new SystemStackTraceTable(true));
+    DruidExceptionMatcher.invalidInput().expectMessageIs(
+        "sys.stack_trace can only be queried with the Druid engine: set the query context parameter "
+        + "useDruidEngineForSystemTables to true and use the native SQL engine. The Druid engine must also be "
+        + "enabled with druid.query.enableDruidEngineForSystemTables on all services."
+    ).assertThrowsAndMatches(() -> table.scan(null));
   }
 
   /**

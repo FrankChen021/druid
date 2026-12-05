@@ -26,14 +26,12 @@ import org.apache.druid.query.filter.Filter;
 import org.apache.druid.query.filter.InDimFilter;
 import org.apache.druid.query.filter.SelectorDimFilter;
 import org.apache.druid.segment.column.ColumnType;
-import org.apache.druid.segment.filter.OrFilter;
 import org.apache.druid.server.DruidNode;
 import org.apache.druid.server.log.StartupLoggingConfig;
 import org.apache.druid.server.security.SensitiveProperties;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
-import java.util.Arrays;
 import java.util.List;
 import java.util.Properties;
 import java.util.Set;
@@ -161,24 +159,18 @@ public class ServerPropertiesTableDataProviderTest
   }
 
   /**
-   * The provider skips its rows when an {@code IN} or an {@code OR} of equalities on {@code server} or
-   * {@code service_name} excludes it, and returns them when it includes it.
+   * The provider uses {@code IN} filters, not only equalities, to skip its rows. Which filters it can read is covered by
+   * {@code SystemTableFiltersTest}.
    */
   @Test
-  public void testAppliesInAndOrFilters()
+  public void testAppliesInFilters()
   {
     final ServerPropertiesTableDataProvider supplier = supplier(new Properties());
 
     Assertions.assertTrue(rows(supplier, new InDimFilter("server", Set.of("a:1", "b:2")).toFilter()).isEmpty());
-    Assertions.assertTrue(rows(supplier, new InDimFilter("service_name", Set.of("broker")).toFilter()).isEmpty());
-    Assertions.assertTrue(rows(supplier, or("server", "a:1", "b:2")).isEmpty());
     Assertions.assertFalse(
         rows(supplier, new InDimFilter("server", Set.of("a:1", "localhost:8080")).toFilter()).isEmpty()
     );
-    Assertions.assertFalse(
-        rows(supplier, new InDimFilter("service_name", Set.of("broker", "overlord")).toFilter()).isEmpty()
-    );
-    Assertions.assertFalse(rows(supplier, or("server", "a:1", "localhost:8080")).isEmpty());
   }
 
   private static List<Object[]> rows(final ServerPropertiesTableDataProvider supplier, final Filter filter)
@@ -261,15 +253,6 @@ public class ServerPropertiesTableDataProviderTest
   )
   {
     return SystemTableRowGroup.toRows(provider.getRowGroups(filters, columns, 2), columns);
-  }
-
-  private static Filter or(final String column, final String... values)
-  {
-    return new OrFilter(
-        Arrays.stream(values)
-              .map(value -> (Filter) new EqualityFilter(column, ColumnType.STRING, value, null))
-              .toList()
-    );
   }
 
   private static List<Object[]> toRows(final Iterable<Object[]> rows)

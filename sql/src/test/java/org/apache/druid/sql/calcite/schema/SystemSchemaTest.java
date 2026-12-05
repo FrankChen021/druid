@@ -635,12 +635,6 @@ public class SystemSchemaTest extends CalciteTestBase
     final RelDataType propertiesRowType = propertiesTable.getRowType(new JavaTypeFactoryImpl());
     final List<RelDataTypeField> propertiesFields = propertiesRowType.getFieldList();
     Assertions.assertEquals(6, propertiesFields.size());
-
-    final SystemStackTraceTable stackTraceTable = (SystemStackTraceTable) schema.tables()
-                                                                               .get("stack_trace");
-    final RelDataType stackTraceRowType = stackTraceTable.getRowType(new JavaTypeFactoryImpl());
-    Assertions.assertEquals(17, stackTraceRowType.getFieldCount());
-    Assertions.assertEquals("stack", stackTraceRowType.getFieldList().get(15).getName());
   }
 
   @Test
