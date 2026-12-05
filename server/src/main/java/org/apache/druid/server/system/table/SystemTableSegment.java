@@ -20,6 +20,7 @@
 package org.apache.druid.server.system.table;
 
 import org.apache.druid.java.util.common.Intervals;
+import org.apache.druid.java.util.common.guava.Accumulators;
 import org.apache.druid.query.SystemTableAccess;
 import org.apache.druid.segment.ArrayListSegment;
 import org.apache.druid.segment.CloseableShapeshifter;
@@ -33,6 +34,7 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /**
  * The rows of a system table on this server, as read by one caller.
@@ -44,16 +46,20 @@ public class SystemTableSegment implements Segment
   private final SystemTableAccess access;
   private final SystemTableCursorFactory cursorFactory;
 
+  /**
+   * @param authorizationColumns columns that the access reads, which are read whatever columns the query reads
+   */
   public SystemTableSegment(
       final SystemTableDataProvider provider,
       final RowSignature rowSignature,
+      final Set<String> authorizationColumns,
       final SystemTableAccess access
   )
   {
     this.provider = provider;
     this.rowSignature = rowSignature;
     this.access = access;
-    this.cursorFactory = new SystemTableCursorFactory(provider, rowSignature, access);
+    this.cursorFactory = new SystemTableCursorFactory(provider, rowSignature, authorizationColumns, access);
   }
 
   @Nullable
@@ -77,9 +83,12 @@ public class SystemTableSegment implements Segment
     if (CursorFactory.class.equals(clazz)) {
       return (T) cursorFactory;
     } else if (CloseableShapeshifter.class.equals(clazz)) {
-      // Window queries read the segment as RowsAndColumns, which needs every row the caller may read.
-      final ArrayList<Object[]> rows = new ArrayList<>();
-      access.filter(provider.getRows(List.of())).forEach(rows::add);
+      // Window queries read the segment as RowsAndColumns, which needs every row the caller may read, with every
+      // column: the rows aren't read through a cursor, so no filter is pushed down and no column is left out. Reading
+      // them through a sequence closes the provider's rows even if reading them fails.
+      final ArrayList<Object[]> rows = SystemTableCursorFactory
+          .makeAuthorizedRowSequence(provider.getRows(List.of(), SystemTableColumns.all(rowSignature)), access)
+          .accumulate(new ArrayList<>(), Accumulators.list());
       return new ArrayListSegment<>(rows, cursorFactory.getRowAdapter(), rowSignature).as(clazz);
     }
     return null;
