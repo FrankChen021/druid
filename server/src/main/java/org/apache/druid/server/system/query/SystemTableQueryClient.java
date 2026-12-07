@@ -39,6 +39,7 @@ import org.apache.druid.java.util.common.guava.Yielder;
 import org.apache.druid.java.util.common.guava.Yielders;
 import org.apache.druid.query.DataSource;
 import org.apache.druid.query.Druids;
+import org.apache.druid.query.FilteredDataSource;
 import org.apache.druid.query.InlineDataSource;
 import org.apache.druid.query.Query;
 import org.apache.druid.query.QueryContext;
@@ -83,6 +84,7 @@ import java.net.UnknownHostException;
 import java.nio.channels.ClosedChannelException;
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -178,18 +180,13 @@ public class SystemTableQueryClient
   )
   {
     if (dataSource instanceof SystemTableDataSource systemTableDataSource) {
-      if (systemTableDataSource.getScope() != SystemTableDataSource.Scope.CLUSTER) {
-        return systemTableDataSource;
-      }
-      final SystemTableDescriptor descriptor = tableDescriptors.get(systemTableDataSource.getTable());
-      if (descriptor != null && descriptor.isLocalOnly()) {
-        // This Broker serves the whole table, so read its own rows rather than gathering them from every service.
-        return systemTableDataSource.withScope(SystemTableDataSource.Scope.LOCAL);
-      }
-      return resolveSystemTableDataSource(
-          systemTableDataSource,
-          owningQuery,
-          nodeSequencesCloser
+      return resolveSystemTable(systemTableDataSource, null, owningQuery, nodeSequencesCloser);
+    }
+    if (dataSource instanceof FilteredDataSource filteredDataSource
+        && filteredDataSource.getBase() instanceof SystemTableDataSource systemTableDataSource) {
+      // Window planning can wrap the table in a filtered datasource, whose filter the node scans can apply too.
+      return filteredDataSource.withChildren(
+          List.of(resolveSystemTable(systemTableDataSource, filteredDataSource, owningQuery, nodeSequencesCloser))
       );
     }
 
@@ -232,6 +229,27 @@ public class SystemTableQueryClient
   }
 
   /**
+   * Resolves a system table that the owning query reads, directly or through the given filtered datasource.
+   */
+  private DataSource resolveSystemTable(
+      final SystemTableDataSource dataSource,
+      @Nullable final FilteredDataSource filteredDataSource,
+      final Query<?> owningQuery,
+      final NodeSequencesCloser nodeSequencesCloser
+  )
+  {
+    if (dataSource.getScope() != SystemTableDataSource.Scope.CLUSTER) {
+      return dataSource;
+    }
+    final SystemTableDescriptor descriptor = tableDescriptors.get(dataSource.getTable());
+    if (descriptor != null && descriptor.isLocalOnly()) {
+      // This Broker serves the whole table, so read its own rows rather than gathering them from every service.
+      return dataSource.withScope(SystemTableDataSource.Scope.LOCAL);
+    }
+    return resolveSystemTableDataSource(dataSource, filteredDataSource, owningQuery, nodeSequencesCloser);
+  }
+
+  /**
    * Returns the inner query with the outer query's deadline and scatter-gather limit, where they are tighter.
    */
   private static Query<?> withGuardrails(final Query<?> innerQuery, final Query<?> outerQuery)
@@ -248,6 +266,7 @@ public class SystemTableQueryClient
 
   private InlineDataSource resolveSystemTableDataSource(
       final SystemTableDataSource dataSource,
+      @Nullable final FilteredDataSource filteredDataSource,
       final Query<?> owningQuery,
       final NodeSequencesCloser nodeSequencesCloser
   )
@@ -261,7 +280,7 @@ public class SystemTableQueryClient
     if (access == null) {
       throw DruidException.defensive("System table[%s] was not authorized before execution", dataSource.getTable());
     }
-    final ScanQuery nodeQuery = makeNodeQuery(dataSource, descriptor, owningQuery);
+    final ScanQuery nodeQuery = makeNodeQuery(dataSource, filteredDataSource, descriptor, owningQuery);
     descriptor.validateNodeQuery(nodeQuery);
     final List<SystemTableNode> locatedNodes = nodeLocator.locate(descriptor);
     if (locatedNodes.isEmpty() && !descriptor.isEmptyDiscoveryAllowed()) {
@@ -299,10 +318,15 @@ public class SystemTableQueryClient
 
   private ScanQuery makeNodeQuery(
       final SystemTableDataSource dataSource,
+      @Nullable final FilteredDataSource filteredDataSource,
       final SystemTableDescriptor descriptor,
       final Query<?> owningQuery
   )
   {
+    // The filtered datasource's filter applies to the table's rows, so the nodes can apply it as the query's own.
+    final boolean readsTableDirectly =
+        owningQuery.getDataSource().equals(filteredDataSource == null ? dataSource : filteredDataSource);
+    final DimFilter dataSourceFilter = filteredDataSource == null ? null : filteredDataSource.getFilter();
     // The node endpoint always returns plain ScanResultValue objects. bySegment belongs to the user-facing query and
     // would make DirectDruidClient deserialize this private transport using an incompatible result type.
     return Druids.newScanQueryBuilder()
@@ -310,8 +334,8 @@ public class SystemTableQueryClient
                  .eternityInterval()
                  .resultFormat(ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST)
                  .limit(Long.MAX_VALUE)
-                 .filters(getNodeScanFilter(dataSource, descriptor, owningQuery))
-                 .columns(getNodeScanColumns(dataSource, descriptor, owningQuery))
+                 .filters(getNodeScanFilter(readsTableDirectly, dataSourceFilter, descriptor, owningQuery))
+                 .columns(getNodeScanColumns(readsTableDirectly, dataSourceFilter, descriptor, owningQuery))
                  .context(owningQuery.withOverriddenContext(
                      QueryContext.ofMap(
                          QueryContextParameters.QUERY_FAIL_TIME,
@@ -615,15 +639,24 @@ public class SystemTableQueryClient
    * Every column is read when the query reads the table through another datasource, such as a join, a union datasource
    * or an unnest, whose columns can't be attributed to the table, or when the query can't say which columns it reads.
    * A subquery owns the table it reads, so its own columns are read.
+   * A query that reads the table through a filtered datasource also reads the columns of that datasource's filter.
    */
   private static RowSignature getNodeScanColumns(
-      final SystemTableDataSource dataSource,
+      final boolean readsTableDirectly,
+      @Nullable final DimFilter dataSourceFilter,
       final SystemTableDescriptor descriptor,
       final Query<?> query
   )
   {
     final RowSignature signature = descriptor.getRowSignature();
-    final Set<String> requiredColumns = dataSource.equals(query.getDataSource()) ? query.getRequiredColumns() : null;
+    final Set<String> queryColumns = readsTableDirectly ? query.getRequiredColumns() : null;
+    final Set<String> requiredColumns;
+    if (queryColumns == null || dataSourceFilter == null) {
+      requiredColumns = queryColumns;
+    } else {
+      requiredColumns = new HashSet<>(queryColumns);
+      requiredColumns.addAll(dataSourceFilter.getRequiredColumns());
+    }
     final SystemTableColumnSelection columns =
         SystemTableColumnSelection.of(signature, requiredColumns, descriptor.getAuthorizationColumns());
     final RowSignature.Builder nodeScanColumns = RowSignature.builder();
@@ -931,8 +964,10 @@ public class SystemTableQueryClient
    * reduces the rows they return: the resolved query applies its whole filter to the gathered rows.
    *
    * <p>Only conjuncts that read columns of the table are pushed down, and only for a query that reads the table
-   * directly. Virtual columns are never pushed down: a virtual column can replace a column of the table, and the
-   * gathered rows must hold the table's own values, which are authorized after they are gathered.</p>
+   * directly, or through a filtered datasource, which window planning wraps around a filtered table.
+   * The filtered datasource's filter is pushed down too: it applies to the table's rows, alongside the query's filter.
+   * Virtual columns are never pushed down: a virtual column can replace a column of the table, and the gathered rows
+   * must hold the table's own values, which are authorized after they are gathered.</p>
    *
    * <p>For example, take a Scan on {@code sys.server_properties} with the virtual column
    * {@code v0 = upper("property")} and this filter:</p>
@@ -953,19 +988,20 @@ public class SystemTableQueryClient
    */
   @Nullable
   private static DimFilter getNodeScanFilter(
-      final SystemTableDataSource dataSource,
+      final boolean readsTableDirectly,
+      @Nullable final DimFilter dataSourceFilter,
       final SystemTableDescriptor descriptor,
       final Query<?> query
   )
   {
     // A filter on a join or another composite datasource can't be attributed to one of its system tables.
-    if (!dataSource.equals(query.getDataSource()) || query.getFilter() == null) {
+    if (!readsTableDirectly) {
       return null;
     }
 
-    final List<DimFilter> conjuncts = query.getFilter() instanceof AndDimFilter andFilter
-                                      ? andFilter.getFields()
-                                      : List.of(query.getFilter());
+    final List<DimFilter> conjuncts = new ArrayList<>();
+    addConjuncts(query.getFilter(), conjuncts);
+    addConjuncts(dataSourceFilter, conjuncts);
     final RowSignature tableSignature = descriptor.getRowSignature();
     final List<DimFilter> nodeConjuncts = new ArrayList<>();
     for (final DimFilter conjunct : conjuncts) {
@@ -979,6 +1015,15 @@ public class SystemTableQueryClient
       return null;
     }
     return nodeConjuncts.size() == 1 ? nodeConjuncts.getFirst() : new AndDimFilter(nodeConjuncts);
+  }
+
+  private static void addConjuncts(@Nullable final DimFilter filter, final List<DimFilter> conjuncts)
+  {
+    if (filter instanceof AndDimFilter andFilter) {
+      conjuncts.addAll(andFilter.getFields());
+    } else if (filter != null) {
+      conjuncts.add(filter);
+    }
   }
 
   private static DruidServer toDruidServer(final DiscoveryDruidNode discoveryNode)
