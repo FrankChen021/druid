@@ -23,6 +23,7 @@ import com.google.common.base.Supplier;
 import com.google.common.base.Suppliers;
 import org.apache.druid.java.util.common.guava.Accumulators;
 import org.apache.druid.java.util.common.guava.Sequence;
+import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.SystemTableAccess;
 import org.apache.druid.query.filter.Filter;
 import org.apache.druid.query.filter.ValueMatcher;
@@ -76,6 +77,7 @@ public class SystemTableRowsAndColumns implements RowsAndColumns, CloseableShape
   private final RowSignature rowSignature;
   private final Set<String> authorizationColumns;
   private final SystemTableAccess access;
+  private final QueryContext queryContext;
   @Nullable
   private final Set<String> readColumns;
   @Nullable
@@ -88,6 +90,7 @@ public class SystemTableRowsAndColumns implements RowsAndColumns, CloseableShape
 
   /**
    * @param authorizationColumns columns that the access reads, which are read whatever columns the query reads
+   * @param queryContext         context of the query that reads the rows
    * @param readColumns          columns that the query reads, or null if it may read every column
    */
   public SystemTableRowsAndColumns(
@@ -95,6 +98,7 @@ public class SystemTableRowsAndColumns implements RowsAndColumns, CloseableShape
       final RowSignature rowSignature,
       final Set<String> authorizationColumns,
       final SystemTableAccess access,
+      final QueryContext queryContext,
       @Nullable final Set<String> readColumns
   )
   {
@@ -103,6 +107,7 @@ public class SystemTableRowsAndColumns implements RowsAndColumns, CloseableShape
         rowSignature,
         authorizationColumns,
         access,
+        queryContext,
         readColumns,
         null,
         OffsetLimit.NONE,
@@ -120,6 +125,7 @@ public class SystemTableRowsAndColumns implements RowsAndColumns, CloseableShape
       final RowSignature rowSignature,
       final Set<String> authorizationColumns,
       final SystemTableAccess access,
+      final QueryContext queryContext,
       @Nullable final Set<String> readColumns,
       @Nullable final Filter filter,
       final OffsetLimit offsetLimit,
@@ -130,6 +136,7 @@ public class SystemTableRowsAndColumns implements RowsAndColumns, CloseableShape
     this.rowSignature = rowSignature;
     this.authorizationColumns = authorizationColumns;
     this.access = access;
+    this.queryContext = queryContext;
     this.readColumns = readColumns;
     this.filter = filter;
     this.offsetLimit = offsetLimit;
@@ -349,6 +356,7 @@ public class SystemTableRowsAndColumns implements RowsAndColumns, CloseableShape
             rowSignature,
             authorizationColumns,
             access,
+            queryContext,
             columnsToRead,
             filter,
             offsetLimit,
@@ -361,6 +369,7 @@ public class SystemTableRowsAndColumns implements RowsAndColumns, CloseableShape
           rowSignature,
           authorizationColumns,
           access,
+          queryContext,
           columnsToRead
       );
       return new DefaultRowsAndColumnsDecorator(

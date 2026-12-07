@@ -22,14 +22,19 @@ package org.apache.druid.server.system.table;
 import org.apache.druid.discovery.NodeRole;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.java.util.common.CloseableIterators;
+import org.apache.druid.query.BadQueryContextException;
+import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.SystemTableAccess;
 import org.apache.druid.query.SystemTableDataSource;
+import org.apache.druid.query.context.QueryContextParameters;
+import org.apache.druid.query.filter.Filter;
 import org.apache.druid.query.rowsandcols.RowsAndColumns;
 import org.apache.druid.segment.CloseableShapeshifter;
 import org.apache.druid.segment.CursorBuildSpec;
 import org.apache.druid.segment.CursorFactory;
 import org.apache.druid.segment.Segment;
 import org.apache.druid.segment.column.RowSignature;
+import org.apache.druid.server.DruidNode;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -38,6 +43,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class SystemTableSegmentWranglerTest
 {
@@ -138,11 +144,80 @@ public class SystemTableSegmentWranglerTest
         maxRows
     );
     final SystemTableSegment segment =
-        new SystemTableSegment(provider, SystemTableCursorFactoryTest.SIGNATURE, Set.of(), SystemTableAccess.ALL_ROWS);
+        new SystemTableSegment(
+            provider,
+            SystemTableCursorFactoryTest.SIGNATURE,
+            Set.of(),
+            SystemTableAccess.ALL_ROWS,
+            QueryContext.empty()
+        );
 
     final RowsAndColumns rowsAndColumns = (RowsAndColumns) segment.as(CloseableShapeshifter.class);
     Assertions.assertThrows(IllegalStateException.class, rowsAndColumns::numRows);
     Assertions.assertTrue(closed.get());
+  }
+
+  /**
+   * Window queries read the segment without a cursor, whose build spec would carry the query's context, so the
+   * segment passes the provider the context it was made for.
+   */
+  @Test
+  public void testPassesQueryContextToProviderWithoutCursor() throws Exception
+  {
+    final QueryContext queryContext = QueryContext.of(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH, 10);
+    final AtomicReference<QueryContext> receivedContext = new AtomicReference<>();
+    final SystemTableDataProvider provider = new SystemTableCursorFactoryTest.RecordingProvider()
+    {
+      @Override
+      public Iterable<Object[]> getRows(
+          final List<Filter> filters,
+          final SystemTableColumns columns,
+          final QueryContext context
+      )
+      {
+        receivedContext.set(context);
+        return super.getRows(filters, columns);
+      }
+    };
+    final Segment segment = wrangler(provider, Set.of()).getSegmentsForIntervals(
+        new SystemTableDataSource("tasks").withAccess(SystemTableAccess.ALL_ROWS),
+        List.of(),
+        queryContext
+    ).iterator().next();
+
+    // The rows are read when they're first needed.
+    try (CloseableShapeshifter shapeshifter = segment.as(CloseableShapeshifter.class)) {
+      ((RowsAndColumns) shapeshifter).numRows();
+    }
+    Assertions.assertSame(queryContext, receivedContext.get());
+  }
+
+  /**
+   * An invalid {@code maxStackTraceFrameDepth} fails a window query on {@code sys.stack_trace}, as it fails a Scan.
+   */
+  @Test
+  public void testRejectsInvalidStackTraceDepthWithoutCursor()
+  {
+    final SystemTableSegmentWrangler wrangler = new SystemTableSegmentWrangler(
+        Map.of(
+            StackTraceTableDescriptor.TABLE_NAME,
+            new StackTraceTableDataProvider(
+                new DruidNode("broker", "localhost", false, 8082, null, true, false),
+                Set.of(NodeRole.BROKER)
+            )
+        ),
+        Map.of(StackTraceTableDescriptor.TABLE_NAME, new StackTraceTableDescriptor())
+    );
+    final Segment segment = wrangler.getSegmentsForIntervals(
+        new SystemTableDataSource(StackTraceTableDescriptor.TABLE_NAME).withAccess(SystemTableAccess.ALL_ROWS),
+        List.of(),
+        // The typed builders reject an out-of-range value, so the invalid context is built with the parameter name.
+        QueryContext.of(Map.of(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH.getName(), 1001))
+    ).iterator().next();
+
+    final RowsAndColumns rowsAndColumns = (RowsAndColumns) segment.as(CloseableShapeshifter.class);
+    final BadQueryContextException e = Assertions.assertThrows(BadQueryContextException.class, rowsAndColumns::numRows);
+    Assertions.assertTrue(e.getMessage().contains("maxStackTraceFrameDepth"), e.getMessage());
   }
 
   private static SystemTableSegmentWrangler wrangler()

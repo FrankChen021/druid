@@ -23,7 +23,6 @@ import org.apache.druid.discovery.NodeRole;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.query.BadQueryContextException;
 import org.apache.druid.query.Druids;
-import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.SystemTableAccess;
 import org.apache.druid.query.SystemTableDataSource;
 import org.apache.druid.query.context.QueryContextParameters;
@@ -51,6 +50,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 public class StackTraceTableDescriptorTest
@@ -227,8 +227,9 @@ public class StackTraceTableDescriptorTest
 
   private static ScanQuery queryWithMaxStackTraceFrameDepth(final int maxStackTraceFrameDepth)
   {
+    // The typed builders reject an out-of-range value, so the context is built with the parameter name.
     return query(SERVER_FILTER).withOverriddenContext(
-        QueryContext.ofMap(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH, maxStackTraceFrameDepth)
+        Map.of(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH.getName(), maxStackTraceFrameDepth)
     );
   }
 
