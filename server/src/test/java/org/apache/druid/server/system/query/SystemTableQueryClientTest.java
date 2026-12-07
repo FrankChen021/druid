@@ -704,6 +704,95 @@ public class SystemTableQueryClientTest
   }
 
   /**
+   * The DECOUPLED planner plans a filtered window query, such as
+   * {@code SELECT thread_name, ROW_NUMBER() OVER (ORDER BY thread_id) FROM sys.stack_trace WHERE server = 'x'}, as a
+   * window query on a filtered datasource, with no filter of its own.
+   * The node scans get the filtered datasource's filter, which {@code sys.stack_trace} requires, and read the columns
+   * that it reads.
+   */
+  @Test
+  public void testFilteredDataSourceFilterIsPushedToNodeScans()
+  {
+    final SystemTableDescriptor descriptor = new StackTraceTableDescriptor();
+    final DimFilter serverFilter = new SelectorDimFilter("server", "localhost:8082", null);
+
+    final List<ScanQuery> nodeQueries = captureNodeQueries(
+        descriptor,
+        FilteredDataSource.create(new SystemTableDataSource(descriptor.getTableName()), serverFilter),
+        null,
+        List.of("thread_name")
+    );
+
+    Assertions.assertEquals(1, nodeQueries.size());
+    Assertions.assertEquals(serverFilter, nodeQueries.getFirst().getFilter());
+    Assertions.assertEquals(List.of("server", "thread_name"), nodeQueries.getFirst().getColumns());
+  }
+
+  /**
+   * The filtered datasource's filter also selects the nodes to query, like the query's own filter.
+   */
+  @Test
+  public void testFilteredDataSourceFilterSelectsNodes()
+  {
+    final SystemTableDescriptor descriptor = new StackTraceTableDescriptor();
+
+    final List<ScanQuery> nodeQueries = captureNodeQueries(
+        descriptor,
+        FilteredDataSource.create(
+            new SystemTableDataSource(descriptor.getTableName()),
+            new SelectorDimFilter("server", "other:8082", null)
+        ),
+        null,
+        List.of("thread_name")
+    );
+
+    Assertions.assertEquals(List.of(), nodeQueries);
+  }
+
+  /**
+   * A filtered datasource's filter is applied with the query's virtual columns, so a filter on a virtual column that
+   * replaces a column of the table isn't pushed down, as with the query's own filter.
+   */
+  @Test
+  public void testFilteredDataSourceFilterOnShadowingVirtualColumnIsNotPushed() throws IOException
+  {
+    final SystemTableDescriptor descriptor = new ServerPropertiesTableDescriptor();
+    final AtomicReference<ScanQuery> nodeQuery = new AtomicReference<>();
+    final TestClient client = makeClient(
+        descriptor,
+        List.of(testNode()),
+        (queryPlus, responseContext) -> {
+          nodeQuery.set((ScanQuery) queryPlus.getQuery());
+          return Sequences.empty();
+        }
+    );
+    final ScanQuery query =
+        Druids.newScanQueryBuilder()
+              .dataSource(
+                  FilteredDataSource.create(
+                      new SystemTableDataSource(descriptor.getTableName()),
+                      new SelectorDimFilter("server", "spoofed", null)
+                  )
+              )
+              .eternityInterval()
+              .virtualColumns(
+                  VirtualColumns.create(
+                      new ExpressionVirtualColumn("server", "'spoofed'", ColumnType.STRING, ExprMacroTable.nil())
+                  )
+              )
+              .build();
+
+    // The resolved query keeps the filtered datasource, which the test client's runner can't run, so only resolve it.
+    client.client()
+          .resolve(query.withDataSource(authorizedAndGathered(query.getDataSource(), SystemTableAccess.ALL_ROWS)))
+          .closer()
+          .close();
+
+    Assertions.assertNotNull(nodeQuery.get(), "the node was not queried");
+    Assertions.assertNull(nodeQuery.get().getFilter());
+  }
+
+  /**
    * Native query form of:
    *
    * <pre>{@code
