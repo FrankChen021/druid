@@ -44,6 +44,7 @@ import java.lang.management.ThreadInfo;
 import java.lang.management.ThreadMXBean;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -169,13 +170,13 @@ public class StackTraceTableDataProviderTest
   @Test
   public void testRejectsInvalidMaxStackTraceFrameDepth()
   {
+    // The typed builders reject an out-of-range value, so the invalid context is built with the parameter name.
+    final QueryContext invalidDepth =
+        QueryContext.of(Map.of(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH.getName(), 1001));
+    final StackTraceTableDataProvider provider = provider();
     final BadQueryContextException e = Assertions.assertThrows(
         BadQueryContextException.class,
-        () -> provider().getRows(
-            List.of(new SelectorFilter("server", "other:8080")),
-            ALL_COLUMNS,
-            QueryContext.of(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH, 1001)
-        )
+        () -> provider.getRows(List.of(new SelectorFilter("server", "other:8080")), ALL_COLUMNS, invalidDepth)
     );
     Assertions.assertTrue(e.getMessage().contains("maxStackTraceFrameDepth"), e.getMessage());
   }

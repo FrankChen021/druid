@@ -94,8 +94,9 @@ public class LocalQuerySegmentWalker implements QuerySegmentWalker
     // wrap in ReferenceCountingSegment, these aren't currently managed by SegmentManager so reference tracking doesn't
     // matter, but at least some or all will be in a future PR
     final Iterable<Optional<Segment>> segments =
-        FunctionalIterable.create(segmentWrangler.getSegmentsForIntervals(ev.getBaseDataSource(), intervals))
-                          .transform(ReferenceCountedSegmentProvider::unmanaged);
+        FunctionalIterable.create(
+            segmentWrangler.getSegmentsForIntervals(ev.getBaseDataSource(), intervals, query.context())
+        ).transform(ReferenceCountedSegmentProvider::unmanaged);
 
     final AtomicLong cpuAccumulator = new AtomicLong(0L);
 

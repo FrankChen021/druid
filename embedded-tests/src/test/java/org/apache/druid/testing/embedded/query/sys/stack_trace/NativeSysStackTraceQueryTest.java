@@ -19,20 +19,29 @@
 
 package org.apache.druid.testing.embedded.query.sys.stack_trace;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpResponseStatus;
+import org.apache.druid.java.util.common.Intervals;
+import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.java.util.common.URIs;
 import org.apache.druid.java.util.http.client.Request;
 import org.apache.druid.java.util.http.client.response.StatusResponseHandler;
 import org.apache.druid.java.util.http.client.response.StatusResponseHolder;
 import org.apache.druid.query.Druids;
+import org.apache.druid.query.Query;
 import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.QueryContexts;
+import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.SystemTableDataSource;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.filter.DimFilter;
 import org.apache.druid.query.filter.InDimFilter;
+import org.apache.druid.query.operator.WindowOperatorQuery;
 import org.apache.druid.query.scan.ScanQuery;
+import org.apache.druid.query.spec.MultipleIntervalSegmentSpec;
+import org.apache.druid.segment.column.ColumnType;
+import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.sql.calcite.run.NativeSqlEngine;
 import org.apache.druid.testing.embedded.EmbeddedBroker;
 import org.apache.druid.testing.embedded.EmbeddedCoordinator;
@@ -302,6 +311,71 @@ public class NativeSysStackTraceQueryTest extends EmbeddedClusterTestBase
   }
 
   /**
+   * A window-function query with a {@code server} filter returns the threads of that server with either planner.
+   * The decoupled planner wraps the filtered table in a filtered datasource under the window query, so the Broker
+   * must read the {@code server} filter from that datasource.
+   */
+  @ParameterizedTest(name = "plannerStrategy = {0}")
+  @EnumSource(QueryContexts.PlannerStrategy.class)
+  public void test_windowFunctionWithServerFilter(final QueryContexts.PlannerStrategy plannerStrategy)
+  {
+    final String brokerHost = host(broker);
+    final String result = cluster.runSql(
+        """
+        SELECT server, ROW_NUMBER() OVER (ORDER BY thread_id)
+        FROM sys.stack_trace
+        WHERE server = '%s'
+        LIMIT 3
+        """,
+        nativeQueryContext(plannerStrategy),
+        brokerHost
+    );
+
+    Assertions.assertEquals(
+        StringUtils.format("%1$s,1\n%1$s,2\n%1$s,3", brokerHost),
+        result
+    );
+  }
+
+  /**
+   * A native window query on a service reads the table's rows without a cursor, and still takes
+   * {@code maxStackTraceFrameDepth} from its context.
+   */
+  @Test
+  public void test_nativeWindowQueryUsesMaxStackTraceFrameDepth() throws Exception
+  {
+    final ScanQuery scan = Druids.newScanQueryBuilder()
+                                 .dataSource(new SystemTableDataSource("stack_trace"))
+                                 .eternityInterval()
+                                 .columns("thread_name", "stack")
+                                 .build();
+    final WindowOperatorQuery query = new WindowOperatorQuery(
+        new QueryDataSource(scan),
+        new MultipleIntervalSegmentSpec(List.of(Intervals.ETERNITY)),
+        QueryContext.of(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH, 10).asMap(),
+        RowSignature.builder().add("thread_name", ColumnType.STRING).add("stack", ColumnType.STRING).build(),
+        List.of(),
+        null
+    );
+
+    final StatusResponseHolder response = postNativeQuery(broker, query);
+
+    Assertions.assertEquals(HttpResponseStatus.OK, response.getStatus(), response.getContent());
+    final List<List<Object>> rows = broker.bindings().jsonMapper().readValue(
+        response.getContent(),
+        new TypeReference<>() {}
+    );
+    Assertions.assertFalse(rows.isEmpty(), response.getContent());
+    // Some threads of the Broker, such as its HTTP threads, run more than 10 frames deep, so their stacks are cut at
+    // exactly 10.
+    final long maxFrames = rows.stream()
+                               .mapToLong(row -> ((String) row.get(1)).split("\n\tat ", -1).length - 1)
+                               .max()
+                               .orElseThrow();
+    Assertions.assertEquals(10, maxFrames, response.getContent());
+  }
+
+  /**
    * The typed builders reject an out-of-range value, so the invalid context is built with the parameter name.
    */
   private static Map<String, Object> invalidDepthContext()
@@ -343,7 +417,7 @@ public class NativeSysStackTraceQueryTest extends EmbeddedClusterTestBase
                  .build();
   }
 
-  private StatusResponseHolder postNativeQuery(final EmbeddedDruidServer<?> server, final ScanQuery query)
+  private StatusResponseHolder postNativeQuery(final EmbeddedDruidServer<?> server, final Query<?> query)
   {
     try {
       final Request request = new Request(HttpMethod.POST, URIs.toURL(getServerUrl(server) + "/druid/v2/"))
