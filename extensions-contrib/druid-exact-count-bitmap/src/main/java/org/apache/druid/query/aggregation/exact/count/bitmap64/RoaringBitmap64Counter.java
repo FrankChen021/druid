@@ -19,19 +19,18 @@
 
 package org.apache.druid.query.aggregation.exact.count.bitmap64;
 
+import com.google.common.annotations.VisibleForTesting;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
-import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
+import org.roaringbitmap.IntIterator;
 import org.roaringbitmap.buffer.ImmutableRoaringBitmap;
 import org.roaringbitmap.buffer.MutableRoaringBitmap;
 
 import javax.annotation.Nullable;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.List;
 
 /**
  * A set of 64 bit values, kept as one 32 bit roaring bitmap per distinct high 32 bits.
@@ -41,78 +40,167 @@ import java.util.List;
  * value as a big endian int followed by the portable serialization of the 32 bit bitmap holding the low 32 bits.
  * Data written by earlier versions is read as is.
  *
- * A counter read from a segment is a view over the segment buffer. No bitmap data is copied or decoded until it is
- * needed, and merging only collects references to the bitmaps of each high part. The union of those is computed once
- * on demand and cached, instead of copying and OR-ing every value as it is folded in. A counter that is a view over a
- * buffer is only valid while that buffer stays valid and unmodified, which includes accumulators it was folded into.
+ * A counter read from a segment is a view over the segment buffer, and no bitmap data is copied or decoded until it is
+ * needed.
+ * A high part that only has one folded bitmap keeps it as it is, so that reading or serializing it does not copy it.
+ * Anything else is held in one bitmap per high part that the counter owns,
+ * and a few larger folded bitmaps can wait to be OR-ed into it.
+ * A counter that is a view over a buffer is only valid while that buffer stays valid and unmodified,
+ * which includes counters it was folded into while one of its bitmaps is kept as it is or waits to be OR-ed.
  */
 public class RoaringBitmap64Counter implements Bitmap64
 {
   private static final int HEADER_BYTES = 1 + Integer.BYTES;
 
   /**
-   * The bitmaps of one high part, which are OR-ed together on demand. The union is cached and extended with the
-   * bitmaps added since it was computed. It is built by OR-ing one bitmap after the other, which keeps run containers
-   * as they are, whereas a lazy union turns them into bitmap containers that are expensive to optimize again.
+   * A folded bitmap with at most this many values is added value by value.
+   * <p>
+   * Adding a value searches for its container, and inserts the value there, or inserts a new container.
+   * An OR walks all containers of the owned bitmap, and rebuilds every container it changes,
+   * which usually costs more for a few values.
+   */
+  static final int MAX_VALUES_ADDED_ONE_BY_ONE = 32;
+  /**
+   * A folded bitmap is also added value by value when its number of values, times this factor,
+   * is at most the number of containers of the owned bitmap.
+   * The walk of an OR over a bitmap with that many containers usually costs more.
+   * Values that need new containers make adding them slower, so neither way is always the faster one.
+   * <p>
+   * The factor leaves a margin for that, since one added value costs more than one step of the walk:
+   * a binary search over the containers, and often a shift of the container array to insert a new container.
+   * 16 is not tuned to a sharp optimum.
+   * Folding sparse, clustered and dense bitmaps into 1 and 100 groups took about the same time with 4, 16 and 64,
+   * so the choice barely matters, and 16 sits between the values that were measured.
+   */
+  static final int ADD_VALUES_FACTOR = 16;
+
+  /**
+   * Larger folded bitmaps are collected up to this many, and then OR-ed into the owned bitmap one after the other.
+   * <p>
+   * In a query with many groups, the bitmaps folded into one group mostly arrive between those of other groups.
+   * OR-ing each one right away reads the owned bitmap of its group from memory every time,
+   * while OR-ing several in a row reads it once and keeps it in the CPU cache for the others.
+   * <p>
+   * Folding bitmaps of 200 values into 500 groups took 25% longer without the batch, and also with 4 pending bitmaps,
+   * while 8 and 16 were as fast as OR-ing all bitmaps of a group at the end.
+   * 8 keeps fewer folded bitmaps alive.
+   */
+  static final int MAX_PENDING_BITMAPS = 8;
+
+  /**
+   * The values of one high part.
+   * It is either the single bitmap folded into it, which is never modified, or a bitmap it owns,
+   * together with the folded bitmaps that are not yet OR-ed into it.
    */
   private static class Part
   {
-    private final List<ImmutableRoaringBitmap> bitmaps = new ArrayList<>(1);
     @Nullable
-    private MutableRoaringBitmap writable;
+    private ImmutableRoaringBitmap view;
     @Nullable
-    private MutableRoaringBitmap union;
-    // number of bitmaps that are included in the union
-    private int unioned;
-
-    void addBitmap(final ImmutableRoaringBitmap bitmap)
-    {
-      bitmaps.add(bitmap);
-    }
+    private MutableRoaringBitmap owned;
+    @Nullable
+    private ImmutableRoaringBitmap[] pending;
+    private int numPending;
 
     void add(final int low)
     {
-      if (writable == null) {
-        writable = new MutableRoaringBitmap();
-        bitmaps.add(writable);
-      }
-      writable.add(low);
-      // the writable bitmap changed, so the union has to be built again
-      union = null;
+      target().add(low);
     }
 
-    long cardinality()
+    /**
+     * Adds a bitmap of another counter.
+     * A copy is owned by this part from now on, a view is kept as it is, or its values are added.
+     */
+    void fold(final ImmutableRoaringBitmap bitmap, final boolean isCopy)
     {
-      return bitmaps.size() == 1 ? bitmaps.get(0).getLongCardinality() : union().getLongCardinality();
+      if (view == null && owned == null) {
+        if (isCopy) {
+          owned = (MutableRoaringBitmap) bitmap;
+        } else {
+          view = bitmap;
+        }
+        return;
+      }
+      final MutableRoaringBitmap target = target();
+      final long values = bitmap.getLongCardinality();
+      if (values <= MAX_VALUES_ADDED_ONE_BY_ONE || values * ADD_VALUES_FACTOR <= target.getContainerCount()) {
+        final IntIterator iterator = bitmap.getIntIterator();
+        while (iterator.hasNext()) {
+          target.add(iterator.next());
+        }
+      } else {
+        if (pending == null) {
+          pending = new ImmutableRoaringBitmap[MAX_PENDING_BITMAPS];
+        }
+        pending[numPending++] = bitmap;
+        if (numPending == MAX_PENDING_BITMAPS) {
+          orPending();
+        }
+      }
     }
 
+    boolean isOwned()
+    {
+      return owned != null;
+    }
+
+    /**
+     * All values of this part, without a copy.
+     */
     ImmutableRoaringBitmap bitmap()
     {
-      return bitmaps.size() == 1 ? bitmaps.get(0) : union();
+      return view != null ? view : owned();
     }
 
-    private MutableRoaringBitmap union()
+    /**
+     * The bitmap this part owns, with all values of this part.
+     */
+    MutableRoaringBitmap owned()
     {
-      if (union == null) {
-        union = new MutableRoaringBitmap();
-        unioned = 0;
+      final MutableRoaringBitmap target = target();
+      orPending();
+      return target;
+    }
+
+    /**
+     * The bitmap this part owns, which is created on first use, as a copy of the folded bitmap if there is one.
+     * It does not include the pending bitmaps.
+     */
+    private MutableRoaringBitmap target()
+    {
+      if (owned == null) {
+        owned = view == null ? new MutableRoaringBitmap() : view.toMutableRoaringBitmap();
+        view = null;
       }
-      for (; unioned < bitmaps.size(); unioned++) {
-        union.or(bitmaps.get(unioned));
+      return owned;
+    }
+
+    private void orPending()
+    {
+      for (int i = 0; i < numPending; i++) {
+        owned.or(pending[i]);
+        pending[i] = null;
       }
-      return union;
+      numPending = 0;
     }
   }
 
-  private static class Snapshot
+  /**
+   * The bitmaps of a counter with their high part.
+   * Bitmaps that the counter owns are copied, as marked by copies, and the others are shared views.
+   * Copies is null if there are none.
+   * Bitmaps can be empty.
+   */
+  private record Snapshot(int[] highs, ImmutableRoaringBitmap[] bitmaps, @Nullable boolean[] copies)
   {
-    private final IntArrayList highs = new IntArrayList();
-    private final List<ImmutableRoaringBitmap> bitmaps = new ArrayList<>();
-
-    void add(final int high, final ImmutableRoaringBitmap bitmap)
+    boolean isEmpty()
     {
-      highs.add(high);
-      bitmaps.add(bitmap);
+      for (ImmutableRoaringBitmap bitmap : bitmaps) {
+        if (!bitmap.isEmpty()) {
+          return false;
+        }
+      }
+      return true;
     }
   }
 
@@ -241,7 +329,7 @@ public class RoaringBitmap64Counter implements Bitmap64
       }
     } else {
       for (Part part : parts.values()) {
-        cardinality += part.cardinality();
+        cardinality += part.bitmap().getLongCardinality();
       }
     }
     return cardinality;
@@ -256,35 +344,61 @@ public class RoaringBitmap64Counter implements Bitmap64
     // take the snapshot under the lock of the other counter, then add it under the lock of this one, so that the locks
     // are never held together
     final Snapshot snapshot = ((RoaringBitmap64Counter) rhs).snapshot();
+    if (snapshot.isEmpty()) {
+      return this;
+    }
     synchronized (this) {
       final Int2ObjectOpenHashMap<Part> map = parts();
-      for (int i = 0; i < snapshot.highs.size(); i++) {
-        getOrCreatePart(map, snapshot.highs.getInt(i)).addBitmap(snapshot.bitmaps.get(i));
+      for (int i = 0; i < snapshot.highs.length; i++) {
+        final ImmutableRoaringBitmap bitmap = snapshot.bitmaps[i];
+        if (!bitmap.isEmpty()) {
+          getOrCreatePart(map, snapshot.highs[i]).fold(bitmap, snapshot.copies != null && snapshot.copies[i]);
+        }
       }
     }
     return this;
   }
 
   /**
-   * The bitmaps of this counter with their high part. A writable bitmap, which can still change, is copied, so the
-   * result does not change when values are added to this counter afterwards.
+   * Whether every high part of this counter holds a folded bitmap as it is, without a copy.
+   */
+  @VisibleForTesting
+  synchronized boolean isView()
+  {
+    if (parts == null) {
+      return true;
+    }
+    for (Part part : parts.values()) {
+      if (part.isOwned()) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * The bitmaps of this counter with their high part.
+   * A bitmap that this counter owns can still change, so it is copied,
+   * and the result does not change when this counter is modified afterwards.
    */
   private synchronized Snapshot snapshot()
   {
-    final Snapshot snapshot = new Snapshot();
     if (parts == null) {
-      for (int i = 0; i < sourceHighs.length; i++) {
-        snapshot.add(sourceHighs[i], sourceBitmaps[i]);
-      }
-    } else {
-      for (Int2ObjectMap.Entry<Part> entry : parts.int2ObjectEntrySet()) {
-        final Part part = entry.getValue();
-        for (ImmutableRoaringBitmap bitmap : part.bitmaps) {
-          snapshot.add(entry.getIntKey(), bitmap == part.writable ? ((MutableRoaringBitmap) bitmap).clone() : bitmap);
-        }
-      }
+      // never modified, so they can be shared as they are
+      return new Snapshot(sourceHighs, sourceBitmaps, null);
     }
-    return snapshot;
+    final int[] highs = new int[parts.size()];
+    final ImmutableRoaringBitmap[] bitmaps = new ImmutableRoaringBitmap[parts.size()];
+    final boolean[] copies = new boolean[parts.size()];
+    int i = 0;
+    for (Int2ObjectMap.Entry<Part> entry : parts.int2ObjectEntrySet()) {
+      final Part part = entry.getValue();
+      highs[i] = entry.getIntKey();
+      copies[i] = part.isOwned();
+      bitmaps[i] = copies[i] ? part.owned().clone() : part.bitmap();
+      i++;
+    }
+    return new Snapshot(highs, bitmaps, copies);
   }
 
   @Override
@@ -341,7 +455,7 @@ public class RoaringBitmap64Counter implements Bitmap64
     if (parts == null) {
       final Int2ObjectOpenHashMap<Part> map = new Int2ObjectOpenHashMap<>(Math.max(sourceHighs.length, 2));
       for (int i = 0; i < sourceHighs.length; i++) {
-        getOrCreatePart(map, sourceHighs[i]).addBitmap(sourceBitmaps[i]);
+        getOrCreatePart(map, sourceHighs[i]).fold(sourceBitmaps[i], false);
       }
       parts = map;
       sourceHighs = null;

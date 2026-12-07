@@ -64,9 +64,12 @@ public class ExactCountBitmap64Benchmark
   public int numBitmaps;
 
   /**
-   * sparse: a few random values below 2^40 per bitmap, dense: a contiguous run of values per bitmap
+   * sparse: a few random values below 2^40 per bitmap.
+   * sparse32: a few random values below 2^31 per bitmap, so all of them share one high part.
+   * clustered: 200 random values below 2^20 per bitmap.
+   * dense: a contiguous run of values per bitmap.
    */
-  @Param({"sparse", "dense"})
+  @Param({"sparse", "sparse32", "clustered", "dense"})
   public String shape;
 
   private final Bitmap64ExactCountObjectStrategy strategy = new Bitmap64ExactCountObjectStrategy();
@@ -92,6 +95,14 @@ public class ExactCountBitmap64Benchmark
       if ("sparse".equals(shape)) {
         for (int j = 0; j < 3; j++) {
           counter.add(1 + (random.nextLong() & ((1L << 40) - 1)));
+        }
+      } else if ("sparse32".equals(shape)) {
+        for (int j = 0; j < 3; j++) {
+          counter.add(1 + random.nextInt(Integer.MAX_VALUE - 1));
+        }
+      } else if ("clustered".equals(shape)) {
+        for (int j = 0; j < 200; j++) {
+          counter.add(1 + random.nextInt(1 << 20));
         }
       } else {
         final long start = ((long) random.nextInt(4) << 32) + random.nextInt(1 << 22);
