@@ -32,8 +32,10 @@ import org.apache.druid.testing.embedded.EmbeddedOverlord;
 import org.apache.druid.testing.embedded.EmbeddedRouter;
 import org.apache.druid.testing.embedded.junit5.EmbeddedClusterTestBase;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Map;
 import java.util.Set;
@@ -146,7 +148,7 @@ public class NativeSysConfigurationQueryTest extends EmbeddedClusterTestBase
         "VARCHAR",
         cluster.runSql(
             "SELECT DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = 'sys' "
-            + "AND TABLE_NAME = 'configuration' AND COLUMN_NAME = 'effective_value'",
+            + "AND TABLE_NAME = 'configurations' AND COLUMN_NAME = 'effective_value'",
             nativeQueryContext(plannerStrategy)
         )
     );
@@ -167,8 +169,57 @@ public class NativeSysConfigurationQueryTest extends EmbeddedClusterTestBase
         "",
         cluster.runSql(
             "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = 'sys' "
-            + "AND TABLE_NAME = 'configuration' AND COLUMN_NAME = 'binding'",
+            + "AND TABLE_NAME = 'configurations' AND COLUMN_NAME = 'binding'",
             nativeQueryContext(plannerStrategy)
+        )
+    );
+  }
+
+  /**
+   * Checks that the rows of every service are consistent with each other.
+   * Each query selects the rows that break one rule, so it must return no rows.
+   */
+  @ParameterizedTest(name = "{0}")
+  @ValueSource(strings = {
+      // Every property is read, so no row is an error, or unsupported.
+      "error_message IS NOT NULL OR status NOT IN ('AVAILABLE', 'NOT_INITIALIZED')",
+      // A value equal to its default is written the same way.
+      "is_changed = 0 AND default_value <> effective_value",
+      // A value written the same way as its default is equal to it.
+      "is_changed = 1 AND default_value = effective_value",
+      // A known default can be compared with the value.
+      "status = 'AVAILABLE' AND default_value IS NOT NULL AND is_changed IS NULL",
+      // The value of a configuration that is not initialized is unknown.
+      "status = 'NOT_INITIALIZED' AND (effective_value IS NOT NULL OR is_changed IS NOT NULL)",
+      // A property with a configured value comes from that property.
+      "value_source = 'DEFAULT' AND configured_value IS NOT NULL",
+      "value_source = 'PROPERTY' AND configured_value IS NULL AND is_redacted = 0",
+      // A redacted value is hidden, or shown only with its sensitive parts masked.
+      // runSql formats the SQL, so the LIKE wildcards are escaped.
+      "is_redacted = 1 AND effective_value IS NOT NULL AND effective_value NOT LIKE '%%<masked>%%'",
+      "is_redacted = 1 AND configured_value IS NOT NULL AND configured_value NOT LIKE '%%<masked>%%'"
+  })
+  public void testNoInconsistentRows(final String condition)
+  {
+    Assertions.assertEquals(
+        "",
+        cluster.runSql(
+            "SELECT server, property, config_class, default_value, configured_value, effective_value "
+            + "FROM sys.configurations WHERE " + condition,
+            nativeQueryContext(QueryContexts.PlannerStrategy.COUPLED)
+        )
+    );
+  }
+
+  @Test
+  public void testNoDuplicateRows()
+  {
+    Assertions.assertEquals(
+        "",
+        cluster.runSql(
+            "SELECT server, property, config_class, COUNT(*) FROM sys.configurations "
+            + "GROUP BY server, property, config_class HAVING COUNT(*) > 1",
+            nativeQueryContext(QueryContexts.PlannerStrategy.COUPLED)
         )
     );
   }
