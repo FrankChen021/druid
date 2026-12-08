@@ -28,10 +28,12 @@ import org.apache.druid.query.SystemTableAccess;
 import org.apache.druid.query.SystemTableDataSource;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.filter.Filter;
+import org.apache.druid.query.filter.SelectorDimFilter;
 import org.apache.druid.query.rowsandcols.RowsAndColumns;
 import org.apache.druid.segment.CloseableShapeshifter;
 import org.apache.druid.segment.CursorBuildSpec;
 import org.apache.druid.segment.CursorFactory;
+import org.apache.druid.segment.FilteredSegment;
 import org.apache.druid.segment.Segment;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.server.DruidNode;
@@ -217,6 +219,79 @@ public class SystemTableSegmentWranglerTest
 
     final RowsAndColumns rowsAndColumns = (RowsAndColumns) segment.as(CloseableShapeshifter.class);
     final BadQueryContextException e = Assertions.assertThrows(BadQueryContextException.class, rowsAndColumns::numRows);
+    Assertions.assertTrue(e.getMessage().contains("maxStackTraceFrameDepth"), e.getMessage());
+  }
+
+  /**
+   * A window query on a filtered table reads it through a {@link FilteredSegment}, whose rows are read through a
+   * cursor built with {@link CursorBuildSpec#FULL_SCAN}, which has no query context.
+   * The provider still gets the context the segment was made for.
+   */
+  @Test
+  public void testPassesQueryContextToProviderThroughFilteredSegment() throws Exception
+  {
+    final QueryContext queryContext = QueryContext.of(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH, 10);
+    final AtomicReference<QueryContext> receivedContext = new AtomicReference<>();
+    final SystemTableDataProvider provider = new SystemTableCursorFactoryTest.RecordingProvider()
+    {
+      @Override
+      public Iterable<Object[]> getRows(
+          final List<Filter> filters,
+          final SystemTableColumns columns,
+          final QueryContext context
+      )
+      {
+        receivedContext.set(context);
+        return super.getRows(filters, columns);
+      }
+    };
+    final Segment segment = new FilteredSegment(
+        wrangler(provider, Set.of()).getSegmentsForIntervals(
+            new SystemTableDataSource("tasks").withAccess(SystemTableAccess.ALL_ROWS),
+            List.of(),
+            queryContext
+        ).iterator().next(),
+        new SelectorDimFilter("task_id", "task1", null)
+    );
+
+    try (CloseableShapeshifter shapeshifter = segment.as(CloseableShapeshifter.class)) {
+      Assertions.assertEquals(1, ((RowsAndColumns) shapeshifter).numRows());
+    }
+    Assertions.assertEquals(
+        10,
+        receivedContext.get().get(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH)
+    );
+  }
+
+  /**
+   * An invalid {@code maxStackTraceFrameDepth} fails a window query on a filtered {@code sys.stack_trace}.
+   */
+  @Test
+  public void testRejectsInvalidStackTraceDepthThroughFilteredSegment()
+  {
+    final SystemTableSegmentWrangler wrangler = new SystemTableSegmentWrangler(
+        Map.of(
+            StackTraceTableDescriptor.TABLE_NAME,
+            new StackTraceTableDataProvider(
+                new DruidNode("broker", "localhost", false, 8082, null, true, false),
+                Set.of(NodeRole.BROKER)
+            )
+        ),
+        Map.of(StackTraceTableDescriptor.TABLE_NAME, new StackTraceTableDescriptor())
+    );
+    final Segment segment = new FilteredSegment(
+        wrangler.getSegmentsForIntervals(
+            new SystemTableDataSource(StackTraceTableDescriptor.TABLE_NAME).withAccess(SystemTableAccess.ALL_ROWS),
+            List.of(),
+            // The typed builders reject an out-of-range value, so the invalid context is built with the parameter name.
+            QueryContext.of(Map.of(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH.getName(), 1001))
+        ).iterator().next(),
+        new SelectorDimFilter("server", "localhost:8082", null)
+    );
+
+    final RowsAndColumns rowsAndColumns = (RowsAndColumns) segment.as(CloseableShapeshifter.class);
+    final BadQueryContextException e =
+        Assertions.assertThrows(BadQueryContextException.class, rowsAndColumns::numRows);
     Assertions.assertTrue(e.getMessage().contains("maxStackTraceFrameDepth"), e.getMessage());
   }
 

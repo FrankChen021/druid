@@ -176,7 +176,54 @@ public class SystemTableCursorFactoryTest
         CursorBuildSpec.builder().setQueryContext(queryContext).build()
     );
 
-    Assertions.assertSame(queryContext, receivedContext.get());
+    Assertions.assertEquals(queryContext.asMap(), receivedContext.get().asMap());
+  }
+
+  /**
+   * A cursor built without the query's context, as a window query on a filtered table builds one, gets the context the
+   * cursor factory was made with. A build spec's own context overrides it.
+   */
+  @Test
+  public void testFallsBackToFactoryQueryContext()
+  {
+    final AtomicReference<QueryContext> receivedContext = new AtomicReference<>();
+    final SystemTableDataProvider provider = new SystemTableDataProvider()
+    {
+      @Override
+      public Iterable<Object[]> getRows(final List<Filter> filters, final SystemTableColumns columns)
+      {
+        throw new AssertionError("The cursor factory must pass the query context");
+      }
+
+      @Override
+      public Iterable<Object[]> getRows(
+          final List<Filter> filters,
+          final SystemTableColumns columns,
+          final QueryContext context
+      )
+      {
+        receivedContext.set(context);
+        return ROWS;
+      }
+    };
+    final SystemTableCursorFactory cursorFactory = new SystemTableCursorFactory(
+        provider,
+        SIGNATURE,
+        Set.of(),
+        SystemTableAccess.ALL_ROWS,
+        QueryContext.of(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH, 20)
+    );
+
+    readTaskIds(cursorFactory, CursorBuildSpec.FULL_SCAN);
+    Assertions.assertEquals(20, receivedContext.get().get(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH));
+
+    readTaskIds(
+        cursorFactory,
+        CursorBuildSpec.builder()
+                       .setQueryContext(QueryContext.of(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH, 10))
+                       .build()
+    );
+    Assertions.assertEquals(10, receivedContext.get().get(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH));
   }
 
   private static ExpressionVirtualColumn spoofedDatasource()
