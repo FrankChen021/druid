@@ -142,7 +142,7 @@ public class SystemTableRowsAndColumns implements RowsAndColumns, CloseableShape
     this.offsetLimit = offsetLimit;
     this.outputColumns = outputColumns;
     this.cursorFactory =
-        new SystemTableCursorFactory(provider, rowSignature, authorizationColumns, access);
+        new SystemTableCursorFactory(provider, rowSignature, authorizationColumns, access, queryContext);
     this.rows = Suppliers.memoize(this::readRows);
   }
 

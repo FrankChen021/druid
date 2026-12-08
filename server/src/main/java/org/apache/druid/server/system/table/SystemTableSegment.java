@@ -62,7 +62,8 @@ public class SystemTableSegment implements Segment
     this.authorizationColumns = authorizationColumns;
     this.access = access;
     this.queryContext = queryContext;
-    this.cursorFactory = new SystemTableCursorFactory(provider, rowSignature, authorizationColumns, access);
+    this.cursorFactory =
+        new SystemTableCursorFactory(provider, rowSignature, authorizationColumns, access, queryContext);
   }
 
   @Nullable

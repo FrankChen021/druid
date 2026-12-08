@@ -25,6 +25,7 @@ import org.apache.druid.java.util.common.guava.Sequence;
 import org.apache.druid.java.util.common.guava.Sequences;
 import org.apache.druid.java.util.common.io.Closer;
 import org.apache.druid.query.OrderBy;
+import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.SystemTableAccess;
 import org.apache.druid.query.filter.Filter;
 import org.apache.druid.segment.Cursor;
@@ -73,6 +74,7 @@ public class SystemTableCursorFactory implements ResidentCursorFactory
   private final RowSignature rowSignature;
   private final Set<String> authorizationColumns;
   private final SystemTableAccess access;
+  private final QueryContext queryContext;
   private final RowAdapter<Object[]> rowAdapter;
   private final RowBasedCursorFactory<Object[]> capabilitiesCursorFactory;
 
@@ -90,6 +92,7 @@ public class SystemTableCursorFactory implements ResidentCursorFactory
     this.rowSignature = rowSignature;
     this.authorizationColumns = authorizationColumns;
     this.access = access;
+    this.queryContext = queryContext;
     this.rowAdapter = columnName -> {
       final int columnNumber = rowSignature.indexOf(columnName);
       return columnNumber >= 0 ? row -> row[columnNumber] : row -> null;
