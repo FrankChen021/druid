@@ -70,7 +70,7 @@ public class NativeSysConfigurationQueryTest extends EmbeddedClusterTestBase
   public void testConfigurationFansOutToAllNodes(final QueryContexts.PlannerStrategy plannerStrategy)
   {
     final String result = cluster.runSql(
-        "SELECT COUNT(DISTINCT server), COUNT(DISTINCT service_name) FROM sys.configuration "
+        "SELECT COUNT(DISTINCT server), COUNT(DISTINCT service_name) FROM sys.configurations "
         + "WHERE property = 'druid.service' AND status = 'AVAILABLE'",
         nativeQueryContext(plannerStrategy)
     );
@@ -82,7 +82,7 @@ public class NativeSysConfigurationQueryTest extends EmbeddedClusterTestBase
   public void testTaskLockDefaultsAndExplicitValues(final QueryContexts.PlannerStrategy plannerStrategy)
   {
     final String result = cluster.runSql(
-        "SELECT property, value_source, effective_value, default_value, is_changed, status FROM sys.configuration "
+        "SELECT property, value_source, effective_value, default_value, is_changed, status FROM sys.configurations "
         + "WHERE service_name = 'druid/overlord' AND property IN "
         + "('druid.indexer.tasklock.batchAllocationNumThreads', 'druid.indexer.tasklock.forceTimeChunkLock') "
         + "ORDER BY property",
@@ -105,7 +105,7 @@ public class NativeSysConfigurationQueryTest extends EmbeddedClusterTestBase
     Assertions.assertEquals(
         "[],[],0,AVAILABLE",
         cluster.runSql(
-            "SELECT effective_value, default_value, is_changed, status FROM sys.configuration "
+            "SELECT effective_value, default_value, is_changed, status FROM sys.configurations "
             + "WHERE service_name = 'druid/broker' AND property = 'druid.modules.excludeList'",
             nativeQueryContext(plannerStrategy)
         )
@@ -120,7 +120,7 @@ public class NativeSysConfigurationQueryTest extends EmbeddedClusterTestBase
         "SELECT JSON_VALUE(PARSE_JSON(effective_value), '$[0]'), "
         + "JSON_VALUE(PARSE_JSON(effective_value), '$[1]'), "
         + "JSON_VALUE(PARSE_JSON(effective_value), '$[2]'), "
-        + "JSON_VALUE(PARSE_JSON(effective_value), '$[3]') FROM sys.configuration "
+        + "JSON_VALUE(PARSE_JSON(effective_value), '$[3]') FROM sys.configurations "
         + "WHERE service_name = 'druid/broker' AND property = 'druid.server.hiddenProperties'",
         nativeQueryContext(plannerStrategy)
     );
@@ -129,7 +129,7 @@ public class NativeSysConfigurationQueryTest extends EmbeddedClusterTestBase
     Assertions.assertEquals(
         "2.00 MiB",
         cluster.runSql(
-            "SELECT effective_value FROM sys.configuration "
+            "SELECT effective_value FROM sys.configurations "
             + "WHERE service_name = 'druid/broker' AND property = 'druid.server.maxSize'",
             nativeQueryContext(plannerStrategy)
         )
@@ -137,7 +137,7 @@ public class NativeSysConfigurationQueryTest extends EmbeddedClusterTestBase
     Assertions.assertEquals(
         "PT10M",
         cluster.runSql(
-            "SELECT effective_value FROM sys.configuration "
+            "SELECT effective_value FROM sys.configurations "
             + "WHERE service_name = 'druid/coordinator' AND property = 'druid.manager.rules.alertThreshold'",
             nativeQueryContext(plannerStrategy)
         )
@@ -157,7 +157,7 @@ public class NativeSysConfigurationQueryTest extends EmbeddedClusterTestBase
   public void testHttpPropertiesAppearOnceAndBindingColumnIsAbsent(final QueryContexts.PlannerStrategy plannerStrategy)
   {
     final String[] counts = cluster.runSql(
-        "SELECT COUNT(*), COUNT(DISTINCT property) FROM sys.configuration "
+        "SELECT COUNT(*), COUNT(DISTINCT property) FROM sys.configurations "
         + "WHERE service_name = 'druid/broker' AND property LIKE 'druid.broker.http.%%'",
         nativeQueryContext(plannerStrategy)
     ).split(",");

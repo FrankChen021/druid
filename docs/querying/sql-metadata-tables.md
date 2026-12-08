@@ -177,7 +177,7 @@ execution:
 
 |Table|Source of rows|
 |-----|--------------|
-|[`sys.configuration`](#configuration-table)|Configuration properties registered through `JsonConfigProvider` on discovered Druid processes. Requires native execution.|
+|[`sys.configurations`](#configurations-table)|Configuration properties registered through `JsonConfigProvider` on discovered Druid processes. Requires native execution.|
 |[`sys.segments`](#segments-table)|The Broker that receives the SQL query, from its segment metadata cache and its Coordinator metadata view. Other Brokers aren't queried. Exact equality and `IN` filters on `datasource`, `segment_id`, `start`, `end`, and `version` let the Broker skip building rows for segments that don't match.|
 |[`sys.server_properties`](#server_properties-table)|The Druid server processes discovered in the cluster. Every server is queried, and filters on `server` and `service_name` let a server that doesn't match return no rows.|
 
@@ -185,7 +185,7 @@ After Druid retrieves the system-table rows, the native engine applies the remai
 aggregations, sorting, and result processing. A system table that doesn't advertise native query support continues to
 use the Broker's SQL interpreter, even when `useDruidEngineForSystemTables` is `true`.
 
-For `sys.server_properties` and `sys.configuration`, the Broker gathers the rows of the table from every service that
+For `sys.server_properties` and `sys.configurations`, the Broker gathers the rows of the table from every service that
 serves it. For `sys.segments`, it reads its own rows. A native query sent to the `/druid/v2/` endpoint of a service that
 serves the table, with a `systemTable` datasource, reads only the rows of that service. Only Brokers serve
 `sys.segments`. The Router, Coordinator, Overlord, and Middle Manager accept only Scan queries on a system table they
@@ -435,9 +435,9 @@ FROM sys.query_context_parameters
 WHERE deprecation IS NOT NULL
 ```
 
-### CONFIGURATION table
+### CONFIGURATIONS table
 
-The `sys.configuration` table lists properties registered through `JsonConfigProvider` on each discovered Druid
+The `sys.configurations` table lists properties registered through `JsonConfigProvider` on each discovered Druid
 process, including properties absent from runtime property files, with their configured, effective, and default
 values. It requires [native query execution](#native-query-execution): the native SQL engine, the
 `druid.query.enableDruidEngineForSystemTables` server property, and `useDruidEngineForSystemTables=true`. There is no
@@ -450,15 +450,15 @@ configured system-table permissions.
 |`service_name`|VARCHAR|Service name of the process|
 |`node_roles`|VARCHAR|List of roles performed by the process|
 |`property`|VARCHAR|Full configuration property path, using Jackson property names|
-|`config_class`|VARCHAR|Configuration class inspected on this process; null when multiple classes consume the same path|
+|`config_class`|VARCHAR|Configuration class that reads the property on this process|
 |`value_type`|VARCHAR|Declared Java type of the property|
 |`value_source`|VARCHAR|`PROPERTY` if the property is set directly, `PARENT_JSON` if it is set inside the JSON value of a parent property, or `DEFAULT` if it is not set|
+|`default_value`|VARCHAR|Value of the configuration class when no property is set, in the same format as `effective_value`|
 |`configured_value`|VARCHAR|Text as written in the runtime properties at this exact property path, before variable substitution. Null if absent, redacted, or of an unsupported type.|
 |`effective_value`|VARCHAR|Value the process is using: plain scalar text or JSON text for supported collections, read from the initialized getter or field|
-|`default_value`|VARCHAR|Value of the configuration class when no property is set, in the same format as `effective_value`|
 |`is_changed`|BIGINT|1 if the effective value differs from the default value, 0 if not. Null if either is unknown.|
 |`is_redacted`|BIGINT|1 if the values are hidden because the property is sensitive, 0 otherwise|
-|`status`|VARCHAR|`AVAILABLE`, `NOT_INITIALIZED`, `UNSUPPORTED`, `CONFLICT`, or `ERROR`|
+|`status`|VARCHAR|`AVAILABLE`, `NOT_INITIALIZED`, `UNSUPPORTED`, or `ERROR`|
 |`error_message`|VARCHAR|Generic diagnostic for an inspection or node failure; null otherwise|
 
 For example:
@@ -466,7 +466,7 @@ For example:
 ```sql
 SET useDruidEngineForSystemTables = 'true';
 SELECT server, property, configured_value, effective_value, default_value, is_changed
-FROM sys.configuration
+FROM sys.configurations
 WHERE property LIKE 'druid.indexer.tasklock.%'
 ORDER BY server, property;
 ```
@@ -477,7 +477,7 @@ previous release after an upgrade:
 ```sql
 SET useDruidEngineForSystemTables = 'true';
 SELECT server, property, effective_value, default_value, status
-FROM sys.configuration
+FROM sys.configurations
 WHERE is_changed = 1 OR status = 'ERROR';
 ```
 
@@ -524,7 +524,7 @@ Use SQL JSON functions to extract values, for example:
 
 ```sql
 SELECT property, JSON_VALUE(PARSE_JSON(effective_value), '$[0]') AS first_value
-FROM sys.configuration
+FROM sys.configurations
 WHERE property = 'druid.server.hiddenProperties';
 ```
 
@@ -545,12 +545,13 @@ Their `is_changed` column reveals only whether the secret equals its default, wh
 getters or secret providers. Keep the hidden-property list up to date for extension-specific secrets.
 
 When several statuses apply to a property, such as an unsupported property of a configuration that is not
-initialized, or consumers of the property with different statuses, the row has the one with the highest precedence,
-in this order: `ERROR`, `CONFLICT`, `NOT_INITIALIZED`, `UNSUPPORTED`, and `AVAILABLE`.
-Each property path appears once per process. Multiple Guice consumers, such as `Client` and `EscalatedClient`,
-are combined when they agree on the property type, effective value, and default value.
-If consumers disagree, the row has status `CONFLICT`, null effective and default values, and a generic diagnostic.
-The `config_class` and `value_type` columns are null when their respective metadata differs across consumers.
+initialized, the row has the one with the highest precedence, in this order: `ERROR`, `NOT_INITIALIZED`,
+`UNSUPPORTED`, and `AVAILABLE`.
+Each property appears once per configuration class on each process.
+A class bound at the same prefix under several annotations, such as the HTTP client configuration bound for both
+`Client` and `EscalatedClient`, has one set of rows, read from a binding whose configuration has been created.
+Different classes that read the same property, such as the local and HDFS deep storage configurations reading
+`druid.storage.storageDirectory`, each have their own row.
 The table inspects installed bindings of both the service and the startup configuration, which holds
 `druid.extensions.*`, `druid.modules.*`, and `druid.expressions.*`. Overridden bindings are excluded. It does not
 catalog direct Java property reads, objects bound with `bindInstance`, manually created providers outside the

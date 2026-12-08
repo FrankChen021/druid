@@ -53,13 +53,17 @@ import org.apache.druid.query.filter.Filter;
 import org.apache.druid.server.DruidNode;
 import org.apache.druid.server.security.SensitiveProperties;
 import org.apache.druid.utils.RuntimeInfo;
+import org.joda.time.DateTime;
+import org.joda.time.DateTimeZone;
 import org.joda.time.Duration;
 import org.joda.time.Period;
 
 import javax.annotation.Nullable;
+import java.io.File;
 import java.lang.reflect.Array;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -67,7 +71,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -82,7 +85,6 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
   public static final String AVAILABLE = "AVAILABLE";
   public static final String UNSUPPORTED = "UNSUPPORTED";
   public static final String NOT_INITIALIZED = "NOT_INITIALIZED";
-  public static final String CONFLICT = "CONFLICT";
   public static final String ERROR = "ERROR";
   public static final String SOURCE_DEFAULT = "DEFAULT";
   public static final String SOURCE_PROPERTY = "PROPERTY";
@@ -90,19 +92,16 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
 
   /**
    * Statuses from the lowest to the highest precedence.
-   * A row whose values are affected by several conditions, or that combines several consumers, has the status with
-   * the highest precedence.
+   * A row whose values are affected by several conditions has the status with the highest precedence.
    */
   private static final List<String> STATUS_PRECEDENCE =
-      List.of(AVAILABLE, UNSUPPORTED, NOT_INITIALIZED, CONFLICT, ERROR);
-  private static final List<String> SOURCE_PRECEDENCE = List.of(SOURCE_DEFAULT, SOURCE_PROPERTY, SOURCE_PARENT_JSON);
+      List.of(AVAILABLE, UNSUPPORTED, NOT_INITIALIZED, ERROR);
   private static final Set<String> PUSHDOWN_COLUMNS = Set.of("server", "service_name");
   /**
    * Columns that depend on the effective or default values of the properties.
    * The values are read through the config objects' getters, collections are serialized as JSON, and defaults are
    * built, only when one of these columns is read.
-   * Consumers of a property that disagree on either value make a conflict, which hides both values, so both are read
-   * together.
+   * Reading a value can fail, which makes the row an error, so the status columns also depend on the values.
    */
   private static final List<String> VALUE_COLUMNS =
       List.of("effective_value", "default_value", "is_changed", "status", "error_message");
@@ -165,59 +164,81 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
     final boolean readValues = VALUE_COLUMNS.stream().anyMatch(columns::isRead);
 
     final List<PropertyRow> rows = new ArrayList<>();
+    for (final JsonConfigProvider<?> provider : getConfigProviders()) {
+      final Object config = provider.getInitializedConfig();
+      final Class<?> configClass = config == null ? provider.getConfigClass() : config.getClass();
+      final String base = provider.getPropertyBase();
+      final String prefix = base.endsWith(".") ? base.substring(0, base.length() - 1) : base;
+      final Inspection inspection = new Inspection(rows, prefix, configClass.getName(), readValues);
+      try {
+        final TypeSerializer typeSerializer = findTypePropertySerializer(provider.getConfigClass());
+        final String typeId = typeSerializer == null || config == null
+                              ? null
+                              : typeSerializer.getTypeIdResolver().idFromValue(config);
+        final DefaultConfig defaultConfig =
+            readValues ? getDefaultConfig(provider, prefix, typeSerializer, typeId) : DefaultConfig.UNKNOWN;
+        // The type property is compared with the default of the configuration as a whole, while the other
+        // properties are compared with the defaults of the selected type.
+        inspection.rootTypeDefault = readValues && typeId != null
+                                     ? getDefaultConfig(provider, prefix, typeSerializer, null)
+                                     : defaultConfig;
+        appendProperties(
+            inspection,
+            prefix,
+            config,
+            defaultConfig,
+            provider.getConfigClass(),
+            config == null ? NOT_INITIALIZED : AVAILABLE
+        );
+      }
+      catch (final JsonProcessingException | RuntimeException | LinkageError e) {
+        // A configuration class of an extension can fail to link if an optional dependency is missing.
+        rows.add(new PropertyRow(
+            prefix,
+            configClass.getName(),
+            null,
+            valueSource(prefix, prefix),
+            ERROR,
+            "Unable to inspect configuration"
+        ));
+      }
+    }
+    // Different configuration classes can read the same property, such as druid.storage.storageDirectory, which is
+    // read by the configurations of both local and HDFS deep storage.
+    // Each class has its own row, so the rows are ordered by property and then by class.
+    rows.sort(
+        Comparator.comparing((PropertyRow row) -> row.property)
+                  .thenComparing(row -> row.configClass, Comparator.nullsFirst(Comparator.naturalOrder()))
+    );
+    final List<Object[]> result = new ArrayList<>(rows.size());
+    for (final PropertyRow row : rows) {
+      result.add(row.toArray(node, nodeRoles));
+    }
+    return result;
+  }
+
+  /**
+   * Returns one provider for each configuration that the bindings read.
+   * The same class can be bound at the same prefix under several annotations, such as {@code DruidHttpClientConfig}
+   * at druid.broker.http for both {@code @Client} and {@code @EscalatedClient}.
+   * Such providers build equal objects from the same properties, so only one of them is inspected.
+   * A provider whose object has been created is preferred, so a binding that is never injected does not hide the
+   * values of one that is.
+   */
+  private Collection<JsonConfigProvider<?>> getConfigProviders()
+  {
+    final Map<ProviderKey, JsonConfigProvider<?>> providers = new LinkedHashMap<>();
     for (final Binding<?> binding : getBindings()) {
       if (binding instanceof ProviderInstanceBinding<?> providerBinding
           && providerBinding.getUserSuppliedProvider() instanceof JsonConfigProvider<?> provider) {
-        final Object config = provider.getInitializedConfig();
-        final Class<?> configClass = config == null ? provider.getConfigClass() : config.getClass();
-        final String base = provider.getPropertyBase();
-        final String prefix = base.endsWith(".") ? base.substring(0, base.length() - 1) : base;
-        final Inspection inspection = new Inspection(rows, prefix, configClass.getName(), readValues);
-        try {
-          final TypeSerializer typeSerializer = findTypePropertySerializer(provider.getConfigClass());
-          final String typeId = typeSerializer == null || config == null
-                                ? null
-                                : typeSerializer.getTypeIdResolver().idFromValue(config);
-          final DefaultConfig defaultConfig =
-              readValues ? getDefaultConfig(provider, prefix, typeSerializer, typeId) : DefaultConfig.UNKNOWN;
-          // The type property is compared with the default of the configuration as a whole, while the other
-          // properties are compared with the defaults of the selected type.
-          inspection.rootTypeDefault = readValues && typeId != null
-                                       ? getDefaultConfig(provider, prefix, typeSerializer, null)
-                                       : defaultConfig;
-          appendProperties(
-              inspection,
-              prefix,
-              config,
-              defaultConfig,
-              provider.getConfigClass(),
-              config == null ? NOT_INITIALIZED : AVAILABLE
-          );
-        }
-        catch (final JsonProcessingException | RuntimeException | LinkageError e) {
-          // A configuration class of an extension can fail to link if an optional dependency is missing.
-          rows.add(new PropertyRow(
-              prefix,
-              configClass.getName(),
-              null,
-              valueSource(prefix, prefix),
-              ERROR,
-              "Unable to inspect configuration"
-          ));
-        }
+        providers.merge(
+            new ProviderKey(provider.getPropertyBase(), provider.getConfigClass(), provider.getDefaultClass()),
+            provider,
+            (kept, other) -> kept.getInitializedConfig() == null && other.getInitializedConfig() != null ? other : kept
+        );
       }
     }
-    // Rows of the same property are combined only after all of them are known, so the result does not depend on the
-    // order of the bindings.
-    final Map<String, List<PropertyRow>> rowsByPath = new TreeMap<>();
-    for (final PropertyRow row : rows) {
-      rowsByPath.computeIfAbsent(row.property, property -> new ArrayList<>()).add(row);
-    }
-    final List<Object[]> uniqueRows = new ArrayList<>(rowsByPath.size());
-    for (final List<PropertyRow> propertyRows : rowsByPath.values()) {
-      uniqueRows.add(PropertyRow.combine(propertyRows).toArray(node, nodeRoles));
-    }
-    return uniqueRows;
+    return providers.values();
   }
 
   /**
@@ -404,8 +425,6 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
       row.defaultValue = defaultValue;
       row.hasDefault = hasDefault;
     }
-    row.effectiveComparable = effective;
-    row.defaultComparable = defaultValue;
     if (hasDefault && initialized) {
       row.changed = Objects.equals(effective, defaultValue) ? 0L : 1L;
     }
@@ -441,23 +460,20 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
     final Object value = readValue && config != null ? accessor.getValue(config) : null;
     if (readValue) {
       row.effective = effectiveValue(value, propertyType);
-      row.effectiveComparable = comparable(value);
     }
     if (inspection.readValues) {
       final DefaultConfig propertyDefault = readDefault(accessor, defaultConfig);
       if (propertyDefault.known) {
         try {
           row.defaultValue = effectiveValue(propertyDefault.value, propertyType);
-          row.defaultComparable = comparable(propertyDefault.value);
           row.hasDefault = true;
           if (readValue) {
-            row.changed = Objects.equals(row.effectiveComparable, row.defaultComparable) ? 0L : 1L;
+            row.changed = Objects.equals(comparable(value), comparable(propertyDefault.value)) ? 0L : 1L;
           }
         }
         catch (final JsonProcessingException | RuntimeException e) {
           // The default is unknown.
           row.defaultValue = null;
-          row.defaultComparable = null;
           row.hasDefault = false;
         }
       }
@@ -666,7 +682,9 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
     return type.isPrimitive() || type == String.class || type == Boolean.class || type == Character.class
            || type == Integer.class || type == Long.class || type == Double.class || type == Float.class
            || type == Short.class || type == Byte.class || type.isEnum()
-           || type == Duration.class || type == Period.class || type == HumanReadableBytes.class;
+           || type == Duration.class || type == Period.class || type == HumanReadableBytes.class
+           || File.class.isAssignableFrom(type) || DateTime.class.isAssignableFrom(type)
+           || DateTimeZone.class.isAssignableFrom(type);
   }
 
   /**
@@ -728,12 +746,17 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
 
   /**
    * Converts supported value objects directly, without invoking Jackson or custom object serializers.
+   * A class is converted to its name, since configurations such as druid.monitoring.monitors read class names but
+   * keep the loaded classes.
    */
   @Nullable
   private static Object scalarValue(@Nullable final Object value, final Class<?> declaredType)
   {
     if (value == null) {
       return null;
+    }
+    if (value instanceof Class<?> clazz) {
+      return clazz.getName();
     }
     if (!isScalar(value.getClass()) && !(value instanceof Enum<?>)) {
       throw new IllegalArgumentException("Unsupported scalar configuration value");
@@ -750,6 +773,15 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
     }
     if (value instanceof Enum<?> enumValue) {
       return enumValue.name();
+    }
+    if (value instanceof File file) {
+      return file.getPath();
+    }
+    if (value instanceof DateTimeZone zone) {
+      return zone.getID();
+    }
+    if (value instanceof DateTime dateTime) {
+      return dateTime.toString();
     }
     return value instanceof Character ? value.toString() : value;
   }
@@ -841,6 +873,14 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
   }
 
   /**
+   * Identifies the configuration that a provider builds: providers with equal keys read the same properties into the
+   * same class.
+   */
+  private record ProviderKey(String propertyBase, Class<?> configClass, @Nullable Class<?> defaultClass)
+  {
+  }
+
+  /**
    * Identifies a default configuration by its provider, compared by identity, and its selected type.
    */
   private record DefaultKey(JsonConfigProvider<?> provider, @Nullable String typeId)
@@ -848,37 +888,29 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
   }
 
   /**
-   * A row of the table for one consumer of a property, which is merged with the rows of the property's other
-   * consumers.
+   * A row of the table: one property of one configuration class.
    */
   private static class PropertyRow
   {
     private final String property;
     @Nullable
-    private String configClass;
+    private final String configClass;
     @Nullable
-    private String valueType;
-    private String valueSource;
+    private final String valueType;
+    private final String valueSource;
     @Nullable
     private String configured;
     @Nullable
     private String effective;
     @Nullable
     private String defaultValue;
-    /**
-     * Effective value in the form that is compared with other values, such as a byte count rather than its text.
-     */
-    @Nullable
-    private Object effectiveComparable;
-    @Nullable
-    private Object defaultComparable;
     private boolean hasDefault;
     @Nullable
     private Long changed;
     private boolean redacted;
-    private String status;
+    private final String status;
     @Nullable
-    private String error;
+    private final String error;
 
     private PropertyRow(
         final String property,
@@ -897,78 +929,10 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
       this.error = error;
     }
 
-    /**
-     * Combines the rows of all consumers of the same property.
-     * Consumers that disagree on the type, the effective value, or the default value make a conflict.
-     * Values are compared as Java values, so values that format alike but differ, such as byte counts rounded to two
-     * decimal places, still make a conflict.
-     */
-    private static PropertyRow combine(final List<PropertyRow> rows)
-    {
-      final PropertyRow first = rows.get(0);
-      final PropertyRow combined = new PropertyRow(
-          first.property,
-          first.configClass,
-          first.valueType,
-          first.valueSource,
-          first.status,
-          first.error
-      );
-      combined.configured = first.configured;
-      final Set<Object> effectiveValues = new HashSet<>();
-      final Set<Object> defaultValues = new HashSet<>();
-      final Set<Long> changedValues = new HashSet<>();
-      boolean conflict = false;
-      for (final PropertyRow row : rows) {
-        if (!Objects.equals(combined.configClass, row.configClass)) {
-          combined.configClass = null;
-        }
-        if (!Objects.equals(first.valueType, row.valueType)) {
-          combined.valueType = null;
-          conflict = true;
-        }
-        if (!Objects.equals(combined.configured, row.configured)) {
-          combined.configured = null;
-        }
-        // Redacted rows have no values to compare, only whether they differ from their defaults.
-        if (AVAILABLE.equals(row.status) && !row.redacted) {
-          if (effectiveValues.isEmpty()) {
-            combined.effective = row.effective;
-          }
-          effectiveValues.add(row.effectiveComparable);
-        }
-        if (AVAILABLE.equals(row.status) && row.changed != null) {
-          changedValues.add(row.changed);
-        }
-        if (row.hasDefault && !row.redacted) {
-          if (defaultValues.isEmpty()) {
-            combined.defaultValue = row.defaultValue;
-            combined.hasDefault = true;
-          }
-          defaultValues.add(row.defaultComparable);
-        }
-        combined.redacted |= row.redacted;
-        if (SOURCE_PRECEDENCE.indexOf(row.valueSource) > SOURCE_PRECEDENCE.indexOf(combined.valueSource)) {
-          combined.valueSource = row.valueSource;
-        }
-        if (!worse(combined.status, row.status).equals(combined.status)) {
-          combined.status = row.status;
-          combined.error = row.error;
-        }
-      }
-      conflict |= effectiveValues.size() > 1 || defaultValues.size() > 1 || changedValues.size() > 1;
-      combined.changed = changedValues.size() == 1 ? changedValues.iterator().next() : null;
-      if (conflict && !ERROR.equals(combined.status)) {
-        combined.status = CONFLICT;
-        combined.error = "Configuration consumers disagree on type, effective value, or default value";
-      }
-      return combined;
-    }
-
     private Object[] toArray(final DruidNode node, final String nodeRoles)
     {
       final boolean available = AVAILABLE.equals(status);
-      final boolean showDefault = hasDefault && !redacted && !CONFLICT.equals(status) && !ERROR.equals(status);
+      final boolean showDefault = hasDefault && !redacted && !ERROR.equals(status);
       return new Object[]{
           node.getHostAndPortToUse(),
           node.getServiceName(),
@@ -977,9 +941,9 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
           configClass,
           valueType,
           valueSource,
+          showDefault ? defaultValue : null,
           redacted ? null : configured,
           available && !redacted ? effective : null,
-          showDefault ? defaultValue : null,
           available ? changed : null,
           redacted ? 1L : 0L,
           status,

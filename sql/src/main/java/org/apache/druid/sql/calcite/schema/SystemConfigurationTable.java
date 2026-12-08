@@ -40,7 +40,7 @@ import org.apache.druid.sql.calcite.table.RowSignatures;
 import javax.annotation.Nullable;
 
 /**
- * SQL catalog entry for the native-only configuration table.
+ * SQL catalog entry for the native-only configurations table.
  */
 public class SystemConfigurationTable extends AbstractTable implements ScannableTable, SystemTableDataSourceTable
 {
@@ -67,7 +67,7 @@ public class SystemConfigurationTable extends AbstractTable implements Scannable
   public Enumerable<Object[]> scan(final DataContext root)
   {
     throw InvalidInput.exception(
-        "sys.configuration requires the native SQL engine, the server property %s=true on all services, and the"
+        "sys.configurations requires the native SQL engine, the server property %s=true on all services, and the"
         + " query context parameter useDruidEngineForSystemTables=true",
         SystemTableModule.ENABLE_DRUID_ENGINE_FOR_SYSTEM_TABLES_PROPERTY
     );
