@@ -32,6 +32,7 @@ import org.apache.druid.server.compaction.CompactionStatusResponse;
 import org.apache.druid.server.coordinator.CoordinatorDynamicConfig;
 import org.apache.druid.server.coordinator.rules.Rule;
 import org.apache.druid.timeline.DataSegment;
+import org.apache.druid.timeline.ExcludableSegmentField;
 import org.apache.druid.timeline.SegmentStatusInCluster;
 import org.joda.time.Interval;
 
@@ -144,11 +145,25 @@ public interface CoordinatorClient
    *
    * @param watchedDataSources Optional datasources to filter the segments by. If null or empty, all segments are returned.
    * @param includeRealtimeSegments If true, includes realtime segments in the result.
+   * @param excludedFields Optional fields to leave out of the response. A Coordinator that does not support leaving out
+   *                       a field returns it, so callers must not depend on its absence.
    */
   ListenableFuture<ResourceHolder<Iterator<SegmentStatusInCluster>>> fetchAllUsedSegmentsWithOvershadowedStatus(
       @Nullable Set<String> watchedDataSources,
-      boolean includeRealtimeSegments
+      boolean includeRealtimeSegments,
+      @Nullable Set<ExcludableSegmentField> excludedFields
   );
+
+  /**
+   * Same as {@link #fetchAllUsedSegmentsWithOvershadowedStatus(Set, boolean, Set)}, with every field in the response.
+   */
+  default ListenableFuture<ResourceHolder<Iterator<SegmentStatusInCluster>>> fetchAllUsedSegmentsWithOvershadowedStatus(
+      @Nullable Set<String> watchedDataSources,
+      boolean includeRealtimeSegments
+  )
+  {
+    return fetchAllUsedSegmentsWithOvershadowedStatus(watchedDataSources, includeRealtimeSegments, null);
+  }
 
   /**
    * Returns the current snapshot of the rules.

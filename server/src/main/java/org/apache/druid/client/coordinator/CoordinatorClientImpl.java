@@ -51,6 +51,7 @@ import org.apache.druid.server.coordination.LoadableDataSegment;
 import org.apache.druid.server.coordinator.CoordinatorDynamicConfig;
 import org.apache.druid.server.coordinator.rules.Rule;
 import org.apache.druid.timeline.DataSegment;
+import org.apache.druid.timeline.ExcludableSegmentField;
 import org.apache.druid.timeline.SegmentStatusInCluster;
 import org.apache.druid.utils.CloseableUtils;
 import org.joda.time.Interval;
@@ -65,6 +66,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
+import java.util.stream.Collectors;
 
 public class CoordinatorClientImpl implements CoordinatorClient
 {
@@ -325,7 +327,8 @@ public class CoordinatorClientImpl implements CoordinatorClient
   @Override
   public ListenableFuture<ResourceHolder<Iterator<SegmentStatusInCluster>>> fetchAllUsedSegmentsWithOvershadowedStatus(
       @Nullable Set<String> watchedDataSources,
-      boolean includeRealtimeSegments
+      boolean includeRealtimeSegments,
+      @Nullable Set<ExcludableSegmentField> excludedFields
   )
   {
     final StringBuilder pathBuilder = new StringBuilder("/druid/coordinator/v1/metadata/segments?includeOvershadowedStatus");
@@ -338,6 +341,15 @@ public class CoordinatorClientImpl implements CoordinatorClient
 
     if (watchedDataSources != null && !watchedDataSources.isEmpty()) {
       watchedDataSources.forEach(dataSource -> params.add("datasources=" + StringUtils.urlEncode(dataSource)));
+    }
+
+    if (excludedFields != null && !excludedFields.isEmpty()) {
+      params.add(
+          "excludeFields=" + excludedFields.stream()
+                                           .sorted()
+                                           .map(ExcludableSegmentField::getFieldName)
+                                           .collect(Collectors.joining(","))
+      );
     }
 
     params.forEach(param -> pathBuilder.append("&").append(param));

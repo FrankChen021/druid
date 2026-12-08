@@ -19,6 +19,9 @@
 
 package org.apache.druid.server.http;
 
+import com.fasterxml.jackson.core.JsonGenerator;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectWriter;
 import com.google.common.base.Function;
 import com.google.common.base.Throwables;
 import com.google.common.collect.Collections2;
@@ -30,6 +33,7 @@ import org.apache.druid.client.DataSourcesSnapshot;
 import org.apache.druid.client.ImmutableDruidDataSource;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.error.InvalidInput;
+import org.apache.druid.guice.annotations.Json;
 import org.apache.druid.indexing.overlord.IndexerMetadataStorageCoordinator;
 import org.apache.druid.indexing.overlord.Segments;
 import org.apache.druid.java.util.common.Intervals;
@@ -47,8 +51,10 @@ import org.apache.druid.server.security.AuthorizationUtils;
 import org.apache.druid.server.security.AuthorizerMapper;
 import org.apache.druid.server.security.ResourceAction;
 import org.apache.druid.timeline.DataSegment;
+import org.apache.druid.timeline.ExcludableSegmentField;
 import org.apache.druid.timeline.SegmentId;
 import org.apache.druid.timeline.SegmentStatusInCluster;
+import org.apache.druid.timeline.SegmentStatusInClusterSerializer;
 import org.joda.time.Interval;
 
 import javax.annotation.Nullable;
@@ -62,6 +68,7 @@ import javax.ws.rs.QueryParam;
 import javax.ws.rs.core.Context;
 import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response;
+import javax.ws.rs.core.StreamingOutput;
 import javax.ws.rs.core.UriInfo;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -85,6 +92,7 @@ public class MetadataResource
   private final AuthorizerMapper authorizerMapper;
   private final DruidCoordinator coordinator;
   private final @Nullable CoordinatorSegmentMetadataCache coordinatorSegmentMetadataCache;
+  private final ObjectMapper jsonMapper;
 
   @Inject
   public MetadataResource(
@@ -92,7 +100,8 @@ public class MetadataResource
       IndexerMetadataStorageCoordinator metadataStorageCoordinator,
       AuthorizerMapper authorizerMapper,
       DruidCoordinator coordinator,
-      @Nullable CoordinatorSegmentMetadataCache coordinatorSegmentMetadataCache
+      @Nullable CoordinatorSegmentMetadataCache coordinatorSegmentMetadataCache,
+      @Json ObjectMapper jsonMapper
   )
   {
     this.segmentsMetadataManager = segmentsMetadataManager;
@@ -100,6 +109,7 @@ public class MetadataResource
     this.authorizerMapper = authorizerMapper;
     this.coordinator = coordinator;
     this.coordinatorSegmentMetadataCache = coordinatorSegmentMetadataCache;
+    this.jsonMapper = jsonMapper;
   }
 
   @GET
@@ -156,7 +166,8 @@ public class MetadataResource
       @Context final HttpServletRequest req,
       @QueryParam("datasources") final @Nullable Set<String> dataSources,
       @QueryParam("includeOvershadowedStatus") final @Nullable String includeOvershadowedStatus,
-      @QueryParam("includeRealtimeSegments") final @Nullable String includeRealtimeSegments
+      @QueryParam("includeRealtimeSegments") final @Nullable String includeRealtimeSegments,
+      @QueryParam("excludeFields") final @Nullable Set<String> excludeFields
   )
   {
     try {
@@ -168,7 +179,12 @@ public class MetadataResource
       if (includeOvershadowedStatus != null) {
         // note that realtime segments are returned only when druid.centralizedDatasourceSchema.enabled is set on the Coordinator
         // when the feature is disabled we do not want to increase the payload size polled by the Brokers, since they already have this information
-        return getAllUsedSegmentsWithAdditionalDetails(req, dataSources, includeRealtimeSegments);
+        return getAllUsedSegmentsWithAdditionalDetails(
+            req,
+            dataSources,
+            includeRealtimeSegments,
+            ExcludableSegmentField.fromFieldNames(excludeFields)
+        );
       }
 
       Collection<ImmutableDruidDataSource> dataSourcesWithUsedSegments =
@@ -204,7 +220,8 @@ public class MetadataResource
   private Response getAllUsedSegmentsWithAdditionalDetails(
       HttpServletRequest req,
       @Nullable Set<String> dataSources,
-      String includeRealtimeSegments
+      String includeRealtimeSegments,
+      Set<ExcludableSegmentField> excludedFields
   )
   {
     DataSourcesSnapshot dataSourcesSnapshot = segmentsMetadataManager.getRecentDataSourcesSnapshot();
@@ -295,8 +312,19 @@ public class MetadataResource
         authorizerMapper
     );
 
-    Response.ResponseBuilder builder = Response.status(Response.Status.OK);
-    return builder.entity(authorizedSegments).build();
+    if (excludedFields.isEmpty()) {
+      return Response.ok(authorizedSegments).build();
+    }
+
+    // Jersey's JSON provider cannot pass per-request settings to a serializer, so write the response here, with the
+    // same mapper that the provider uses. As with the provider, the segments are serialized while the response is
+    // written, and the output stream is left open for the container to close.
+    final ObjectWriter writer = jsonMapper
+        .writer()
+        .without(JsonGenerator.Feature.AUTO_CLOSE_TARGET)
+        .withAttribute(SegmentStatusInClusterSerializer.EXCLUDED_FIELDS_ATTRIBUTE, excludedFields);
+    final StreamingOutput output = outputStream -> writer.writeValue(outputStream, authorizedSegments);
+    return Response.ok(output, MediaType.APPLICATION_JSON_TYPE).build();
   }
 
   /**

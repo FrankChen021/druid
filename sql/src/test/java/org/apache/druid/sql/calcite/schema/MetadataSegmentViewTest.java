@@ -32,6 +32,7 @@ import org.apache.druid.segment.TestDataSource;
 import org.apache.druid.server.coordinator.CreateDataSegments;
 import org.apache.druid.server.metrics.LatchableEmitter;
 import org.apache.druid.server.metrics.LatchableEmitterConfig;
+import org.apache.druid.timeline.ExcludableSegmentField;
 import org.apache.druid.timeline.SegmentStatusInCluster;
 import org.apache.druid.utils.CloseableUtils;
 import org.junit.jupiter.api.Assertions;
@@ -43,6 +44,7 @@ import org.mockito.Mockito;
 import java.io.Closeable;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.NoSuchElementException;
@@ -56,6 +58,12 @@ public class MetadataSegmentViewTest
   private MetadataSegmentView segmentView;
   private LatchableEmitter emitter;
   private CoordinatorClient coordinatorClient;
+
+  /**
+   * Fields that a Broker leaves out by default.
+   */
+  private static final Set<ExcludableSegmentField> BROKER_EXCLUDED_FIELDS =
+      EnumSet.of(ExcludableSegmentField.LOAD_SPEC, ExcludableSegmentField.IDENTIFIER);
 
   @BeforeEach
   public void setup()
@@ -80,19 +88,22 @@ public class MetadataSegmentViewTest
   @Test
   public void test_start_triggersSegmentPollFromCoordinator_ifCacheIsEnabled()
   {
-    // Set up the mock CoordinatorClient to return the expected list of segments
+    // Set up the mock CoordinatorClient to return the expected list of segments.
+    // Half of them are compacted according to the flag alone, as when the compaction state is left out of the response,
+    // and the view must keep the flag.
     final List<SegmentStatusInCluster> expectedSegments = CreateDataSegments
         .ofDatasource(TestDataSource.WIKI)
         .withNumPartitions(10)
         .eachOfSizeInMb(100)
         .stream()
-        .map(s -> new SegmentStatusInCluster(s, false, 1, 100L, false, true))
+        .map(s -> new SegmentStatusInCluster(s, false, 1, 100L, false, true, s.getShardSpec().getPartitionNum() % 2 == 0))
         .toList();
 
     Mockito.when(
         coordinatorClient.fetchAllUsedSegmentsWithOvershadowedStatus(
             ArgumentMatchers.eq(null),
-            ArgumentMatchers.eq(true)
+            ArgumentMatchers.eq(true),
+            ArgumentMatchers.eq(BROKER_EXCLUDED_FIELDS)
         )
     ).thenReturn(
         Futures.immediateFuture(StupidResourceHolder.create(expectedSegments.iterator()))
@@ -106,6 +117,7 @@ public class MetadataSegmentViewTest
     Iterators.addAll(observedSegments, segmentView.getSegments());
     Assertions.assertEquals(10, observedSegments.size());
     Assertions.assertEquals(expectedSegments, observedSegments);
+    Assertions.assertEquals(5, observedSegments.stream().filter(SegmentStatusInCluster::isCompacted).count());
   }
 
   @Test
@@ -116,7 +128,8 @@ public class MetadataSegmentViewTest
     Mockito.when(
         coordinatorClient.fetchAllUsedSegmentsWithOvershadowedStatus(
             ArgumentMatchers.eq(null),
-            ArgumentMatchers.eq(true)
+            ArgumentMatchers.eq(true),
+            ArgumentMatchers.eq(BROKER_EXCLUDED_FIELDS)
         )
     ).thenAnswer(
         invocation -> Futures.immediateFuture(
@@ -153,7 +166,8 @@ public class MetadataSegmentViewTest
     Mockito.when(
         coordinatorClient.fetchAllUsedSegmentsWithOvershadowedStatus(
             ArgumentMatchers.eq(null),
-            ArgumentMatchers.eq(true)
+            ArgumentMatchers.eq(true),
+            ArgumentMatchers.eq(BROKER_EXCLUDED_FIELDS)
         )
     ).thenAnswer(
         invocation -> Futures.immediateFuture(holder(failsMidStream, closed::countDown))
@@ -180,7 +194,8 @@ public class MetadataSegmentViewTest
     Mockito.when(
         coordinatorClient.fetchAllUsedSegmentsWithOvershadowedStatus(
             ArgumentMatchers.eq(null),
-            ArgumentMatchers.eq(true)
+            ArgumentMatchers.eq(true),
+            ArgumentMatchers.eq(BROKER_EXCLUDED_FIELDS)
         )
     ).thenReturn(
         Futures.immediateFuture(
