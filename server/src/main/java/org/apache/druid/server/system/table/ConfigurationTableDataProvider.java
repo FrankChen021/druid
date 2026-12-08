@@ -20,20 +20,29 @@
 package org.apache.druid.server.system.table;
 
 import com.fasterxml.jackson.annotation.JsonAutoDetect;
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import com.fasterxml.jackson.annotation.PropertyAccessor;
+import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.BeanProperty;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.InjectableValues;
 import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.JsonSerializer;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import com.fasterxml.jackson.databind.introspect.AnnotatedMember;
 import com.fasterxml.jackson.databind.introspect.BeanPropertyDefinition;
 import com.fasterxml.jackson.databind.jsontype.TypeSerializer;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.util.ClassUtil;
+import com.fasterxml.jackson.databind.util.TokenBuffer;
 import com.google.inject.Binding;
 import com.google.inject.Inject;
 import com.google.inject.Injector;
@@ -47,6 +56,7 @@ import org.apache.druid.guice.JsonConfigurator;
 import org.apache.druid.guice.annotations.Self;
 import org.apache.druid.initialization.ServerInjectorBuilder;
 import org.apache.druid.java.util.common.HumanReadableBytes;
+import org.apache.druid.metadata.DefaultPasswordProvider;
 import org.apache.druid.metadata.DynamicConfigProvider;
 import org.apache.druid.metadata.PasswordProvider;
 import org.apache.druid.query.filter.Filter;
@@ -60,8 +70,13 @@ import org.joda.time.Period;
 
 import javax.annotation.Nullable;
 import java.io.File;
+import java.io.IOException;
 import java.lang.reflect.Array;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -71,12 +86,16 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Discovers installed JsonConfigProvider bindings without provisioning them.
  * Scalar values are read from the already initialized objects, including collections of scalars.
- * Arbitrary object serializers and secret providers are never invoked.
+ * Secret providers are never invoked, and neither are object serializers, except a serializer that a configuration
+ * class names for a property whose value is neither a container nor holds secrets, which is used only if it writes a
+ * scalar.
+ * Configured values are shown only with the values of sensitive keys masked, or not at all if they cannot be masked.
  * Default values come from building each configuration class with no properties set, with injection limited to
  * objects that already exist or are free to create.
  */
@@ -97,14 +116,17 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
   private static final List<String> STATUS_PRECEDENCE =
       List.of(AVAILABLE, UNSUPPORTED, NOT_INITIALIZED, ERROR);
   private static final Set<String> PUSHDOWN_COLUMNS = Set.of("server", "service_name");
+  private static final String MASK = "<masked>";
+  private static final int MAX_JSON_DEPTH = 16;
   /**
    * Columns that depend on the effective or default values of the properties.
    * The values are read through the config objects' getters, collections are serialized as JSON, and defaults are
    * built, only when one of these columns is read.
    * Reading a value can fail, which makes the row an error, so the status columns also depend on the values.
+   * A row is marked as redacted only if it hides a value, so is_redacted also depends on the values.
    */
   private static final List<String> VALUE_COLUMNS =
-      List.of("effective_value", "default_value", "is_changed", "status", "error_message");
+      List.of("effective_value", "default_value", "is_changed", "is_redacted", "status", "error_message");
 
   private final Injector injector;
   private final ObjectMapper mapper;
@@ -294,23 +316,17 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
       final TypeSerializer typeSerializer = findTypePropertySerializer(declaredType);
       if (typeSerializer != null
           && definitions.stream().noneMatch(p -> p.getName().equals(typeSerializer.getPropertyName()))) {
-        appendTypeProperty(inspection, prefix, config, typeDefault, typeSerializer, valueStatus);
+        // The type is compared with the default whatever its type, unlike the properties of the selected type.
+        appendTypeProperty(inspection, prefix, config, defaultConfig, typeSerializer, valueStatus);
       }
-      if (definitions.isEmpty() && typeSerializer == null) {
+      // A configuration class without properties, such as TopNQueryConfig, has nothing to configure, so it has no rows.
+      // A nested object without properties has a value that cannot be shown, so it is unsupported.
+      if (definitions.isEmpty() && typeSerializer == null && !prefix.equals(inspection.rootPrefix)) {
         inspection.rows.add(
             inspection.unsupported(prefix, type.getTypeName(), valueStatus, valueSource(inspection, prefix))
         );
       }
-      // Druid's mapper disables automatic getter discovery. Enable it only for reading already known input
-      // properties, so helper getters cannot introduce extra configuration paths.
-      final Map<String, AnnotatedMember> getters = new LinkedHashMap<>();
-      accessorMapper.getSerializationConfig().introspect(mapper.constructType(type)).findProperties().forEach(
-          property -> {
-            if (property.getGetter() != null) {
-              getters.put(property.getInternalName(), property.getGetter());
-            }
-          }
-      );
+      final Map<String, AnnotatedMember> getters = findGetters(type);
       for (final BeanPropertyDefinition property : definitions) {
         final String name = prefix + "." + property.getName();
         final JavaType propertyType = property.getPrimaryType();
@@ -326,37 +342,76 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
           continue;
         }
 
-        final boolean scalar = isScalar(rawType);
-        final boolean scalarCollection = (rawType.isArray() || Collection.class.isAssignableFrom(rawType))
-                                         && propertyType.getContentType() != null
-                                         && isScalar(propertyType.getContentType().getRawClass());
-        // Maps may contain secrets under arbitrary keys, and custom serializers may resolve credentials.
-        if (!scalar && !scalarCollection
-            && (propertyType.isContainerType() || rawType == Object.class || rawType.isInterface())) {
-          inspection.rows.add(inspection.unsupported(name, propertyType.toCanonical(), valueStatus, valueSource));
-          continue;
-        }
+        // Every step that inspects the property's type can fail, so it is inside the try, which turns a failure into
+        // an error row for this property only.
         try {
-          if (scalar || scalarCollection) {
+          final boolean scalar = isScalar(rawType) || isStringValued(rawType);
+          final boolean scalarCollection = (rawType.isArray() || Collection.class.isAssignableFrom(rawType))
+                                           && propertyType.getContentType() != null
+                                           && isScalar(propertyType.getContentType().getRawClass());
+          // A serializer that the configuration class names for the property, such as the one that writes the name
+          // of druid.server.http.uriCompliance, is used only if it writes a scalar.
+          // A container, or a value that holds secrets, is never passed to a serializer, which could reveal them.
+          final JsonSerializer<Object> namedSerializer = scalar || scalarCollection || propertyType.isContainerType()
+                                                         ? null
+                                                         : findPropertySerializer(property, getters);
+          final JsonSerializer<Object> serializer =
+              namedSerializer == null || holdsSecrets(name, propertyType) ? null : namedSerializer;
+          // Maps and collections of objects are shown as JSON text, built only from their scalar values, with the
+          // values of sensitive keys masked, so custom serializers, which may resolve credentials, are never invoked.
+          final boolean container = !scalar && !scalarCollection && serializer == null
+                                    && propertyType.isContainerType();
+          // An interface is inspected only if Jackson selects its implementation by a type name property, such as
+          // druid.indexing.formats.indexSpec.segmentLoader.type, so its properties are those of the selected type.
+          if (!scalar && !scalarCollection && !container && serializer == null
+              && (rawType == Object.class || (rawType.isInterface() && findTypePropertySerializer(rawType) == null))) {
+            inspection.rows.add(inspection.unsupported(name, propertyType.toCanonical(), valueStatus, valueSource));
+            continue;
+          }
+          if (scalar || scalarCollection || serializer != null) {
             final AnnotatedMember accessor = getters.getOrDefault(property.getInternalName(), property.getAccessor());
             inspection.rows.add(
-                scalarProperty(inspection, name, propertyType, valueSource, accessor, config, typeDefault, valueStatus)
+                scalarProperty(
+                    inspection,
+                    name,
+                    propertyType,
+                    valueSource,
+                    accessor,
+                    config,
+                    typeDefault,
+                    valueStatus,
+                    serializer
+                )
+            );
+          } else if (container) {
+            final AnnotatedMember accessor = getters.getOrDefault(property.getInternalName(), property.getAccessor());
+            inspection.rows.add(
+                jsonProperty(inspection, name, propertyType, valueSource, accessor, config, typeDefault, valueStatus)
             );
           } else {
             // A nested config is read even when no value column is, to list its properties.
-            final AnnotatedMember field = property.getField();
-            if (field != null) {
-              field.fixAccess(true);
+            // Some configs keep a nested config in a field that is not annotated, and expose it only through an
+            // annotated getter, such as IndexSpec.getAutoColumnFormatSpec().
+            final AnnotatedMember accessor = property.getField() != null
+                                             ? property.getField()
+                                             : getters.get(property.getInternalName());
+            if (accessor != null) {
+              accessor.fixAccess(true);
             }
             appendProperties(
                 inspection,
                 name,
-                config == null || field == null ? null : field.getValue(config),
-                readDefault(field, typeDefault),
+                config == null || accessor == null ? null : accessor.getValue(config),
+                readDefault(accessor, typeDefault),
                 rawType,
-                field == null ? worse(valueStatus, UNSUPPORTED) : valueStatus
+                accessor == null ? worse(valueStatus, UNSUPPORTED) : valueStatus
             );
           }
+        }
+        catch (final UnsupportedValueException e) {
+          final PropertyRow row = inspection.unsupported(name, propertyType.toCanonical(), valueStatus, valueSource);
+          setMaskedConfigured(row, name);
+          inspection.rows.add(row);
         }
         catch (final JsonProcessingException | RuntimeException | LinkageError e) {
           final PropertyRow row = new PropertyRow(
@@ -369,7 +424,8 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
           );
           // The configured value does not depend on reading the property, so it does not change with the columns
           // that are read.
-          row.configured = properties.getProperty(name);
+          // It is masked like any configured value, since it may be JSON that holds the values of sensitive keys.
+          setMaskedConfigured(row, name);
           inspection.rows.add(row);
         }
       }
@@ -403,7 +459,24 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
     final DefaultConfig typeDefault = prefix.equals(inspection.rootPrefix) ? inspection.rootTypeDefault : defaultConfig;
     // A configuration is initialized if its status is available, even if this nested part of it is null.
     final boolean initialized = AVAILABLE.equals(valueStatus);
-    final String effective = config == null ? null : typeSerializer.getTypeIdResolver().idFromValue(config);
+    final String effective;
+    try {
+      effective = config == null ? null : typeSerializer.getTypeIdResolver().idFromValue(config);
+    }
+    catch (final RuntimeException e) {
+      // The type cannot be read, but the properties of the selected type are still listed.
+      final PropertyRow error = new PropertyRow(
+          name,
+          inspection.configClass,
+          String.class.getName(),
+          valueSource(inspection, name),
+          ERROR,
+          "Unable to read configuration property"
+      );
+      error.configured = isHidden(name) ? null : properties.getProperty(name);
+      inspection.rows.add(error);
+      return;
+    }
     String defaultValue = null;
     boolean hasDefault = false;
     if (typeDefault.known) {
@@ -419,12 +492,15 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
     }
     if (isHidden(name)) {
       row.redacted = true;
+      row.hidesValue = properties.getProperty(name) != null || effective != null || (hasDefault && defaultValue != null);
     } else {
       row.configured = properties.getProperty(name);
       row.effective = effective;
       row.defaultValue = defaultValue;
       row.hasDefault = hasDefault;
     }
+    row.effectiveComparable = effective;
+    row.defaultComparable = defaultValue;
     if (hasDefault && initialized) {
       row.changed = Objects.equals(effective, defaultValue) ? 0L : 1L;
     }
@@ -439,7 +515,8 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
       @Nullable final AnnotatedMember accessor,
       @Nullable final Object config,
       final DefaultConfig defaultConfig,
-      final String valueStatus
+      final String valueStatus,
+      @Nullable final JsonSerializer<Object> serializer
   ) throws JsonProcessingException
   {
     final PropertyRow row = new PropertyRow(
@@ -450,7 +527,12 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
         accessor == null ? worse(valueStatus, UNSUPPORTED) : valueStatus,
         null
     );
-    row.configured = properties.getProperty(name);
+    // A collection is configured as JSON text, which is written compactly, like its effective value, and masked.
+    if (propertyType.isContainerType()) {
+      setMaskedConfigured(row, name);
+    } else {
+      row.configured = properties.getProperty(name);
+    }
     if (accessor == null) {
       return row;
     }
@@ -459,26 +541,53 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
     final boolean readValue = inspection.readValues && AVAILABLE.equals(valueStatus);
     final Object value = readValue && config != null ? accessor.getValue(config) : null;
     if (readValue) {
-      row.effective = effectiveValue(value, propertyType);
+      row.effective = serializer == null ? effectiveValue(value, propertyType) : serializedText(serializer, value);
+      // Values written by the property's own serializer are compared by that text, since they may not define equality.
+      row.effectiveComparable = serializer == null ? comparable(value) : row.effective;
     }
     if (inspection.readValues) {
       final DefaultConfig propertyDefault = readDefault(accessor, defaultConfig);
       if (propertyDefault.known) {
         try {
-          row.defaultValue = effectiveValue(propertyDefault.value, propertyType);
+          row.defaultValue = serializer == null
+                             ? effectiveValue(propertyDefault.value, propertyType)
+                             : serializedText(serializer, propertyDefault.value);
+          row.defaultComparable = serializer == null ? comparable(propertyDefault.value) : row.defaultValue;
           row.hasDefault = true;
           if (readValue) {
-            row.changed = Objects.equals(comparable(value), comparable(propertyDefault.value)) ? 0L : 1L;
+            row.changed = Objects.equals(row.effectiveComparable, row.defaultComparable) ? 0L : 1L;
           }
         }
         catch (final JsonProcessingException | RuntimeException e) {
           // The default is unknown.
           row.defaultValue = null;
+          row.defaultComparable = null;
           row.hasDefault = false;
         }
       }
     }
     return row;
+  }
+
+  /**
+   * Returns whether a sensitive value hides nothing: it is null, an empty string or collection, or an empty password.
+   * Only a {@link DefaultPasswordProvider} is read, since it holds its password, while other providers may resolve it.
+   */
+  private static boolean isEmpty(@Nullable final Object value)
+  {
+    if (value == null) {
+      return true;
+    } else if (value instanceof String string) {
+      return string.isEmpty();
+    } else if (value instanceof Collection<?> collection) {
+      return collection.isEmpty();
+    } else if (value instanceof Map<?, ?> map) {
+      return map.isEmpty();
+    } else if (value instanceof DefaultPasswordProvider provider) {
+      return provider.getPassword() == null || provider.getPassword().isEmpty();
+    } else {
+      return false;
+    }
   }
 
   /**
@@ -504,21 +613,430 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
         null
     );
     row.redacted = true;
+    row.hidesValue = properties.getProperty(name) != null;
     final AnnotatedMember field = property.getField();
-    if (field != null && AVAILABLE.equals(valueStatus) && inspection.readValues) {
+    if (AVAILABLE.equals(valueStatus) && inspection.readValues) {
+      if (field == null) {
+        // The value can only be read through a getter, which may resolve a secret, so it is assumed to be set.
+        row.hidesValue = true;
+        return row;
+      }
       try {
         field.fixAccess(true);
+        final Object value = config == null ? null : field.getValue(config);
+        row.hidesValue |= !isEmpty(value);
         final DefaultConfig propertyDefault = readDefault(field, defaultConfig);
         if (propertyDefault.known) {
-          final Object value = config == null ? null : field.getValue(config);
+          row.hidesValue |= !isEmpty(propertyDefault.value);
           row.changed = isSameValue(value, propertyDefault.value) ? 0L : 1L;
         }
       }
       catch (final RuntimeException e) {
-        // Whether the value differs from its default is unknown.
+        // Whether the value is set, or differs from its default, is unknown.
+        row.hidesValue = true;
       }
     }
     return row;
+  }
+
+  /**
+   * Returns the row of a map or a collection of objects, whose values are shown as JSON text.
+   * The text is built only from scalar values, and the values of keys that {@link SensitiveProperties} considers
+   * sensitive are masked, so the row is marked as redacted, but its other values are still shown.
+   */
+  private PropertyRow jsonProperty(
+      final Inspection inspection,
+      final String name,
+      final JavaType propertyType,
+      final String valueSource,
+      @Nullable final AnnotatedMember accessor,
+      @Nullable final Object config,
+      final DefaultConfig defaultConfig,
+      final String valueStatus
+  ) throws JsonProcessingException
+  {
+    final Masking masking = new Masking();
+    final String configured = maskConfiguredJson(name, properties.getProperty(name), masking);
+    try {
+      final PropertyRow row = new PropertyRow(
+          name,
+          inspection.configClass,
+          propertyType.toCanonical(),
+          valueSource,
+          accessor == null ? worse(valueStatus, UNSUPPORTED) : valueStatus,
+          null
+      );
+      row.configured = configured;
+      readJsonValues(inspection, name, row, accessor, config, defaultConfig, valueStatus, masking);
+      row.masked = masking.masked;
+      return row;
+    }
+    catch (final UnsupportedValueException e) {
+      final PropertyRow row = inspection.unsupported(name, propertyType.toCanonical(), valueStatus, valueSource);
+      row.configured = configured;
+      row.masked = masking.masked;
+      return row;
+    }
+  }
+
+  private void readJsonValues(
+      final Inspection inspection,
+      final String name,
+      final PropertyRow row,
+      @Nullable final AnnotatedMember accessor,
+      @Nullable final Object config,
+      final DefaultConfig defaultConfig,
+      final String valueStatus,
+      final Masking masking
+  ) throws JsonProcessingException
+  {
+    if (accessor != null) {
+      accessor.fixAccess(true);
+      // A configuration is initialized if its status is available, even if this nested part of it is null.
+      final boolean readValue = inspection.readValues && AVAILABLE.equals(valueStatus);
+      final Object value = readValue && config != null ? accessor.getValue(config) : null;
+      if (readValue) {
+        row.effective = jsonValue(name, value, masking);
+      }
+      if (inspection.readValues) {
+        final DefaultConfig propertyDefault = readDefault(accessor, defaultConfig);
+        if (propertyDefault.known) {
+          try {
+            row.defaultValue = jsonValue(name, propertyDefault.value, masking);
+            row.hasDefault = true;
+            if (readValue) {
+              // Values are compared before masking, so a changed secret is reported as changed, as for scalars.
+              row.changed = Objects.equals(
+                  plainValue(name, value, null, 0),
+                  plainValue(name, propertyDefault.value, null, 0)
+              ) ? 0L : 1L;
+            }
+          }
+          catch (final UnsupportedValueException e) {
+            throw e;
+          }
+          catch (final JsonProcessingException | RuntimeException e) {
+            // The default is unknown.
+            row.defaultValue = null;
+            row.hasDefault = false;
+          }
+        }
+      }
+    }
+  }
+
+  @Nullable
+  private String jsonValue(final String path, @Nullable final Object value, final Masking masking)
+      throws JsonProcessingException
+  {
+    return value == null ? null : mapper.writeValueAsString(plainValue(path, value, masking, 0));
+  }
+
+  /**
+   * Copies a configuration value into plain maps, lists, and scalars, which are safe to serialize.
+   * Beans are copied through their deserializable properties, with the type name of a polymorphic bean.
+   * The values of sensitive keys are masked, and are never read if they are secret types, unless masking is null,
+   * which copies them unmasked to compare values.
+   */
+  @Nullable
+  private Object plainValue(
+      final String path,
+      @Nullable final Object value,
+      @Nullable final Masking masking,
+      final int depth
+  ) throws JsonProcessingException
+  {
+    if (value == null) {
+      return null;
+    }
+    if (depth > MAX_JSON_DEPTH) {
+      throw new IllegalArgumentException("Configuration value is nested too deeply");
+    }
+    if (value instanceof PasswordProvider || value instanceof DynamicConfigProvider) {
+      return mask(masking, value);
+    }
+    if (value instanceof Class<?> || value instanceof Enum<?> || isScalar(value.getClass())) {
+      return scalarValue(value, value.getClass());
+    }
+    if (value instanceof Map<?, ?> map) {
+      final Map<String, Object> copy = new TreeMap<>();
+      for (final Map.Entry<?, ?> entry : map.entrySet()) {
+        final String key = String.valueOf(entry.getKey());
+        final String child = path + "." + key;
+        copy.put(
+            key,
+            isHidden(child) ? mask(masking, entry.getValue()) : plainValue(child, entry.getValue(), masking, depth + 1)
+        );
+      }
+      return copy;
+    }
+    if (value instanceof Collection<?> || value.getClass().isArray()) {
+      final List<Object> copy = new ArrayList<>();
+      if (value instanceof Collection<?> collection) {
+        for (final Object element : collection) {
+          copy.add(plainValue(path, element, masking, depth + 1));
+        }
+      } else {
+        for (int i = 0; i < Array.getLength(value); i++) {
+          copy.add(plainValue(path, Array.get(value, i), masking, depth + 1));
+        }
+      }
+      return copy;
+    }
+    // A value class can declare the value it is written as, such as QueryContext, which is written as its map.
+    // The declared value can combine properties into one text, so it is not used for a value that may hold secrets,
+    // whose properties are copied and masked instead.
+    final JavaType valueType = mapper.constructType(value.getClass());
+    final AnnotatedMember jsonValue =
+        mapper.getSerializationConfig().introspect(valueType).findJsonValueAccessor();
+    if (jsonValue != null && !holdsSecrets(path, valueType)) {
+      jsonValue.fixAccess(true);
+      return plainValue(path, jsonValue.getValue(value), masking, depth + 1);
+    }
+    return beanValue(path, value, masking, depth);
+  }
+
+  private Map<String, Object> beanValue(
+      final String path,
+      final Object value,
+      @Nullable final Masking masking,
+      final int depth
+  ) throws JsonProcessingException
+  {
+    final Class<?> type = value.getClass();
+    final TypeSerializer typeSerializer = findTypePropertySerializer(type);
+    final List<BeanPropertyDefinition> definitions = mapper.getDeserializationConfig()
+        .introspect(mapper.constructType(type)).findProperties().stream()
+        .filter(BeanPropertyDefinition::couldDeserialize).toList();
+    if (definitions.isEmpty() && typeSerializer == null) {
+      throw new UnsupportedValueException();
+    }
+    final Map<String, AnnotatedMember> getters = findGetters(type);
+    final Map<String, Object> copy = new LinkedHashMap<>();
+    if (typeSerializer != null
+        && definitions.stream().noneMatch(p -> p.getName().equals(typeSerializer.getPropertyName()))) {
+      copy.put(typeSerializer.getPropertyName(), typeSerializer.getTypeIdResolver().idFromValue(value));
+    }
+    for (final BeanPropertyDefinition property : definitions) {
+      final String child = path + "." + property.getName();
+      final Class<?> rawType = property.getPrimaryType().getRawClass();
+      final AnnotatedMember member = property.getPrimaryMember();
+      final JsonProperty annotation = member == null ? null : member.getAnnotation(JsonProperty.class);
+      if (isHidden(child)
+          || PasswordProvider.class.isAssignableFrom(rawType)
+          || DynamicConfigProvider.class.isAssignableFrom(rawType)
+          || (annotation != null && annotation.access() == JsonProperty.Access.WRITE_ONLY)) {
+        // Only fields are read to compare secrets, never getters, which may resolve them.
+        final AnnotatedMember field = property.getField();
+        if (field != null) {
+          field.fixAccess(true);
+        }
+        copy.put(property.getName(), mask(masking, field == null ? null : field.getValue(value)));
+        continue;
+      }
+      final AnnotatedMember accessor = getters.getOrDefault(property.getInternalName(), property.getAccessor());
+      if (accessor != null) {
+        accessor.fixAccess(true);
+        copy.put(property.getName(), plainValue(child, accessor.getValue(value), masking, depth + 1));
+      }
+    }
+    return copy;
+  }
+
+  @Nullable
+  private static Object mask(@Nullable final Masking masking, @Nullable final Object value)
+  {
+    if (masking == null) {
+      return value;
+    }
+    masking.masked = true;
+    return MASK;
+  }
+
+  /**
+   * Masks the values of sensitive keys in the configured text of a map or collection, if the text is JSON.
+   * JSON arrays and objects are written compactly, as effective values are written.
+   * Other text is returned as it is, as sys.server_properties shows it.
+   * Text that looks like a JSON array or object, but cannot be parsed or masked, such as text that is nested too
+   * deeply, is not returned, since it may hold the values of sensitive keys.
+   */
+  @Nullable
+  private String maskConfiguredJson(final String name, @Nullable final String text, final Masking masking)
+  {
+    if (text == null) {
+      return null;
+    }
+    try {
+      final JsonNode node = mapper.readTree(text);
+      final Masking configuredMasking = new Masking();
+      maskJson(name, node, configuredMasking, 0);
+      if (configuredMasking.masked) {
+        masking.masked = true;
+      } else if (!node.isContainerNode()) {
+        return text;
+      }
+      return mapper.writeValueAsString(node);
+    }
+    catch (final JsonProcessingException | RuntimeException e) {
+      final String trimmed = text.trim();
+      return trimmed.startsWith("{") || trimmed.startsWith("[") ? null : text;
+    }
+  }
+
+  /**
+   * Sets the configured value of a row, with the values of sensitive keys masked.
+   */
+  private void setMaskedConfigured(final PropertyRow row, final String name)
+  {
+    final Masking masking = new Masking();
+    row.configured = maskConfiguredJson(name, properties.getProperty(name), masking);
+    row.masked |= masking.masked;
+  }
+
+  /**
+   * Returns whether a value of a type may hold secrets: a secret provider, or a property of a secret type or with a
+   * sensitive name.
+   * Only the type's own properties are checked, so a serializer is used only for simple values.
+   */
+  private boolean holdsSecrets(final String name, final JavaType type)
+  {
+    final Class<?> raw = type.getRawClass();
+    if (PasswordProvider.class.isAssignableFrom(raw) || DynamicConfigProvider.class.isAssignableFrom(raw)) {
+      return true;
+    }
+    if (raw.isPrimitive() || raw.isEnum() || raw.isInterface() || raw == Object.class) {
+      return raw == Object.class;
+    }
+    return mapper.getSerializationConfig().introspect(type).findProperties().stream().anyMatch(
+        property -> {
+          final Class<?> propertyRaw = property.getRawPrimaryType();
+          return isHidden(name + "." + property.getName())
+                 || PasswordProvider.class.isAssignableFrom(propertyRaw)
+                 || DynamicConfigProvider.class.isAssignableFrom(propertyRaw);
+        }
+    );
+  }
+
+  private void maskJson(final String path, final JsonNode node, final Masking masking, final int depth)
+  {
+    if (depth > MAX_JSON_DEPTH) {
+      throw new IllegalArgumentException("Configuration value is nested too deeply");
+    }
+    if (node instanceof ObjectNode object) {
+      final List<String> names = new ArrayList<>();
+      object.fieldNames().forEachRemaining(names::add);
+      for (final String key : names) {
+        final String child = path + "." + key;
+        if (isHidden(child)) {
+          object.put(key, MASK);
+          masking.masked = true;
+        } else {
+          maskJson(child, object.get(key), masking, depth + 1);
+        }
+      }
+    } else if (node instanceof ArrayNode array) {
+      for (final JsonNode element : array) {
+        maskJson(path, element, masking, depth + 1);
+      }
+    }
+  }
+
+  /**
+   * Returns the getters of the properties of a type, by their internal names.
+   * Druid's mapper disables automatic getter discovery.
+   * It is enabled only for reading already known input properties, so helper getters cannot introduce extra
+   * configuration paths.
+   */
+  private Map<String, AnnotatedMember> findGetters(final Class<?> type)
+  {
+    final Map<String, AnnotatedMember> getters = new LinkedHashMap<>();
+    accessorMapper.getSerializationConfig().introspect(mapper.constructType(type)).findProperties().forEach(
+        property -> {
+          if (property.getGetter() != null) {
+            getters.put(property.getInternalName(), property.getGetter());
+          }
+        }
+    );
+    return getters;
+  }
+
+  /**
+   * Returns whether a type is read from a single string, through a creator that takes a string, and has no properties,
+   * such as ColumnTypeMergePolicy.
+   * Its values are shown as their {@link Object#toString()}, the only text form such a type has.
+   * Secret types, which can also be read from a string, are redacted before this is checked.
+   */
+  private boolean isStringValued(final Class<?> type)
+  {
+    if (type.isPrimitive() || type.isArray() || type == Object.class || Collection.class.isAssignableFrom(type)
+        || Map.class.isAssignableFrom(type)) {
+      return false;
+    }
+    boolean stringCreator = false;
+    for (final Method method : type.getDeclaredMethods()) {
+      stringCreator |= Modifier.isStatic(method.getModifiers())
+                       && method.isAnnotationPresent(JsonCreator.class)
+                       && method.getParameterCount() == 1
+                       && method.getParameterTypes()[0] == String.class
+                       && type.isAssignableFrom(method.getReturnType());
+    }
+    for (final Constructor<?> constructor : type.getDeclaredConstructors()) {
+      stringCreator |= constructor.isAnnotationPresent(JsonCreator.class)
+                       && constructor.getParameterCount() == 1
+                       && constructor.getParameterTypes()[0] == String.class;
+    }
+    return stringCreator
+           && mapper.getDeserializationConfig().introspect(mapper.constructType(type)).findProperties().stream()
+                    .noneMatch(BeanPropertyDefinition::couldDeserialize);
+  }
+
+  /**
+   * Returns the serializer that the configuration class names for a property with {@link JsonSerialize#using()}, or
+   * null if it names none.
+   */
+  @Nullable
+  @SuppressWarnings("unchecked")
+  private static JsonSerializer<Object> findPropertySerializer(
+      final BeanPropertyDefinition property,
+      final Map<String, AnnotatedMember> getters
+  )
+  {
+    for (final AnnotatedMember member : Arrays.asList(
+        property.getField(),
+        getters.get(property.getInternalName()),
+        property.getGetter()
+    )) {
+      final JsonSerialize annotation = member == null ? null : member.getAnnotation(JsonSerialize.class);
+      if (annotation != null && annotation.using() != JsonSerializer.None.class) {
+        return (JsonSerializer<Object>) ClassUtil.createInstance(annotation.using(), true);
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Returns the text that a property's own serializer writes for a value, if it writes a single scalar.
+   */
+  @Nullable
+  private String serializedText(final JsonSerializer<Object> serializer, @Nullable final Object value)
+  {
+    if (value == null) {
+      return null;
+    }
+    try (TokenBuffer buffer = new TokenBuffer(mapper, false)) {
+      serializer.serialize(value, buffer, mapper.getSerializerProviderInstance());
+      try (JsonParser parser = buffer.asParser()) {
+        final JsonToken token = parser.nextToken();
+        final String text = token == null ? null : parser.getText();
+        if (token == null || !token.isScalarValue() || parser.nextToken() != null) {
+          throw new UnsupportedValueException();
+        }
+        return text;
+      }
+    }
+    catch (final IOException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   private boolean isHidden(final String name)
@@ -725,6 +1243,9 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
   @Nullable
   private String effectiveValue(@Nullable final Object value, final JavaType type) throws JsonProcessingException
   {
+    if (value != null && !isScalar(type.getRawClass()) && isStringValued(type.getRawClass())) {
+      return value.toString();
+    }
     if (value == null || isScalar(type.getRawClass())) {
       final Object scalar = scalarValue(value, type.getRawClass());
       return scalar == null ? null : scalar.toString();
@@ -863,6 +1384,18 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
     }
   }
 
+  private static class Masking
+  {
+    private boolean masked;
+  }
+
+  /**
+   * Thrown when a JSON value contains an object that has no properties to copy, which makes the row unsupported.
+   */
+  private static class UnsupportedValueException extends IllegalArgumentException
+  {
+  }
+
   /**
    * A configuration built with no properties set, or an unknown one.
    */
@@ -873,8 +1406,8 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
   }
 
   /**
-   * Identifies the configuration that a provider builds: providers with equal keys read the same properties into the
-   * same class.
+   * Identifies the configuration that a provider builds: providers with the same key read the same properties into
+   * equal objects.
    */
   private record ProviderKey(String propertyBase, Class<?> configClass, @Nullable Class<?> defaultClass)
   {
@@ -904,10 +1437,27 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
     private String effective;
     @Nullable
     private String defaultValue;
+    /**
+     * Effective value in the form that is compared with other values, such as a byte count rather than its text.
+     */
+    @Nullable
+    private Object effectiveComparable;
+    @Nullable
+    private Object defaultComparable;
     private boolean hasDefault;
     @Nullable
     private Long changed;
     private boolean redacted;
+    /**
+     * Whether a value of this redacted row is hidden.
+     * A sensitive property that is not set, and whose value and default are empty, hides nothing, so it is not marked as
+     * redacted.
+     */
+    private boolean hidesValue;
+    /**
+     * Whether some values inside a JSON value are masked, while the others are shown.
+     */
+    private boolean masked;
     private final String status;
     @Nullable
     private final String error;
@@ -945,7 +1495,7 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
           redacted ? null : configured,
           available && !redacted ? effective : null,
           available ? changed : null,
-          redacted ? 1L : 0L,
+          hidesValue || masked ? 1L : 0L,
           status,
           error
       };

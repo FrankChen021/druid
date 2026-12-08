@@ -454,10 +454,10 @@ configured system-table permissions.
 |`value_type`|VARCHAR|Declared Java type of the property|
 |`value_source`|VARCHAR|`PROPERTY` if the property is set directly, `PARENT_JSON` if it is set inside the JSON value of a parent property, or `DEFAULT` if it is not set|
 |`default_value`|VARCHAR|Value of the configuration class when no property is set, in the same format as `effective_value`|
-|`configured_value`|VARCHAR|Text as written in the runtime properties at this exact property path, before variable substitution. Null if absent, redacted, or of an unsupported type.|
-|`effective_value`|VARCHAR|Value the process is using: plain scalar text or JSON text for supported collections, read from the initialized getter or field|
+|`configured_value`|VARCHAR|Text as written in the runtime properties at this exact property path, before variable substitution. JSON arrays and objects are written compactly. Null if absent, redacted, or of an unsupported type.|
+|`effective_value`|VARCHAR|Value the process is using: plain scalar text, or JSON text for collections, maps, and objects, read from the initialized getter or field|
 |`is_changed`|BIGINT|1 if the effective value differs from the default value, 0 if not. Null if either is unknown.|
-|`is_redacted`|BIGINT|1 if the values are hidden because the property is sensitive, 0 otherwise|
+|`is_redacted`|BIGINT|1 if a value, or any part of one, is hidden because it is sensitive, 0 otherwise|
 |`status`|VARCHAR|`AVAILABLE`, `NOT_INITIALIZED`, `UNSUPPORTED`, or `ERROR`|
 |`error_message`|VARCHAR|Generic diagnostic for an inspection or node failure; null otherwise|
 
@@ -518,7 +518,11 @@ These types also support null values and metadata for objects that have not been
 Scalar values use plain text without embedded JSON quotation marks: for example, `PT0S`, `2.00 MiB`, `3`,
 and `true`. Sets, lists, and arrays of supported scalar types are serialized as JSON text, such as `["a","b"]`
 or `[1,2]`. Empty collections use `[]`, and null collections remain SQL null.
-Set element order follows the configuration object's iteration order. Collections of arbitrary objects and maps remain unsupported.
+Set element order follows the configuration object's iteration order.
+Maps, `Properties`, and collections of objects are also serialized as JSON text, with map keys sorted and objects
+written as their configuration properties, including the type name of a polymorphic object.
+An object that declares the value it is written as, such as a query context, is shown as that value, unless it may
+hold secrets, in which case its properties are shown with the sensitive ones masked.
 
 Use SQL JSON functions to extract values, for example:
 
@@ -530,19 +534,33 @@ WHERE property = 'druid.server.hiddenProperties';
 
 Jackson name-based type selectors, such as `druid.cache.type`, are included even when they are not bean fields.
 For initialized configurations, their effective values identify the selected implementation, including defaults.
+Nested polymorphic configurations, including interfaces with a name-based type selector such as
+`druid.query.scheduler.laning.strategy`, list their type property and the properties of the selected implementation.
 
-Nested configuration beans are expanded into property paths. When an initialized configuration contains a null
-nested bean, its supported leaf properties have null effective values with status `AVAILABLE`.
-Maps, collections of unsupported elements, interfaces, recursive object references, and other unsupported values
-have status `UNSUPPORTED`; the table does not invoke arbitrary object serialization code.
+Nested configuration beans are expanded into property paths, whether the bean is read through a field or a getter.
+When an initialized configuration contains a null nested bean, its supported leaf properties have null effective values
+with status `AVAILABLE`.
+Types created from a single string, such as `druid.sql.planner.metadataColumnTypeMergePolicy`, are shown as text.
+A property with its own Jackson serializer, such as `druid.server.http.uriCompliance`, is shown as the text that the
+serializer writes, if it writes a single scalar value; its `is_changed` column compares that text.
+A configuration class without properties has no rows.
+Values that can be read neither as scalars nor as JSON, such as interfaces without a type selector, nested objects
+without configuration properties, and recursive object references, have status `UNSUPPORTED`.
+The table does not invoke other object serialization code.
 
 Properties whose names contain a word in `druid.server.hiddenProperties`, or in the deprecated
 `druid.startup.logging.maskProperties`, are redacted on their owning process before values are read, as in
 `sys.server_properties`.
-Password providers, dynamic configuration providers, and write-only properties are also redacted. Redacted rows have
-`is_redacted = 1` and retain names, types, and status, but contain no configured, effective, or default values.
+Password providers, dynamic configuration providers, and write-only properties are also redacted. Redacted rows
+retain names, types, and status, but contain no configured, effective, or default values.
+They have `is_redacted = 1` only if they hide a value: a sensitive property that is not set and has an empty default
+has `is_redacted = 0`.
 Their `is_changed` column reveals only whether the secret equals its default, which is compared without invoking
 getters or secret providers. Keep the hidden-property list up to date for extension-specific secrets.
+Within JSON values, entries and object properties whose paths are sensitive by the same rules, and password providers,
+dynamic configuration providers, and write-only properties, are replaced with `<masked>`, including in
+`configured_value` when it is JSON text.
+The rest of the value remains visible, and the row has `is_redacted = 1`.
 
 When several statuses apply to a property, such as an unsupported property of a configuration that is not
 initialized, the row has the one with the highest precedence, in this order: `ERROR`, `NOT_INITIALIZED`,

@@ -23,7 +23,20 @@ import com.fasterxml.jackson.annotation.JacksonInject;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonSubTypes;
+import com.fasterxml.jackson.annotation.JsonTypeInfo;
+import com.fasterxml.jackson.annotation.JsonValue;
+import com.fasterxml.jackson.core.JsonGenerator;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.JsonSerializer;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializerProvider;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import com.google.inject.Guice;
 import com.google.inject.Injector;
 import com.google.inject.Key;
@@ -44,8 +57,10 @@ import org.apache.druid.initialization.ServerInjectorBuilder;
 import org.apache.druid.jackson.DefaultObjectMapper;
 import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.HumanReadableBytes;
+import org.apache.druid.metadata.DefaultPasswordProvider;
 import org.apache.druid.metadata.MetadataRuleManagerConfig;
 import org.apache.druid.metadata.PasswordProvider;
+import org.apache.druid.query.DefaultQueryConfig;
 import org.apache.druid.query.SystemTableAccess;
 import org.apache.druid.query.filter.EqualityFilter;
 import org.apache.druid.query.filter.InDimFilter;
@@ -75,8 +90,12 @@ import org.joda.time.Period;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import javax.annotation.Nullable;
 import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -166,7 +185,8 @@ public class ConfigurationTableDataProviderTest
   @Test
   public void testEffectiveValuesArePlainTextAndCollectionsAreJsonText()
   {
-    properties.setProperty("druid.json.names", "[\"alpha\",\"beta\"]");
+    // Configured JSON is written compactly, like the effective value, so only the values are compared.
+    properties.setProperty("druid.json.names", "[\"alpha\", \"beta\"]");
     final Injector injector = injector(binder -> JsonConfigProvider.bind(binder, "druid.json", JsonValuesConfig.class));
     injector.getInstance(JsonValuesConfig.class);
     final List<Object[]> rows = rows(provider(injector));
@@ -197,7 +217,11 @@ public class ConfigurationTableDataProviderTest
     Assertions.assertEquals(1L, hidden[11]);
     Assertions.assertEquals("AVAILABLE", hidden[12]);
     Assertions.assertNull(hidden[9]);
-    Assertions.assertEquals("UNSUPPORTED", find(after, "druid.json.credentials")[12]);
+    // Secret providers inside a collection are masked without being resolved.
+    final Object[] credentials = find(after, "druid.json.credentials");
+    Assertions.assertEquals("AVAILABLE", credentials[12]);
+    Assertions.assertEquals("[\"<masked>\"]", credentials[9]);
+    Assertions.assertEquals(1L, credentials[11]);
     assertTextValue(after, "names", "[]");
   }
 
@@ -300,6 +324,7 @@ public class ConfigurationTableDataProviderTest
   @Test
   public void testValueTypesRemainUninitializedAndRedacted()
   {
+    properties.setProperty("druid.values.tokenPeriod", "PT1H");
     final JsonConfigProvider<ValueConfig> configProvider = JsonConfigProvider.of("druid.values", ValueConfig.class);
     final Injector injector = injector(binder -> binder.bind(ValueConfig.class).toProvider(configProvider));
     final List<Object[]> rows = rows(provider(injector));
@@ -311,7 +336,8 @@ public class ConfigurationTableDataProviderTest
     }
     for (final String name : List.of("passwordDuration", "tokenPeriod", "keyBytes")) {
       final Object[] row = find(rows, "druid.values." + name);
-      Assertions.assertEquals(1L, row[11]);
+      // Before the config is built, only a configured value is known to be hidden.
+      Assertions.assertEquals("tokenPeriod".equals(name) ? 1L : 0L, row[11]);
       Assertions.assertEquals("NOT_INITIALIZED", row[12]);
       Assertions.assertNull(row[8]);
       Assertions.assertNull(row[9]);
@@ -358,6 +384,216 @@ public class ConfigurationTableDataProviderTest
     Assertions.assertEquals(1L, classes[10]);
   }
 
+  /**
+   * A nested config that is kept in a field without an annotation is read through its annotated getter.
+   */
+  @Test
+  public void testNestedConfigReadThroughGetter()
+  {
+    properties.setProperty("druid.getter.holder.nested.renamed", "configured");
+    final Injector injector = injector(binder -> JsonConfigProvider.bind(binder, "druid.getter", GetterHolderConfig.class));
+    injector.getInstance(GetterHolderConfig.class);
+    final Object[] row = find(rows(provider(injector)), "druid.getter.holder.nested.renamed");
+    Assertions.assertEquals("AVAILABLE", row[12]);
+    Assertions.assertEquals("configured", row[8]);
+    Assertions.assertEquals("configured", row[9]);
+  }
+
+  /**
+   * An interface whose implementation Jackson selects by a type name has a type row and the rows of the selected
+   * implementation, like an abstract class.
+   */
+  @Test
+  public void testPolymorphicInterfaceListsSelectedType()
+  {
+    properties.setProperty("druid.poly.shape", "{\"type\": \"square\", \"side\": 3}");
+    final Injector injector = injector(binder -> JsonConfigProvider.bind(binder, "druid.poly", ShapeConfig.class));
+    injector.getInstance(ShapeConfig.class);
+    final List<Object[]> rows = rows(provider(injector));
+    final Object[] type = find(rows, "druid.poly.shape.type");
+    Assertions.assertEquals("AVAILABLE", type[12]);
+    Assertions.assertEquals("square", type[9]);
+    Assertions.assertEquals("circle", type[7]);
+    Assertions.assertEquals(1L, type[10]);
+    final Object[] side = find(rows, "druid.poly.shape.side");
+    Assertions.assertEquals("AVAILABLE", side[12]);
+    Assertions.assertEquals("PARENT_JSON", side[6]);
+    Assertions.assertEquals("3", side[9]);
+    Assertions.assertTrue(rows.stream().noneMatch(row -> "druid.poly.shape".equals(row[3])));
+    Assertions.assertTrue(rows.stream().noneMatch(row -> "druid.poly.shape.radius".equals(row[3])));
+  }
+
+  /**
+   * An interface without a type name property has no properties to list, so it is unsupported.
+   */
+  @Test
+  public void testInterfaceWithoutTypeNameIsUnsupported()
+  {
+    final Injector injector = injector(binder -> JsonConfigProvider.bind(binder, "druid.poly", ShapeConfig.class));
+    injector.getInstance(ShapeConfig.class);
+    final Object[] row = find(rows(provider(injector)), "druid.poly.task");
+    Assertions.assertEquals("UNSUPPORTED", row[12]);
+  }
+
+  /**
+   * Maps and Properties are shown as JSON text, with the values of sensitive keys masked in both the configured and
+   * the effective value, at any depth.
+   */
+  @Test
+  public void testMapsAreJsonWithSensitiveKeysMasked() throws Exception
+  {
+    properties.setProperty("druid.maps.context", "{\"priority\": 1, \"nested\": {\"secretKey\": \"s\", \"lane\": \"x\"}}");
+    properties.setProperty("druid.maps.dbcp", "{\"password\": \"p\", \"maxTotal\": \"5\"}");
+    final Injector injector = injector(binder -> JsonConfigProvider.bind(binder, "druid.maps", MapsAndBeansConfig.class));
+    injector.getInstance(MapsAndBeansConfig.class);
+    final List<Object[]> rows = rows(provider(injector));
+
+    final Object[] context = find(rows, "druid.maps.context");
+    Assertions.assertEquals("AVAILABLE", context[12]);
+    Assertions.assertEquals(1L, context[11]);
+    Assertions.assertEquals(1L, context[10]);
+    Assertions.assertEquals("{}", context[7]);
+    final JsonNode expectedContext =
+        mapper.readTree("{\"priority\": 1, \"nested\": {\"secretKey\": \"<masked>\", \"lane\": \"x\"}}");
+    Assertions.assertEquals(expectedContext, mapper.readTree((String) context[8]));
+    Assertions.assertEquals(expectedContext, mapper.readTree((String) context[9]));
+    Assertions.assertFalse(java.util.Arrays.toString(context).contains("\"s\""));
+
+    final Object[] dbcp = find(rows, "druid.maps.dbcp");
+    Assertions.assertEquals("AVAILABLE", dbcp[12]);
+    Assertions.assertEquals(1L, dbcp[11]);
+    Assertions.assertEquals(
+        mapper.readTree("{\"password\": \"<masked>\", \"maxTotal\": \"5\"}"),
+        mapper.readTree((String) dbcp[9])
+    );
+    Assertions.assertFalse(java.util.Arrays.toString(dbcp).contains("\"p\""));
+  }
+
+  /**
+   * DefaultQueryConfig keeps its context map as a QueryContext, which is written as the map through its JSON value.
+   */
+  @Test
+  public void testValueWrittenThroughJsonValueIsJson() throws Exception
+  {
+    properties.setProperty("druid.query.default.context", "{\"priority\": 1, \"secretKey\": \"s\"}");
+    final Injector injector =
+        injector(binder -> JsonConfigProvider.bind(binder, "druid.query.default", DefaultQueryConfig.class));
+    injector.getInstance(DefaultQueryConfig.class);
+
+    final Object[] context = find(rows(provider(injector)), "druid.query.default.context");
+    Assertions.assertEquals("AVAILABLE", context[12]);
+    Assertions.assertEquals("{}", context[7]);
+    Assertions.assertEquals(
+        mapper.readTree("{\"priority\": 1, \"secretKey\": \"<masked>\"}"),
+        mapper.readTree((String) context[9])
+    );
+    Assertions.assertEquals(1L, context[10]);
+    Assertions.assertEquals(1L, context[11]);
+  }
+
+  /**
+   * A value written through its JSON value can combine its properties into one text.
+   * If one of its properties is sensitive, its properties are copied and masked instead.
+   */
+  @Test
+  public void testJsonValueIsNotUsedForValueHoldingSecrets() throws Exception
+  {
+    final Injector injector =
+        injector(binder -> JsonConfigProvider.bind(binder, "druid.joined", JoinedSecretConfig.class));
+    injector.getInstance(JoinedSecretConfig.class);
+
+    final Object[] row = find(rows(provider(injector)), "druid.joined.values");
+    Assertions.assertEquals("AVAILABLE", row[12]);
+    Assertions.assertEquals(1L, row[11]);
+    Assertions.assertEquals(
+        mapper.readTree("[{\"user\": \"admin\", \"password\": \"<masked>\"}]"),
+        mapper.readTree((String) row[9])
+    );
+    Assertions.assertFalse(Arrays.toString(row).contains("hunter2"));
+  }
+
+  /**
+   * Collections of objects are shown as JSON text built from the objects' properties, with the type name of
+   * polymorphic objects and the values of sensitive properties masked.
+   */
+  @Test
+  public void testCollectionsOfObjectsAreJson() throws Exception
+  {
+    properties.setProperty(
+        "druid.maps.locations",
+        "[{\"path\": \"/data\", \"maxSize\": \"1GiB\", \"token\": \"t\"}]"
+    );
+    properties.setProperty("druid.maps.shapes", "[{\"type\": \"square\", \"side\": 2}, {\"type\": \"circle\"}]");
+    final Injector injector = injector(binder -> JsonConfigProvider.bind(binder, "druid.maps", MapsAndBeansConfig.class));
+    injector.getInstance(MapsAndBeansConfig.class);
+    final List<Object[]> rows = rows(provider(injector));
+
+    final Object[] locations = find(rows, "druid.maps.locations");
+    Assertions.assertEquals("AVAILABLE", locations[12]);
+    Assertions.assertEquals(1L, locations[11]);
+    Assertions.assertEquals("[{\"path\":\"/data\",\"maxSize\":\"1GiB\",\"token\":\"<masked>\"}]", locations[8]);
+    Assertions.assertEquals("[]", locations[7]);
+    Assertions.assertEquals(1L, locations[10]);
+    Assertions.assertEquals(
+        mapper.readTree("[{\"path\": \"/data\", \"maxSize\": \"1.00 GiB\", \"token\": \"<masked>\"}]"),
+        mapper.readTree((String) locations[9])
+    );
+
+    final Object[] shapes = find(rows, "druid.maps.shapes");
+    Assertions.assertEquals("AVAILABLE", shapes[12]);
+    Assertions.assertEquals(0L, shapes[11]);
+    Assertions.assertEquals(
+        mapper.readTree("[{\"type\": \"square\", \"side\": 2}, {\"type\": \"circle\", \"radius\": 1}]"),
+        mapper.readTree((String) shapes[9])
+    );
+  }
+
+  /**
+   * A configuration class without properties has nothing to configure, so it has no rows.
+   */
+  @Test
+  public void testConfigWithoutPropertiesHasNoRows()
+  {
+    final Injector injector = injector(binder -> JsonConfigProvider.bind(binder, "druid.empty", EmptyConfig.class));
+    injector.getInstance(EmptyConfig.class);
+    Assertions.assertTrue(rows(provider(injector)).stream().noneMatch(row -> ((String) row[3]).startsWith("druid.empty")));
+  }
+
+  /**
+   * A type that is read from a string, and has no properties, is shown as its text.
+   */
+  @Test
+  public void testStringValuedTypeIsShownAsText()
+  {
+    properties.setProperty("druid.text.mode", "fast");
+    final Injector injector = injector(binder -> JsonConfigProvider.bind(binder, "druid.text", TextConfig.class));
+    injector.getInstance(TextConfig.class);
+    final Object[] row = find(rows(provider(injector)), "druid.text.mode");
+    Assertions.assertEquals(Mode.class.getName(), row[5]);
+    Assertions.assertEquals("AVAILABLE", row[12]);
+    Assertions.assertEquals("slow", row[7]);
+    Assertions.assertEquals("fast", row[9]);
+    Assertions.assertEquals(1L, row[10]);
+  }
+
+  /**
+   * A property whose configuration class names its serializer is shown as the text the serializer writes, if that is
+   * a scalar, and is unsupported otherwise.
+   */
+  @Test
+  public void testPropertySerializerWritingScalarIsUsed()
+  {
+    final Injector injector = injector(binder -> JsonConfigProvider.bind(binder, "druid.text", TextConfig.class));
+    injector.getInstance(TextConfig.class);
+    final List<Object[]> rows = rows(provider(injector));
+    final Object[] level = find(rows, "druid.text.level");
+    Assertions.assertEquals("AVAILABLE", level[12]);
+    Assertions.assertEquals("LOW", level[7]);
+    Assertions.assertEquals("LOW", level[9]);
+    Assertions.assertEquals(0L, level[10]);
+    Assertions.assertEquals("UNSUPPORTED", find(rows, "druid.text.objectLevel")[12]);
+  }
+
   private static void assertValue(
       final List<Object[]> rows,
       final String property,
@@ -372,6 +608,43 @@ public class ConfigurationTableDataProviderTest
     Assertions.assertEquals(effective, row[9]);
     Assertions.assertEquals("AVAILABLE", row[12]);
     Assertions.assertTrue(rows.stream().noneMatch(r -> ((String) r[3]).startsWith(property + ".")));
+  }
+
+  /**
+   * A sensitive property that is not set, and has no default, hides nothing, so it is not marked as redacted.
+   */
+  @Test
+  public void testUnsetSensitivePropertyIsNotRedacted()
+  {
+    final Injector injector = injector(binder -> JsonConfigProvider.bind(binder, "druid.example", ExampleConfig.class));
+    injector.getInstance(ExampleConfig.class);
+    final List<Object[]> rows = rows(provider(injector));
+    final Object[] password = find(rows, "druid.example.password");
+    Assertions.assertEquals("AVAILABLE", password[12]);
+    Assertions.assertEquals(0L, password[11]);
+    Assertions.assertEquals(0L, password[10]);
+    // A secret provider that is set by default still hides its value.
+    Assertions.assertEquals(1L, find(rows, "druid.example.credentials")[11]);
+  }
+
+  /**
+   * Empty sensitive values, such as an empty password or an empty set of keys, hide nothing.
+   */
+  @Test
+  public void testEmptySensitiveValueIsNotRedacted()
+  {
+    final Injector injector =
+        injector(binder -> JsonConfigProvider.bind(binder, "druid.sensitive", SensitiveDefaultsConfig.class));
+    injector.getInstance(SensitiveDefaultsConfig.class);
+    final List<Object[]> rows = rows(provider(injector));
+    for (final String name : List.of("emptyPassword", "emptyKeys", "emptyToken")) {
+      final Object[] row = find(rows, "druid.sensitive." + name);
+      Assertions.assertEquals("AVAILABLE", row[12]);
+      Assertions.assertEquals(0L, row[11]);
+    }
+    final Object[] password = find(rows, "druid.sensitive.password");
+    Assertions.assertEquals(1L, password[11]);
+    Assertions.assertNull(password[9]);
   }
 
   @Test
@@ -391,10 +664,11 @@ public class ConfigurationTableDataProviderTest
     }
     // Only whether the secret differs from its default is visible.
     Assertions.assertEquals(1L, find(rows, "druid.example.password")[10]);
+    // The values of sensitive keys of a map are masked, and the row is marked as redacted.
     final Object[] map = find(rows, "druid.example.options");
-    Assertions.assertEquals("UNSUPPORTED", map[12]);
-    Assertions.assertNull(map[8]);
-    Assertions.assertNull(map[9]);
+    Assertions.assertEquals("AVAILABLE", map[12]);
+    Assertions.assertEquals("{\"password\":\"<masked>\"}", map[9]);
+    Assertions.assertEquals(1L, map[11]);
   }
 
   @Test
@@ -406,6 +680,69 @@ public class ConfigurationTableDataProviderTest
     Assertions.assertEquals("ERROR", row[12]);
     Assertions.assertEquals("Unable to read configuration property", row[13]);
     Assertions.assertFalse(java.util.Arrays.toString(row).contains("secret"));
+  }
+
+  /**
+   * A configured value that cannot be masked, such as JSON nested too deeply, is hidden, rather than shown as written.
+   */
+  @Test
+  public void testConfiguredValueThatCannotBeMaskedIsHidden()
+  {
+    final String deep = "[".repeat(20) + "0" + "]".repeat(20);
+    properties.setProperty("druid.maps.context", "{\"password\":\"s3cr3t\",\"deep\":" + deep + "}");
+    final Injector injector = injector(binder -> JsonConfigProvider.bind(binder, "druid.maps", MapsAndBeansConfig.class));
+    injector.getInstance(MapsAndBeansConfig.class);
+    final Object[] row = find(rows(provider(injector)), "druid.maps.context");
+    Assertions.assertEquals("ERROR", row[12]);
+    Assertions.assertNull(row[8]);
+    Assertions.assertFalse(Arrays.toString(row).contains("s3cr3t"));
+  }
+
+  /**
+   * Invalid JSON is hidden too, since it may hold the values of sensitive keys, even before the config is built.
+   */
+  @Test
+  public void testInvalidConfiguredJsonIsHidden()
+  {
+    properties.setProperty("druid.maps.context", "{\"password\":\"s3cr3t\",");
+    final Injector injector = injector(binder -> JsonConfigProvider.bind(binder, "druid.maps", MapsAndBeansConfig.class));
+    final Object[] row = find(rows(provider(injector)), "druid.maps.context");
+    Assertions.assertEquals("NOT_INITIALIZED", row[12]);
+    Assertions.assertNull(row[8]);
+  }
+
+  /**
+   * A serializer that a config names for a value holding secrets is not used, since it could write them.
+   * The value's properties are listed instead, with the secret redacted.
+   */
+  @Test
+  public void testSerializerIsNotUsedForValueHoldingSecrets()
+  {
+    final Injector injector =
+        injector(binder -> JsonConfigProvider.bind(binder, "druid.creds", SerializedCredentialsConfig.class));
+    injector.getInstance(SerializedCredentialsConfig.class);
+    final List<Object[]> rows = rows(provider(injector));
+    Assertions.assertTrue(rows.stream().noneMatch(row -> Arrays.toString(row).contains("s3cr3t")));
+    Assertions.assertEquals("user", find(rows, "druid.creds.credentials.user")[9]);
+    final Object[] password = find(rows, "druid.creds.credentials.password");
+    Assertions.assertEquals(1L, password[11]);
+    Assertions.assertNull(password[9]);
+  }
+
+  /**
+   * A property whose type cannot be inspected is an error, while the other properties of the config are still listed.
+   */
+  @Test
+  public void testFailingPropertyDoesNotHideOtherProperties()
+  {
+    final Injector injector =
+        injector(binder -> JsonConfigProvider.bind(binder, "druid.partly", PartlyBrokenConfig.class));
+    injector.getInstance(PartlyBrokenConfig.class);
+    final List<Object[]> rows = rows(provider(injector));
+    Assertions.assertEquals("ERROR", find(rows, "druid.partly.broken")[12]);
+    Assertions.assertEquals("1", find(rows, "druid.partly.first")[9]);
+    Assertions.assertEquals("2", find(rows, "druid.partly.last")[9]);
+    Assertions.assertTrue(rows.stream().noneMatch(row -> "druid.partly".equals(row[3])));
   }
 
   @Test
@@ -829,6 +1166,18 @@ public class ConfigurationTableDataProviderTest
     }
   }
 
+  public static class SensitiveDefaultsConfig
+  {
+    @JsonProperty
+    private final PasswordProvider emptyPassword = new DefaultPasswordProvider("");
+    @JsonProperty
+    private final Set<String> emptyKeys = Set.of();
+    @JsonProperty
+    private final String emptyToken = "";
+    @JsonProperty
+    private final PasswordProvider password = new DefaultPasswordProvider("secret");
+  }
+
   public static class ValueConfig
   {
     @JsonProperty
@@ -956,6 +1305,261 @@ public class ConfigurationTableDataProviderTest
     {
       return classes;
     }
+  }
+
+  public static class GetterHolderConfig
+  {
+    @JsonProperty
+    private final GetterNestedConfig holder = new GetterNestedConfig(null);
+  }
+
+  public static class GetterNestedConfig
+  {
+    private final NestedConfig nested;
+
+    @JsonCreator
+    public GetterNestedConfig(@JsonProperty("nested") @Nullable final NestedConfig nested)
+    {
+      this.nested = nested == null ? new NestedConfig() : nested;
+    }
+
+    @JsonProperty
+    public NestedConfig getNested()
+    {
+      return nested;
+    }
+  }
+
+  @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "type", defaultImpl = Circle.class)
+  @JsonSubTypes({
+      @JsonSubTypes.Type(value = Circle.class, name = "circle"),
+      @JsonSubTypes.Type(value = Square.class, name = "square")
+  })
+  public interface Shape
+  {
+  }
+
+  public static class Circle implements Shape
+  {
+    @JsonProperty
+    private final int radius = 1;
+  }
+
+  public static class Square implements Shape
+  {
+    @JsonProperty
+    private int side = 1;
+  }
+
+  public static class ShapeConfig
+  {
+    @JsonProperty
+    private final Shape shape = new Circle();
+    @JsonProperty
+    private final Runnable task = () -> {};
+  }
+
+  public static class Location
+  {
+    @JsonProperty
+    private String path;
+    @JsonProperty
+    private HumanReadableBytes maxSize;
+    @JsonProperty
+    private String token;
+  }
+
+  public static class MapsAndBeansConfig
+  {
+    @JsonProperty
+    private final Map<String, Object> context = new HashMap<>();
+    @JsonProperty
+    private final Properties dbcp = new Properties();
+    @JsonProperty
+    private final List<Location> locations = List.of();
+    @JsonProperty
+    private final List<Shape> shapes = List.of();
+  }
+
+  public static class JoinedSecretConfig
+  {
+    @JsonProperty
+    private final List<JoinedSecret> values = List.of(new JoinedSecret("admin", "hunter2"));
+  }
+
+  public static class JoinedSecret
+  {
+    @JsonProperty
+    private final String user;
+    @JsonProperty
+    private final String password;
+
+    @JsonCreator
+    public JoinedSecret(@JsonProperty("user") final String user, @JsonProperty("password") final String password)
+    {
+      this.user = user;
+      this.password = password;
+    }
+
+    @JsonValue
+    public String asText()
+    {
+      return user + ":" + password;
+    }
+  }
+
+  public static class EmptyConfig
+  {
+    public static final int CONSTANT = 1;
+  }
+
+  public interface Mode
+  {
+    @JsonCreator
+    static Mode fromString(final String name)
+    {
+      return new NamedMode(name);
+    }
+  }
+
+  public static class NamedMode implements Mode
+  {
+    private final String name;
+
+    NamedMode(final String name)
+    {
+      this.name = name;
+    }
+
+    @Override
+    public boolean equals(final Object o)
+    {
+      return o instanceof NamedMode && ((NamedMode) o).name.equals(name);
+    }
+
+    @Override
+    public int hashCode()
+    {
+      return name.hashCode();
+    }
+
+    @Override
+    public String toString()
+    {
+      return name;
+    }
+  }
+
+  /**
+   * A third-party value without properties, like Jetty's UriCompliance.
+   */
+  public static class Level
+  {
+    private final String name;
+
+    Level(final String name)
+    {
+      this.name = name;
+    }
+
+    public String getName()
+    {
+      return name;
+    }
+  }
+
+  public static class LevelSerializer extends JsonSerializer<Level>
+  {
+    @Override
+    public void serialize(final Level value, final JsonGenerator gen, final SerializerProvider serializers)
+        throws IOException
+    {
+      gen.writeString(value.getName());
+    }
+  }
+
+  public static class LevelDeserializer extends JsonDeserializer<Level>
+  {
+    @Override
+    public Level deserialize(final JsonParser p, final DeserializationContext ctxt) throws IOException
+    {
+      return new Level(p.getValueAsString());
+    }
+  }
+
+  public static class LevelObjectSerializer extends JsonSerializer<Level>
+  {
+    @Override
+    public void serialize(final Level value, final JsonGenerator gen, final SerializerProvider serializers)
+        throws IOException
+    {
+      gen.writeStartObject();
+      gen.writeStringField("name", value.getName());
+      gen.writeEndObject();
+    }
+  }
+
+  public static class Credentials
+  {
+    @JsonProperty
+    private String user = "user";
+    @JsonProperty
+    private String password = "s3cr3t";
+
+    @Override
+    public String toString()
+    {
+      return user + ":" + password;
+    }
+  }
+
+  public static class SerializedCredentialsConfig
+  {
+    @JsonProperty
+    @JsonSerialize(using = ToStringSerializer.class)
+    private final Credentials credentials = new Credentials();
+  }
+
+  /**
+   * A serializer that cannot be created, since it has no constructor without arguments.
+   */
+  public static class UncreatableSerializer extends JsonSerializer<Level>
+  {
+    public UncreatableSerializer(final String name)
+    {
+    }
+
+    @Override
+    public void serialize(final Level value, final JsonGenerator gen, final SerializerProvider serializers)
+    {
+      throw new UnsupportedOperationException();
+    }
+  }
+
+  public static class PartlyBrokenConfig
+  {
+    @JsonProperty
+    private final int first = 1;
+    @JsonProperty
+    @JsonSerialize(using = UncreatableSerializer.class)
+    @JsonDeserialize(using = LevelDeserializer.class)
+    private final Level broken = new Level("LOW");
+    @JsonProperty
+    private final int last = 2;
+  }
+
+  public static class TextConfig
+  {
+    @JsonProperty
+    private final Mode mode = new NamedMode("slow");
+    @JsonProperty
+    @JsonSerialize(using = LevelSerializer.class)
+    @JsonDeserialize(using = LevelDeserializer.class)
+    private final Level level = new Level("LOW");
+    @JsonProperty
+    @JsonSerialize(using = LevelObjectSerializer.class)
+    @JsonDeserialize(using = LevelDeserializer.class)
+    private final Level objectLevel = new Level("LOW");
   }
 
   public static class NestedConfig
