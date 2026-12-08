@@ -34,7 +34,7 @@ public class SystemConfigurationTableTest
   {
     final SystemConfigurationTable table = new SystemConfigurationTable(true);
     final DruidTable nativeTable = table.asDataSourceTable();
-    Assertions.assertEquals(new SystemTableDataSource("configuration"), nativeTable.getDataSource());
+    Assertions.assertEquals(new SystemTableDataSource("configurations"), nativeTable.getDataSource());
     Assertions.assertEquals(ConfigurationTableDescriptor.ROW_SIGNATURE, nativeTable.getRowSignature());
     Assertions.assertEquals(Schema.TableType.SYSTEM_TABLE, table.getJdbcTableType());
     Assertions.assertEquals(Schema.TableType.SYSTEM_TABLE, nativeTable.getJdbcTableType());

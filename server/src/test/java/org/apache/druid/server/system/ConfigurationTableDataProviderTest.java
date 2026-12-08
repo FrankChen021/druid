@@ -20,6 +20,7 @@
 package org.apache.druid.server.system;
 
 import com.fasterxml.jackson.annotation.JacksonInject;
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -41,6 +42,7 @@ import org.apache.druid.guice.annotations.EscalatedClient;
 import org.apache.druid.guice.http.DruidHttpClientConfig;
 import org.apache.druid.initialization.ServerInjectorBuilder;
 import org.apache.druid.jackson.DefaultObjectMapper;
+import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.HumanReadableBytes;
 import org.apache.druid.metadata.MetadataRuleManagerConfig;
 import org.apache.druid.metadata.PasswordProvider;
@@ -66,11 +68,14 @@ import org.apache.druid.server.system.table.ConfigurationTableDataProvider;
 import org.apache.druid.server.system.table.ConfigurationTableDescriptor;
 import org.apache.druid.server.system.table.SystemTableColumns;
 import org.apache.druid.server.system.table.SystemTableRowAuthorizer;
+import org.joda.time.DateTime;
+import org.joda.time.DateTimeZone;
 import org.joda.time.Duration;
 import org.joda.time.Period;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -115,8 +120,8 @@ public class ConfigurationTableDataProviderTest
     properties.setProperty("druid.cache.type", "caffeine");
     final Injector injector = injector(binder -> JsonConfigProvider.bind(binder, "druid.cache", CacheProvider.class));
     final Object[] before = find(rows(provider(injector)), "druid.cache.type");
-    Assertions.assertEquals("caffeine", before[7]);
-    Assertions.assertNull(before[8]);
+    Assertions.assertEquals("caffeine", before[8]);
+    Assertions.assertNull(before[9]);
     Assertions.assertEquals("NOT_INITIALIZED", before[12]);
     injector.getInstance(CacheProvider.class);
     assertValue(rows(provider(injector)), "druid.cache.type", "caffeine", "caffeine", String.class);
@@ -134,11 +139,11 @@ public class ConfigurationTableDataProviderTest
     injector.getInstance(CacheProvider.class);
     final List<Object[]> rows = rows(provider(injector));
     final Object[] type = find(rows, "druid.cache.type");
-    Assertions.assertEquals("local", type[8]);
-    Assertions.assertEquals("caffeine", type[9]);
+    Assertions.assertEquals("local", type[9]);
+    Assertions.assertEquals("caffeine", type[7]);
     Assertions.assertEquals(1L, type[10]);
     final Object[] sizeInBytes = find(rows, "druid.cache.sizeInBytes");
-    Assertions.assertEquals(sizeInBytes[8], sizeInBytes[9]);
+    Assertions.assertEquals(sizeInBytes[9], sizeInBytes[7]);
     Assertions.assertEquals(0L, sizeInBytes[10]);
   }
 
@@ -167,7 +172,7 @@ public class ConfigurationTableDataProviderTest
     final List<Object[]> rows = rows(provider(injector));
     Assertions.assertEquals(ColumnType.STRING, ConfigurationTableDescriptor.ROW_SIGNATURE.getColumnType("effective_value").orElseThrow());
     assertTextValue(rows, "names", "[\"alpha\",\"beta\"]");
-    Assertions.assertEquals("[\"alpha\",\"beta\"]", find(rows, "druid.json.names")[7]);
+    Assertions.assertEquals("[\"alpha\",\"beta\"]", find(rows, "druid.json.names")[8]);
     assertTextValue(rows, "numbers", "[1,2]");
     assertTextValue(rows, "enabled", "true");
     assertTextValue(rows, "count", "3");
@@ -191,7 +196,7 @@ public class ConfigurationTableDataProviderTest
     final Object[] hidden = find(after, "druid.json.passwords");
     Assertions.assertEquals(1L, hidden[11]);
     Assertions.assertEquals("AVAILABLE", hidden[12]);
-    Assertions.assertNull(hidden[8]);
+    Assertions.assertNull(hidden[9]);
     Assertions.assertEquals("UNSUPPORTED", find(after, "druid.json.credentials")[12]);
     assertTextValue(after, "names", "[]");
   }
@@ -199,9 +204,9 @@ public class ConfigurationTableDataProviderTest
   private static void assertTextValue(final List<Object[]> rows, final String name, final String expected)
   {
     final Object[] row = find(rows, "druid.json." + name);
-    Assertions.assertEquals(expected, row[8]);
+    Assertions.assertEquals(expected, row[9]);
     if (expected != null) {
-      Assertions.assertInstanceOf(String.class, row[8]);
+      Assertions.assertInstanceOf(String.class, row[9]);
     }
     Assertions.assertEquals("AVAILABLE", row[12]);
   }
@@ -221,19 +226,19 @@ public class ConfigurationTableDataProviderTest
 
     final Object[] withoutValues =
         find(rows(provider, columns(Set.of("property", "value_type"))), "druid.example.threads");
-    Assertions.assertNull(withoutValues[8]);
     Assertions.assertNull(withoutValues[9]);
+    Assertions.assertNull(withoutValues[7]);
     Assertions.assertNull(withoutValues[10]);
     Assertions.assertEquals("AVAILABLE", withoutValues[12]);
 
     final Object[] withDefaults =
         find(rows(provider, columns(Set.of("property", "default_value"))), "druid.example.threads");
-    Assertions.assertEquals("5", withDefaults[9]);
+    Assertions.assertEquals("5", withDefaults[7]);
 
     for (final String valueColumn : List.of("effective_value", "default_value", "is_changed", "status", "error_message")) {
       final Object[] withValues =
           find(rows(provider, columns(Set.of("property", valueColumn))), "druid.example.threads");
-      Assertions.assertEquals("1", withValues[8], valueColumn);
+      Assertions.assertEquals("1", withValues[9], valueColumn);
     }
   }
 
@@ -245,12 +250,12 @@ public class ConfigurationTableDataProviderTest
     injector.getInstance(ExampleConfig.class);
     final List<Object[]> rows = rows(provider(injector));
     final Object[] threads = find(rows, "druid.example.threads");
-    Assertions.assertEquals("0", threads[7]);
-    Assertions.assertEquals("1", threads[8]);
+    Assertions.assertEquals("0", threads[8]);
+    Assertions.assertEquals("1", threads[9]);
     Assertions.assertEquals("AVAILABLE", threads[12]);
     final Object[] nested = find(rows, "druid.example.nested.renamed");
-    Assertions.assertNull(nested[7]);
-    Assertions.assertEquals("default", nested[8]);
+    Assertions.assertNull(nested[8]);
+    Assertions.assertEquals("default", nested[9]);
     Assertions.assertEquals("localhost:8080", nested[0]);
     Assertions.assertEquals("overlord", nested[1]);
     Assertions.assertEquals("[overlord]", nested[2]);
@@ -302,16 +307,55 @@ public class ConfigurationTableDataProviderTest
     for (final String name : List.of("duration", "period", "bytes")) {
       final Object[] row = find(rows, "druid.values." + name);
       Assertions.assertEquals("NOT_INITIALIZED", row[12]);
-      Assertions.assertNull(row[8]);
+      Assertions.assertNull(row[9]);
     }
     for (final String name : List.of("passwordDuration", "tokenPeriod", "keyBytes")) {
       final Object[] row = find(rows, "druid.values." + name);
       Assertions.assertEquals(1L, row[11]);
       Assertions.assertEquals("NOT_INITIALIZED", row[12]);
-      Assertions.assertNull(row[7]);
       Assertions.assertNull(row[8]);
       Assertions.assertNull(row[9]);
+      Assertions.assertNull(row[7]);
     }
+  }
+
+  /**
+   * Files, times, and time zones are read as text, not inspected as beans.
+   * Inspecting java.io.File as a bean would list its setters, such as executable, as configuration properties.
+   */
+  @Test
+  public void testFileAndTimeValuesAreScalars()
+  {
+    properties.setProperty("druid.files.directory", "/var/druid/logs");
+    final Injector injector = injector(binder -> JsonConfigProvider.bind(binder, "druid.files", FileAndTimeConfig.class));
+    injector.getInstance(FileAndTimeConfig.class);
+    final List<Object[]> rows = rows(provider(injector));
+    assertValue(rows, "druid.files.directory", "/var/druid/logs", "/var/druid/logs", File.class);
+    assertValue(rows, "druid.files.time", null, "2000-01-01T00:00:00.000Z", DateTime.class);
+    assertValue(rows, "druid.files.zone", null, "UTC", DateTimeZone.class);
+    Assertions.assertEquals(0L, find(rows, "druid.files.time")[10]);
+    Assertions.assertEquals(1L, find(rows, "druid.files.directory")[10]);
+  }
+
+  /**
+   * A configuration may convert the text it reads, such as a directory name into a file, or class names into classes.
+   * The value read through its getter is then shown as the text that was configured.
+   */
+  @Test
+  public void testGetterValuesConvertedFromConfiguredText()
+  {
+    properties.setProperty("druid.converted.baseDir", "/var/druid/task");
+    properties.setProperty("druid.converted.classes", "[\"java.lang.String\"]");
+    final Injector injector = injector(
+        binder -> JsonConfigProvider.bind(binder, "druid.converted", ConvertedConfig.class)
+    );
+    injector.getInstance(ConvertedConfig.class);
+    final List<Object[]> rows = rows(provider(injector));
+    assertValue(rows, "druid.converted.baseDir", "/var/druid/task", "/var/druid/task", String.class);
+    final Object[] classes = find(rows, "druid.converted.classes");
+    Assertions.assertEquals("AVAILABLE", classes[12]);
+    Assertions.assertEquals("[\"java.lang.String\"]", classes[9]);
+    Assertions.assertEquals(1L, classes[10]);
   }
 
   private static void assertValue(
@@ -324,8 +368,8 @@ public class ConfigurationTableDataProviderTest
   {
     final Object[] row = find(rows, property);
     Assertions.assertEquals(type.getName(), row[5]);
-    Assertions.assertEquals(configured, row[7]);
-    Assertions.assertEquals(effective, row[8]);
+    Assertions.assertEquals(configured, row[8]);
+    Assertions.assertEquals(effective, row[9]);
     Assertions.assertEquals("AVAILABLE", row[12]);
     Assertions.assertTrue(rows.stream().noneMatch(r -> ((String) r[3]).startsWith(property + ".")));
   }
@@ -339,9 +383,9 @@ public class ConfigurationTableDataProviderTest
     final List<Object[]> rows = rows(provider(injector));
     for (final String name : List.of("password", "credentials")) {
       final Object[] row = find(rows, "druid.example." + name);
-      Assertions.assertNull(row[7]);
       Assertions.assertNull(row[8]);
       Assertions.assertNull(row[9]);
+      Assertions.assertNull(row[7]);
       Assertions.assertEquals(1L, row[11]);
       Assertions.assertEquals("AVAILABLE", row[12]);
     }
@@ -349,8 +393,8 @@ public class ConfigurationTableDataProviderTest
     Assertions.assertEquals(1L, find(rows, "druid.example.password")[10]);
     final Object[] map = find(rows, "druid.example.options");
     Assertions.assertEquals("UNSUPPORTED", map[12]);
-    Assertions.assertNull(map[7]);
     Assertions.assertNull(map[8]);
+    Assertions.assertNull(map[9]);
   }
 
   @Test
@@ -394,48 +438,60 @@ public class ConfigurationTableDataProviderTest
     final List<Object[]> rows = rows(provider(injector));
     Assertions.assertFalse(rows.isEmpty());
     Assertions.assertEquals(rows.size(), rows.stream().map(row -> row[3]).distinct().count());
-    Assertions.assertTrue(rows.stream().noneMatch(row -> "CONFLICT".equals(row[12])));
   }
 
+  /**
+   * Different classes that read the same property each have their own row, with their own type, effective value,
+   * and default value.
+   * This is the case of druid.storage.storageDirectory, which local and HDFS deep storage both read.
+   */
   @Test
-  public void testSharedPropertyWithDifferentEffectiveValuesReportsConflict()
-  {
-    final Injector injector = injector(binder -> {
-      JsonConfigProvider.bind(binder, "druid.shared", ExampleConfig.class);
-      JsonConfigProvider.bind(binder, "druid.shared", DifferentConfig.class);
-      JsonConfigProvider.bind(binder, "druid.shared", ExampleConfig.class, Names.named("other"));
-    });
-    injector.getInstance(ExampleConfig.class);
-    injector.getInstance(DifferentConfig.class);
-    injector.getInstance(Key.get(ExampleConfig.class, Names.named("other")));
-    final List<Object[]> rows = rows(provider(injector));
-    final Object[] row = find(rows, "druid.shared.threads");
-    Assertions.assertEquals(1, rows.stream().filter(r -> "druid.shared.threads".equals(r[3])).count());
-    Assertions.assertNull(row[4]);
-    Assertions.assertNull(row[7]);
-    Assertions.assertNull(row[8]);
-    Assertions.assertEquals("CONFLICT", row[12]);
-    Assertions.assertNull(row[9]);
-    Assertions.assertNull(row[10]);
-    Assertions.assertEquals("Configuration consumers disagree on type, effective value, or default value", row[13]);
-  }
-
-  @Test
-  public void testDifferentClassesWithAgreeingPropertyValuesAreCombined()
+  public void testDifferentClassesReadingSamePropertyHaveOwnRows()
   {
     properties.setProperty("druid.shared.threads", "5");
     final Injector injector = injector(binder -> {
       JsonConfigProvider.bind(binder, "druid.shared", ExampleConfig.class);
-      JsonConfigProvider.bind(binder, "druid.shared", AgreeingConfig.class);
+      JsonConfigProvider.bind(binder, "druid.shared", DifferentConfig.class);
     });
     injector.getInstance(ExampleConfig.class);
-    injector.getInstance(AgreeingConfig.class);
+    injector.getInstance(DifferentConfig.class);
     final List<Object[]> rows = rows(provider(injector));
-    final Object[] row = find(rows, "druid.shared.threads");
-    Assertions.assertEquals(1, rows.stream().filter(r -> "druid.shared.threads".equals(r[3])).count());
-    Assertions.assertNull(row[4]);
-    Assertions.assertEquals("5", row[8]);
-    Assertions.assertEquals("AVAILABLE", row[12]);
+    Assertions.assertEquals(2, rows.stream().filter(r -> "druid.shared.threads".equals(r[3])).count());
+
+    final Object[] example = find(rows, "druid.shared.threads", ExampleConfig.class);
+    Assertions.assertEquals("5", example[8]);
+    Assertions.assertEquals("5", example[9]);
+    Assertions.assertEquals("5", example[7]);
+    Assertions.assertEquals(0L, example[10]);
+    Assertions.assertEquals("AVAILABLE", example[12]);
+
+    final Object[] different = find(rows, "druid.shared.threads", DifferentConfig.class);
+    Assertions.assertEquals("5", different[8]);
+    Assertions.assertEquals("5", different[9]);
+    Assertions.assertEquals("6", different[7]);
+    Assertions.assertEquals(1L, different[10]);
+    Assertions.assertEquals("AVAILABLE", different[12]);
+  }
+
+  /**
+   * Different classes that read the same property each have a row, even when one of them is never created.
+   */
+  @Test
+  public void testUninitializedClassReadingSharedPropertyHasOwnRow()
+  {
+    final Injector injector = injector(binder -> {
+      JsonConfigProvider.bind(binder, "druid.shared", ExampleConfig.class);
+      JsonConfigProvider.bind(binder, "druid.shared", DifferentConfig.class);
+    });
+    injector.getInstance(ExampleConfig.class);
+    final List<Object[]> rows = rows(provider(injector));
+    Assertions.assertEquals(2, rows.stream().filter(r -> "druid.shared.threads".equals(r[3])).count());
+    final Object[] example = find(rows, "druid.shared.threads", ExampleConfig.class);
+    Assertions.assertEquals("AVAILABLE", example[12]);
+    Assertions.assertEquals("5", example[9]);
+    final Object[] different = find(rows, "druid.shared.threads", DifferentConfig.class);
+    Assertions.assertEquals("NOT_INITIALIZED", different[12]);
+    Assertions.assertNull(different[9]);
   }
 
   @Test
@@ -446,20 +502,20 @@ public class ConfigurationTableDataProviderTest
     final Object[] uninitialized = find(rows(provider(injector)), "druid.example.threads");
     Assertions.assertEquals("NOT_INITIALIZED", uninitialized[12]);
     Assertions.assertEquals("PROPERTY", uninitialized[6]);
-    Assertions.assertEquals("5", uninitialized[9]);
+    Assertions.assertEquals("5", uninitialized[7]);
     Assertions.assertNull(uninitialized[10]);
 
     injector.getInstance(ExampleConfig.class);
     final List<Object[]> rows = rows(provider(injector));
     final Object[] threads = find(rows, "druid.example.threads");
-    Assertions.assertEquals("0", threads[7]);
-    Assertions.assertEquals("1", threads[8]);
-    Assertions.assertEquals("5", threads[9]);
+    Assertions.assertEquals("0", threads[8]);
+    Assertions.assertEquals("1", threads[9]);
+    Assertions.assertEquals("5", threads[7]);
     Assertions.assertEquals(1L, threads[10]);
     Assertions.assertEquals(0L, threads[11]);
     final Object[] nested = find(rows, "druid.example.nested.renamed");
     Assertions.assertEquals("DEFAULT", nested[6]);
-    Assertions.assertEquals("default", nested[9]);
+    Assertions.assertEquals("default", nested[7]);
     Assertions.assertEquals(0L, nested[10]);
   }
 
@@ -480,7 +536,7 @@ public class ConfigurationTableDataProviderTest
     injector.getInstance(MetadataRuleManagerConfig.class);
     final List<Object[]> rows = rows(provider(injector));
     final Object[] repeatDelay = find(rows, "druid.coordinator.loadqueuepeon.http.repeatDelay");
-    Assertions.assertEquals("PT60S", repeatDelay[9]);
+    Assertions.assertEquals("PT60S", repeatDelay[7]);
     Assertions.assertEquals(0L, repeatDelay[10]);
     Assertions.assertEquals(0L, find(rows, "druid.manager.rules.alertThreshold")[10]);
     Assertions.assertEquals(1L, find(rows, "druid.manager.rules.pollDuration")[10]);
@@ -495,8 +551,8 @@ public class ConfigurationTableDataProviderTest
     final List<Object[]> rows = rows(provider(injector));
     final Object[] nested = find(rows, "druid.example.nested.renamed");
     Assertions.assertEquals("PARENT_JSON", nested[6]);
-    Assertions.assertNull(nested[7]);
-    Assertions.assertEquals("fromParent", nested[8]);
+    Assertions.assertNull(nested[8]);
+    Assertions.assertEquals("fromParent", nested[9]);
     Assertions.assertEquals(1L, nested[10]);
     Assertions.assertEquals("DEFAULT", find(rows, "druid.example.threads")[6]);
   }
@@ -515,25 +571,7 @@ public class ConfigurationTableDataProviderTest
     });
     final Object[] threads = find(rows(provider(injector)), "druid.injected.threads");
     Assertions.assertEquals("NOT_INITIALIZED", threads[12]);
-    Assertions.assertNull(threads[9]);
-  }
-
-  @Test
-  public void testSharedPropertyWithDifferentDefaultsReportsConflict()
-  {
-    properties.setProperty("druid.shared.threads", "5");
-    final Injector injector = injector(binder -> {
-      JsonConfigProvider.bind(binder, "druid.shared", ExampleConfig.class);
-      JsonConfigProvider.bind(binder, "druid.shared", DifferentConfig.class);
-    });
-    injector.getInstance(ExampleConfig.class);
-    injector.getInstance(DifferentConfig.class);
-    final Object[] row = find(rows(provider(injector)), "druid.shared.threads");
-    Assertions.assertEquals("CONFLICT", row[12]);
-    Assertions.assertEquals("5", row[7]);
-    Assertions.assertNull(row[8]);
-    Assertions.assertNull(row[9]);
-    Assertions.assertNull(row[10]);
+    Assertions.assertNull(threads[7]);
   }
 
   /**
@@ -551,49 +589,35 @@ public class ConfigurationTableDataProviderTest
     );
     final Object[] row = find(rows(provider(injector, sensitiveProperties)), "druid.example.nested.renamed");
     Assertions.assertEquals(1L, row[11]);
-    Assertions.assertNull(row[7]);
     Assertions.assertNull(row[8]);
     Assertions.assertNull(row[9]);
+    Assertions.assertNull(row[7]);
     Assertions.assertEquals(1L, row[10]);
   }
 
   /**
-   * A consumer that is not initialized does not hide the disagreement of the others, whatever the order of the
-   * bindings.
+   * The same class bound at the same prefix under several annotations has one row per property.
+   * The values come from a binding whose object was created, whatever the order of the bindings, so a binding that
+   * is never injected does not hide them.
    */
   @Test
-  public void testConflictWithConsumersOfMixedStatuses()
+  public void testSameClassUnderSeveralAnnotationsReadsInitializedBinding()
   {
-    // Both classes default to 5, but only ExampleConfig raises a configured 0 to 1.
     properties.setProperty("druid.shared.threads", "0");
-    final Injector injector = injector(binder -> {
-      JsonConfigProvider.bind(binder, "druid.shared", ExampleConfig.class, Names.named("first"));
-      JsonConfigProvider.bind(binder, "druid.shared", ExampleConfig.class, Names.named("uninitialized"));
-      JsonConfigProvider.bind(binder, "druid.shared", AgreeingConfig.class);
-    });
-    injector.getInstance(Key.get(ExampleConfig.class, Names.named("first")));
-    injector.getInstance(AgreeingConfig.class);
-    final Object[] row = find(rows(provider(injector)), "druid.shared.threads");
-    Assertions.assertEquals("CONFLICT", row[12]);
-    Assertions.assertNull(row[8]);
-    Assertions.assertNull(row[9]);
-    Assertions.assertNull(row[10]);
-  }
-
-  /**
-   * Byte counts are compared as numbers, not as their text, which is rounded to two decimal places.
-   */
-  @Test
-  public void testByteCountsThatFormatAlikeConflict()
-  {
-    final Injector injector = injector(binder -> {
-      JsonConfigProvider.bind(binder, "druid.bytes", BytesConfig.class);
-      JsonConfigProvider.bind(binder, "druid.bytes", OtherBytesConfig.class);
-    });
-    injector.getInstance(BytesConfig.class);
-    injector.getInstance(OtherBytesConfig.class);
-    final Object[] row = find(rows(provider(injector)), "druid.bytes.size");
-    Assertions.assertEquals("CONFLICT", row[12]);
+    for (final List<String> names : List.of(List.of("first", "unused"), List.of("unused", "first"))) {
+      final Injector injector = injector(binder -> {
+        for (final String name : names) {
+          JsonConfigProvider.bind(binder, "druid.shared", ExampleConfig.class, Names.named(name));
+        }
+      });
+      injector.getInstance(Key.get(ExampleConfig.class, Names.named("first")));
+      final List<Object[]> rows = rows(provider(injector)).stream()
+                                                           .filter(r -> "druid.shared.threads".equals(r[3]))
+                                                           .toList();
+      Assertions.assertEquals(1, rows.size(), names.toString());
+      Assertions.assertEquals("AVAILABLE", rows.get(0)[12], names.toString());
+      Assertions.assertEquals("1", rows.get(0)[9], names.toString());
+    }
   }
 
   @Test
@@ -618,33 +642,11 @@ public class ConfigurationTableDataProviderTest
     final ConfigurationTableDataProvider provider = provider(injector);
     Assertions.assertEquals(
         "configured",
-        find(rows(provider, columns(Set.of("property", "configured_value"))), "druid.example.broken")[7]
+        find(rows(provider, columns(Set.of("property", "configured_value"))), "druid.example.broken")[8]
     );
     final Object[] row = find(rows(provider), "druid.example.broken");
     Assertions.assertEquals("ERROR", row[12]);
-    Assertions.assertEquals("configured", row[7]);
-  }
-
-  /**
-   * A conflict hides both the effective and the default value, so it must not depend on which of them is read.
-   */
-  @Test
-  public void testConflictDoesNotDependOnColumns()
-  {
-    properties.setProperty("druid.shared.threads", "5");
-    final Injector injector = injector(binder -> {
-      JsonConfigProvider.bind(binder, "druid.shared", ExampleConfig.class);
-      JsonConfigProvider.bind(binder, "druid.shared", DifferentConfig.class);
-    });
-    injector.getInstance(ExampleConfig.class);
-    injector.getInstance(DifferentConfig.class);
-    final ConfigurationTableDataProvider provider = provider(injector);
-    for (final String column : List.of("effective_value", "default_value")) {
-      final Object[] row = find(rows(provider, columns(Set.of("property", column))), "druid.shared.threads");
-      Assertions.assertEquals("CONFLICT", row[12], column);
-      Assertions.assertNull(row[8], column);
-      Assertions.assertNull(row[9], column);
-    }
+    Assertions.assertEquals("configured", row[8]);
   }
 
   @Test
@@ -655,7 +657,7 @@ public class ConfigurationTableDataProviderTest
     final Injector injector = injector(binder -> binder.bind(ServerInjectorBuilder.StartupInjector.class)
                                                        .toInstance(new ServerInjectorBuilder.StartupInjector(startup)));
     final Object[] threads = find(rows(provider(injector)), "druid.startup.threads");
-    Assertions.assertEquals("5", threads[8]);
+    Assertions.assertEquals("5", threads[9]);
     Assertions.assertEquals(0L, threads[10]);
   }
 
@@ -784,6 +786,14 @@ public class ConfigurationTableDataProviderTest
     return rows.stream().filter(row -> property.equals(row[3])).findFirst().orElseThrow();
   }
 
+  private static Object[] find(final List<Object[]> rows, final String property, final Class<?> configClass)
+  {
+    return rows.stream()
+               .filter(row -> property.equals(row[3]) && configClass.getName().equals(row[4]))
+               .findFirst()
+               .orElseThrow();
+  }
+
   public static class ExampleConfig
   {
     @JsonProperty
@@ -880,18 +890,6 @@ public class ConfigurationTableDataProviderTest
     private int threads = 5;
   }
 
-  public static class BytesConfig
-  {
-    @JsonProperty
-    private final HumanReadableBytes size = HumanReadableBytes.valueOf(1073741824L);
-  }
-
-  public static class OtherBytesConfig
-  {
-    @JsonProperty
-    private final HumanReadableBytes size = HumanReadableBytes.valueOf(1073741825L);
-  }
-
   public static class InjectedConfig
   {
     @JacksonInject
@@ -910,6 +908,54 @@ public class ConfigurationTableDataProviderTest
   {
     @JsonProperty
     private final NestedConfig nested = null;
+  }
+
+  public static class FileAndTimeConfig
+  {
+    @JsonProperty
+    private final File directory = new File("log");
+    @JsonProperty
+    private final DateTime time = DateTimes.of("2000-01-01");
+    @JsonProperty
+    private final DateTimeZone zone = DateTimeZone.UTC;
+  }
+
+  public static class ConvertedConfig
+  {
+    @JsonProperty
+    private final File baseDir;
+    @JsonProperty
+    private final List<Class<?>> classes;
+
+    @JsonCreator
+    public ConvertedConfig(
+        @JsonProperty("baseDir") final String baseDir,
+        @JsonProperty("classes") final List<String> classes
+    )
+    {
+      this.baseDir = new File(baseDir == null ? "task" : baseDir);
+      this.classes = new ArrayList<>();
+      if (classes != null) {
+        for (final String name : classes) {
+          try {
+            this.classes.add(Class.forName(name));
+          }
+          catch (ClassNotFoundException e) {
+            throw new IllegalArgumentException(e);
+          }
+        }
+      }
+    }
+
+    public File getBaseDir()
+    {
+      return baseDir;
+    }
+
+    public List<Class<?>> getClasses()
+    {
+      return classes;
+    }
   }
 
   public static class NestedConfig

@@ -43,7 +43,7 @@ import java.util.Set;
  */
 public class ConfigurationTableDescriptor implements SystemTableDescriptor
 {
-  public static final String TABLE_NAME = "configuration";
+  public static final String TABLE_NAME = "configurations";
   public static final RowSignature ROW_SIGNATURE = RowSignature.builder()
       .add("server", ColumnType.STRING)
       .add("service_name", ColumnType.STRING)
@@ -52,9 +52,9 @@ public class ConfigurationTableDescriptor implements SystemTableDescriptor
       .add("config_class", ColumnType.STRING)
       .add("value_type", ColumnType.STRING)
       .add("value_source", ColumnType.STRING)
+      .add("default_value", ColumnType.STRING)
       .add("configured_value", ColumnType.STRING)
       .add("effective_value", ColumnType.STRING)
-      .add("default_value", ColumnType.STRING)
       .add("is_changed", ColumnType.LONG)
       .add("is_redacted", ColumnType.LONG)
       .add("status", ColumnType.STRING)
