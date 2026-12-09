@@ -112,7 +112,7 @@ public class SegmentStatusInClusterSerdeBenchmark
   private ObjectMapper defaultMapperForBroker;
   private ObjectMapper defaultMapperWithoutCompactionState;
   /**
-   * {@link #segments} without their compaction state, keeping the compacted flag, so that the custom serializer writes
+   * {@link #segments} without their compaction state, so that the custom serializer writes
    * what it would write if the compaction state were excluded too.
    */
   private List<SegmentStatusInCluster> segmentsWithoutCompactionState;
@@ -159,8 +159,7 @@ public class SegmentStatusInClusterSerdeBenchmark
               status.getReplicationFactor(),
               status.getNumRows(),
               status.isRealtime(),
-              status.isPublished(),
-              status.isCompacted()
+              status.isPublished()
           )
       );
     }

@@ -134,8 +134,6 @@ public class SystemSchema extends AbstractTableSchema
   private static final long IS_AVAILABLE_TRUE = 1L;
   private static final long IS_OVERSHADOWED_FALSE = 0L;
   private static final long IS_OVERSHADOWED_TRUE = 1L;
-  private static final long IS_COMPACTED_FALSE = 0L;
-  private static final long IS_COMPACTED_TRUE = 1L;
 
   static final RowSignature SEGMENTS_SIGNATURE = RowSignature
       .builder()
@@ -160,7 +158,6 @@ public class SystemSchema extends AbstractTableSchema
       .add("last_compaction_state", ColumnType.STRING)
       .add("replication_factor", ColumnType.LONG)
       .add("binary_version", ColumnType.LONG)
-      .add("is_compacted", ColumnType.LONG)
       .build();
 
   /**
@@ -538,8 +535,7 @@ public class SystemSchema extends AbstractTableSchema
                 // 0 is the placeholder version of realtime segments that have not been handed off yet
                 segment.getBinaryVersion() == null || segment.getBinaryVersion() == 0
                 ? null
-                : (long) segment.getBinaryVersion(),
-                val.isCompacted() ? IS_COMPACTED_TRUE : IS_COMPACTED_FALSE
+                : (long) segment.getBinaryVersion()
             };
           });
 
@@ -580,8 +576,7 @@ public class SystemSchema extends AbstractTableSchema
                 // 0 is the placeholder version of realtime segments that have not been handed off yet
                 segment.getBinaryVersion() == null || segment.getBinaryVersion() == 0
                 ? null
-                : (long) segment.getBinaryVersion(),
-                SegmentStatusInCluster.isCompacted(segment) ? IS_COMPACTED_TRUE : IS_COMPACTED_FALSE
+                : (long) segment.getBinaryVersion()
             };
           });
 

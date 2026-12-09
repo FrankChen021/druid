@@ -469,7 +469,7 @@ public class SegmentStatusInClusterSerializerTest
     }
     segments.add(compacted(DAY_2, new NumberedShardSpec(0, 1), stateB));
     segments.add(compacted(HOUR, new NumberedShardSpec(0, 1), stateA));
-    // compacted with only a fingerprint, and compacted according to the flag alone
+    // compacted with only a fingerprint
     segments.add(
         status(
             segment("fingerprinted", DAY_1, "v1", NoneShardSpec.instance()).withIndexingStateFingerprint("fp"),
@@ -478,9 +478,6 @@ public class SegmentStatusInClusterSerializerTest
             1L,
             false
         )
-    );
-    segments.add(
-        new SegmentStatusInCluster(segment("flagged", DAY_1, "v1", NoneShardSpec.instance()), false, 1, 1L, false, true, true)
     );
     segments.add(
         status(

@@ -351,7 +351,6 @@ public class SystemSchemaTest extends CalciteTestBase
                  .dimensions(ImmutableList.of("dim1", "dim2"))
                  .metrics(ImmutableList.of("met1", "met2"))
                  .shardSpec(new NumberedShardSpec(2, 3))
-                 .indexingStateFingerprint("fingerprint3")
                  .binaryVersion(1)
                  .size(100L)
                  .build();
@@ -612,7 +611,7 @@ public class SystemSchemaTest extends CalciteTestBase
     final RelDataType rowType = segmentsTable.getRowType(new JavaTypeFactoryImpl());
     final List<RelDataTypeField> fields = rowType.getFieldList();
 
-    Assertions.assertEquals(22, fields.size());
+    Assertions.assertEquals(21, fields.size());
 
     final SystemSchema.TasksTable tasksTable = (SystemSchema.TasksTable) schema.tables().get("tasks");
     final RelDataType sysRowType = tasksTable.getRowType(new JavaTypeFactoryImpl());
@@ -728,7 +727,7 @@ public class SystemSchemaTest extends CalciteTestBase
         new SegmentStatusInCluster(publishedCompactedSegment2, false, 0, null, false, true),
         new SegmentStatusInCluster(publishedUncompactedSegment3, false, 2, null, false, true),
         new SegmentStatusInCluster(segment1, true, 2, null, false, true),
-        new SegmentStatusInCluster(segment2, false, 0, null, false, true, true)
+        new SegmentStatusInCluster(segment2, false, 0, null, false, true)
     ));
 
     EasyMock.expect(metadataView.getSegments(EasyMock.anyObject()))
@@ -753,8 +752,8 @@ public class SystemSchemaTest extends CalciteTestBase
         "2010-01-01T00:00:00.000Z", "2011-01-01T00:00:00.000Z", 100L, "version1", 0L, 1L, 100L,
         //  is_active, is_published, is_available, is_realtime, is_overshadowed, shard_spec
         0L, 1L, 1L, 0L, 1L, MAPPER.writeValueAsString(SHARD_SPEC),
-        // dimensions, metrics, projections, last_compaction_state, replication_factor, binary_version, is_compacted
-        "[\"dim1\",\"dim2\"]", "[\"met1\",\"met2\"]", "[\"proj1\",\"proj2\"]", null, 2L, 9L, 0L
+        // dimensions, metrics, projections, last_compaction_state, replication_factor, binary_version
+        "[\"dim1\",\"dim2\"]", "[\"met1\",\"met2\"]", "[\"proj1\",\"proj2\"]", null, 2L, 9L
     };
     Assertions.assertArrayEquals(segment1Expected, rows.get(0));
     Object[] segment2Expected = new Object[]{
@@ -764,8 +763,8 @@ public class SystemSchemaTest extends CalciteTestBase
         "2011-01-01T00:00:00.000Z", "2012-01-01T00:00:00.000Z", 100L, "version2", 0L, 2L, 200L,
         //  is_active, is_published, is_available, is_realtime, is_overshadowed, shard_spec
         1L, 1L, 1L, 0L, 0L, MAPPER.writeValueAsString(SHARD_SPEC),
-        // dimensions, metrics, projections, last_compaction_state, replication_factor, binary_version, is_compacted
-        "[\"dim1\",\"dim2\"]", "[\"met1\",\"met2\"]", null, null, 0L, 1L, 1L
+        // dimensions, metrics, projections, last_compaction_state, replication_factor, binary_version
+        "[\"dim1\",\"dim2\"]", "[\"met1\",\"met2\"]", null, null, 0L, 1L
     };
     Assertions.assertArrayEquals(segment2Expected, rows.get(1));
     //segment test3 is unpublished and has a NumberedShardSpec with partitionNum = 2, is served by historical but unpublished or unused
@@ -776,8 +775,8 @@ public class SystemSchemaTest extends CalciteTestBase
         "2012-01-01T00:00:00.000Z", "2013-01-01T00:00:00.000Z", 100L, "version3", 2L, 1L, 2L,
         //  is_active, is_published, is_available, is_realtime, is_overshadowed, shard_spec
         0L, 0L, 1L, 0L, 0L, MAPPER.writeValueAsString(new NumberedShardSpec(2, 3)),
-        // dimensions, metrics, projections, last_compaction_state, replication_factor, binary_version, is_compacted
-        "[\"dim1\",\"dim2\"]", "[\"met1\",\"met2\"]", null, null, -1L, 1L, 1L
+        // dimensions, metrics, projections, last_compaction_state, replication_factor, binary_version
+        "[\"dim1\",\"dim2\"]", "[\"met1\",\"met2\"]", null, null, -1L, 1L
     };
     Assertions.assertArrayEquals(segment3Expected, rows.get(2));
     // segments test4, test5 are not published but available (realtime segments)
@@ -788,8 +787,8 @@ public class SystemSchemaTest extends CalciteTestBase
         "2014-01-01T00:00:00.000Z", "2015-01-01T00:00:00.000Z", 100L, "version4", 0L, 1L, 0L,
         //  is_active, is_published, is_available, is_realtime, is_overshadowed, shard_spec
         1L, 0L, 1L, 1L, 0L, MAPPER.writeValueAsString(SHARD_SPEC),
-        // dimensions, metrics, projections, last_compaction_state, replication_factor, binary_version, is_compacted
-        "[\"dim1\",\"dim2\"]", "[\"met1\",\"met2\"]", null, null, -1L, null, 0L
+        // dimensions, metrics, projections, last_compaction_state, replication_factor, binary_version
+        "[\"dim1\",\"dim2\"]", "[\"met1\",\"met2\"]", null, null, -1L, null
     };
     Assertions.assertArrayEquals(segment4Expected, rows.get(3));
     Object[] segment5Expected = new Object[]{
@@ -799,8 +798,8 @@ public class SystemSchemaTest extends CalciteTestBase
         "2015-01-01T00:00:00.000Z", "2016-01-01T00:00:00.000Z", 100L, "version5", 0L, 1L, 0L,
         //  is_active, is_published, is_available, is_realtime, is_overshadowed, shard_spec
         1L, 0L, 1L, 1L, 0L, MAPPER.writeValueAsString(SHARD_SPEC),
-        // dimensions, metrics, projections, last_compaction_state, replication_factor, binary_version, is_compacted
-        "[\"dim1\",\"dim2\"]", "[\"met1\",\"met2\"]", null, null, -1L, null, 0L
+        // dimensions, metrics, projections, last_compaction_state, replication_factor, binary_version
+        "[\"dim1\",\"dim2\"]", "[\"met1\",\"met2\"]", null, null, -1L, null
     };
     Assertions.assertArrayEquals(segment5Expected, rows.get(4));
 
@@ -812,8 +811,8 @@ public class SystemSchemaTest extends CalciteTestBase
         "2007-01-01T00:00:00.000Z", "2008-01-01T00:00:00.000Z", 53_000L, "version1", 0L, 0L, 0L,
         //  is_active, is_published, is_available, is_realtime, is_overshadowed, shard_spec
         0L, 1L, 0L, 0L, 1L, MAPPER.writeValueAsString(SHARD_SPEC),
-        // dimensions, metrics, projections, last_compaction_state, replication_factor, binary_version, is_compacted
-        "[\"dim1\",\"dim2\"]", "[\"met1\",\"met2\"]", null, MAPPER.writeValueAsString(expectedCompactionState), 2L, 1L, 1L
+        // dimensions, metrics, projections, last_compaction_state, replication_factor, binary_version
+        "[\"dim1\",\"dim2\"]", "[\"met1\",\"met2\"]", null, MAPPER.writeValueAsString(expectedCompactionState), 2L, 1L
     };
     Assertions.assertArrayEquals(wikiSegment1Expected, rows.get(5));
     Object[] wikiSegment2Expected = new Object[]{
@@ -823,8 +822,8 @@ public class SystemSchemaTest extends CalciteTestBase
         "2008-01-01T00:00:00.000Z", "2009-01-01T00:00:00.000Z", 83_000L, "version2", 0L, 0L, 0L,
         //  is_active, is_published, is_available, is_realtime, is_overshadowed, shard_spec
         1L, 1L, 0L, 0L, 0L, MAPPER.writeValueAsString(SHARD_SPEC),
-        // dimensions, metrics, projections, last_compaction_state, replication_factor, binary_version, is_compacted
-        "[\"dim1\",\"dim2\"]", "[\"met1\",\"met2\"]", null, MAPPER.writeValueAsString(expectedCompactionState), 0L, 1L, 1L
+        // dimensions, metrics, projections, last_compaction_state, replication_factor, binary_version
+        "[\"dim1\",\"dim2\"]", "[\"met1\",\"met2\"]", null, MAPPER.writeValueAsString(expectedCompactionState), 0L, 1L
     };
     Assertions.assertArrayEquals(wikiSegment2Expected, rows.get(6));
     // wikipedia segment 3 are not compacted, and is projection aware.
@@ -835,8 +834,8 @@ public class SystemSchemaTest extends CalciteTestBase
         "2009-01-01T00:00:00.000Z", "2010-01-01T00:00:00.000Z", 47_000L, "version3", 0L, 0L, 0L,
         //  is_active, is_published, is_available, is_realtime, is_overshadowed, shard_spec
         1L, 1L, 0L, 0L, 0L, MAPPER.writeValueAsString(SHARD_SPEC),
-        // dimensions, metrics, projections, last_compaction_state, replication_factor, binary_version, is_compacted
-        "[\"dim1\",\"dim2\"]", "[\"met1\",\"met2\"]", "[]", null, 2L, 10L, 0L
+        // dimensions, metrics, projections, last_compaction_state, replication_factor, binary_version
+        "[\"dim1\",\"dim2\"]", "[\"met1\",\"met2\"]", "[]", null, 2L, 10L
     };
     Assertions.assertArrayEquals(wikiSegment3Expected, rows.get(7));
   }

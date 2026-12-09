@@ -88,15 +88,13 @@ public class MetadataSegmentViewTest
   @Test
   public void test_start_triggersSegmentPollFromCoordinator_ifCacheIsEnabled()
   {
-    // Set up the mock CoordinatorClient to return the expected list of segments.
-    // Half of them are compacted according to the flag alone, as when the compaction state is left out of the response,
-    // and the view must keep the flag.
+    // Set up the mock CoordinatorClient to return the expected list of segments
     final List<SegmentStatusInCluster> expectedSegments = CreateDataSegments
         .ofDatasource(TestDataSource.WIKI)
         .withNumPartitions(10)
         .eachOfSizeInMb(100)
         .stream()
-        .map(s -> new SegmentStatusInCluster(s, false, 1, 100L, false, true, s.getShardSpec().getPartitionNum() % 2 == 0))
+        .map(s -> new SegmentStatusInCluster(s, false, 1, 100L, false, true))
         .toList();
 
     Mockito.when(
@@ -117,7 +115,6 @@ public class MetadataSegmentViewTest
     Iterators.addAll(observedSegments, segmentView.getSegments());
     Assertions.assertEquals(10, observedSegments.size());
     Assertions.assertEquals(expectedSegments, observedSegments);
-    Assertions.assertEquals(5, observedSegments.stream().filter(SegmentStatusInCluster::isCompacted).count());
   }
 
   @Test

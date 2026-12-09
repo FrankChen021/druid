@@ -185,8 +185,7 @@ public class MetadataSegmentView
             replicationFactor,
             segment.getNumRows(),
             segment.isRealtime(),
-            segment.isPublished(),
-            segment.isCompacted()
+            segment.isPublished()
         );
         builder.add(segmentStatusInCluster);
       }

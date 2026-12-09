@@ -105,7 +105,6 @@ public class SegmentStatusInClusterSerializer extends StdSerializer<SegmentStatu
   private static final SerializedString NUM_ROWS = new SerializedString("numRows");
   private static final SerializedString REALTIME = new SerializedString("realtime");
   private static final SerializedString PUBLISHED = new SerializedString("published");
-  private static final SerializedString COMPACTED = new SerializedString("compacted");
   // Properties of DataSegment
   private static final SerializedString DATA_SOURCE = new SerializedString("dataSource");
   private static final SerializedString INTERVAL = new SerializedString("interval");
@@ -232,7 +231,6 @@ public class SegmentStatusInClusterSerializer extends StdSerializer<SegmentStatu
     writer.writeNumberField(NUM_ROWS, value.getNumRows());
     writer.writeBooleanField(REALTIME, value.isRealtime());
     writer.writeBooleanField(PUBLISHED, value.isPublished());
-    writer.writeBooleanField(COMPACTED, value.isCompacted());
 
     writer.writeLastValueField(DATA_SOURCE, writer.dataSource, segment.getDataSource());
     writer.writeLastValueField(INTERVAL, writer.interval, segment.getInterval());

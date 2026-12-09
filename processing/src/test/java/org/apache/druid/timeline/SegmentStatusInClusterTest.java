@@ -22,7 +22,6 @@ package org.apache.druid.timeline;
 import com.fasterxml.jackson.databind.InjectableValues;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableMap;
-import org.apache.druid.indexer.partitions.DynamicPartitionsSpec;
 import org.apache.druid.jackson.DefaultObjectMapper;
 import org.apache.druid.java.util.common.Intervals;
 import org.apache.druid.java.util.common.jackson.JacksonUtils;
@@ -79,7 +78,7 @@ public class SegmentStatusInClusterTest
         JacksonUtils.TYPE_REFERENCE_MAP_STRING_OBJECT
     );
 
-    Assertions.assertEquals(18, objectMap.size());
+    Assertions.assertEquals(17, objectMap.size());
     Assertions.assertEquals("something", objectMap.get("dataSource"));
     Assertions.assertEquals(INTERVAL.toString(), objectMap.get("interval"));
     Assertions.assertEquals("1", objectMap.get("version"));
@@ -96,7 +95,6 @@ public class SegmentStatusInClusterTest
     Assertions.assertEquals(TOTAL_ROWS, objectMap.get("totalRows"));  // From DataSegment
     Assertions.assertEquals(REALTIME, objectMap.get("realtime"));
     Assertions.assertEquals(!REALTIME, objectMap.get("published"));
-    Assertions.assertEquals(false, objectMap.get("compacted"));
 
     final SegmentStatusInCluster deserializedSegment = MAPPER.readValue(
         MAPPER.writeValueAsString(SEGMENT),
@@ -153,48 +151,5 @@ public class SegmentStatusInClusterTest
     SegmentStatusInCluster segment = MAPPER.readValue(json, SegmentStatusInCluster.class);
     Assertions.assertEquals(SEGMENT, segment);
     Assertions.assertEquals(json, MAPPER.writeValueAsString(segment));
-  }
-
-  @Test
-  public void testCompactedIsDerivedFromTheSegment()
-  {
-    final DataSegment segment = SEGMENT.getDataSegment();
-    final CompactionState state =
-        CompactionState.builder().partitionsSpec(new DynamicPartitionsSpec(null, null)).build();
-
-    Assertions.assertFalse(SEGMENT.isCompacted());
-    Assertions.assertTrue(
-        new SegmentStatusInCluster(segment.withLastCompactionState(state), false, null, null, false, true).isCompacted()
-    );
-    Assertions.assertTrue(
-        new SegmentStatusInCluster(segment.withIndexingStateFingerprint("fp"), false, null, null, false, true).isCompacted()
-    );
-    Assertions.assertFalse(SegmentStatusInCluster.isCompacted(null));
-  }
-
-  /**
-   * The Coordinator sends the flag so that it survives when the compaction state is left out of the response.
-   * Responses from a Coordinator that does not send the flag still derive it from the segment.
-   */
-  @Test
-  public void testCompactedFlagIsDeserialized() throws Exception
-  {
-    final Map<String, Object> objectMap = MAPPER.readValue(
-        MAPPER.writeValueAsString(SEGMENT),
-        JacksonUtils.TYPE_REFERENCE_MAP_STRING_OBJECT
-    );
-
-    objectMap.put("compacted", true);
-    final SegmentStatusInCluster flagged =
-        MAPPER.readValue(MAPPER.writeValueAsString(objectMap), SegmentStatusInCluster.class);
-    Assertions.assertTrue(flagged.isCompacted());
-    Assertions.assertNull(flagged.getDataSegment().getLastCompactionState());
-    Assertions.assertNotEquals(SEGMENT, flagged);
-
-    objectMap.remove("compacted");
-    objectMap.put("indexingStateFingerprint", "fp");
-    final SegmentStatusInCluster legacy =
-        MAPPER.readValue(MAPPER.writeValueAsString(objectMap), SegmentStatusInCluster.class);
-    Assertions.assertTrue(legacy.isCompacted());
   }
 }
