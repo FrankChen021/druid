@@ -130,6 +130,17 @@ public class SegmentStatusInClusterSerializerTest
   }
 
   /**
+   * Applies the inclusion to both properties and the contents of maps and lists, like the deprecated
+   * {@code ObjectMapper#setSerializationInclusion}.
+   */
+  private static ObjectMapper createInclusionMapper(JsonInclude.Include inclusion)
+  {
+    final ObjectMapper mapper = createObjectMapper(new DefaultObjectMapper());
+    mapper.setDefaultPropertyInclusion(JsonInclude.Value.construct(inclusion, inclusion));
+    return mapper;
+  }
+
+  /**
    * Leaves out null properties but keeps null contents of maps and lists, which the serializer writes itself.
    */
   private static ObjectMapper createNonNullValueMapper()
@@ -142,14 +153,13 @@ public class SegmentStatusInClusterSerializerTest
   }
 
   /**
-   * {@link ObjectMapper#setSerializationInclusion} also applies to the contents of maps and lists, so that mapper
-   * delegates, while the other leaves out null properties itself.
+   * The first mapper also leaves out null contents of maps and lists, so it delegates, while the other leaves out
+   * null properties itself.
    */
   @Test
   public void testNonNullInclusionMatchesDefaultSerialization() throws Exception
   {
-    final ObjectMapper nonNullMapper =
-        createObjectMapper(new DefaultObjectMapper().setSerializationInclusion(JsonInclude.Include.NON_NULL));
+    final ObjectMapper nonNullMapper = createInclusionMapper(JsonInclude.Include.NON_NULL);
     assertMatchesDefaultSerialization(nonNullMapper, createSegments());
     Assertions.assertTrue(findSerializer(nonNullMapper).isDelegating());
     final ObjectMapper nonNullValueMapper = createNonNullValueMapper();
@@ -208,12 +218,10 @@ public class SegmentStatusInClusterSerializerTest
   @Test
   public void testOtherConfigurationsMatchDefaultSerialization() throws Exception
   {
-    final ObjectMapper nonEmptyMapper =
-        createObjectMapper(new DefaultObjectMapper().setSerializationInclusion(JsonInclude.Include.NON_EMPTY));
-    final ObjectMapper nonDefaultMapper =
-        createObjectMapper(new DefaultObjectMapper().setSerializationInclusion(JsonInclude.Include.NON_DEFAULT));
+    final ObjectMapper nonEmptyMapper = createInclusionMapper(JsonInclude.Include.NON_EMPTY);
+    final ObjectMapper nonDefaultMapper = createInclusionMapper(JsonInclude.Include.NON_DEFAULT);
     final ObjectMapper sortingMapper = createObjectMapper(new DefaultObjectMapper());
-    sortingMapper.configure(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY, true);
+    sortingMapper.setConfig(sortingMapper.getSerializationConfig().with(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY));
     final ObjectMapper mapOverrideMapper = createObjectMapper(new DefaultObjectMapper());
     mapOverrideMapper.configOverride(Map.class).setInclude(JsonInclude.Value.construct(
         JsonInclude.Include.NON_EMPTY,
