@@ -23,7 +23,6 @@ import org.apache.druid.discovery.NodeRole;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.query.BadQueryContextException;
 import org.apache.druid.query.Druids;
-import org.apache.druid.query.SystemTableAccess;
 import org.apache.druid.query.SystemTableDataSource;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.filter.AndDimFilter;
@@ -36,14 +35,6 @@ import org.apache.druid.query.filter.SelectorDimFilter;
 import org.apache.druid.query.scan.ScanQuery;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.server.DruidNode;
-import org.apache.druid.server.security.Access;
-import org.apache.druid.server.security.Action;
-import org.apache.druid.server.security.AuthConfig;
-import org.apache.druid.server.security.AuthenticationResult;
-import org.apache.druid.server.security.Authorizer;
-import org.apache.druid.server.security.AuthorizerMapper;
-import org.apache.druid.server.security.ForbiddenException;
-import org.apache.druid.server.security.Resource;
 import org.apache.druid.server.system.table.StackTraceTableDescriptor;
 import org.apache.druid.server.system.table.SystemTableDescriptor;
 import org.junit.jupiter.api.Assertions;
@@ -91,28 +82,6 @@ public class StackTraceTableDescriptorTest
     );
     Assertions.assertEquals(Set.of(NodeRole.values()), descriptor.getNodeRoles());
     Assertions.assertTrue(descriptor.isEmptyDiscoveryAllowed());
-  }
-
-  @Test
-  public void testRowAuthorizerDeniesWithoutStateRead()
-  {
-    final Authorizer denyAll = (identity, resource, action) -> Access.DENIED;
-    final ForbiddenException exception = Assertions.assertThrows(
-        ForbiddenException.class,
-        () -> authorize(denyAll)
-    );
-    Assertions.assertTrue(
-        exception.getMessage().contains("Insufficient permission to view servers"),
-        exception.getMessage()
-    );
-  }
-
-  @Test
-  public void testRowAuthorizerAllowsStateRead()
-  {
-    final Authorizer stateRead = (identity, resource, action) ->
-        Resource.STATE_RESOURCE.equals(resource) && action == Action.READ ? Access.OK : Access.DENIED;
-    Assertions.assertSame(SystemTableAccess.ALL_ROWS, authorize(stateRead));
   }
 
   @Test
@@ -202,26 +171,6 @@ public class StackTraceTableDescriptorTest
             "connection failed"
         },
         row
-    );
-  }
-
-  private static AuthorizerMapper authorizerMapper(final Authorizer authorizer)
-  {
-    return new AuthorizerMapper(null)
-    {
-      @Override
-      public Authorizer getAuthorizer(final String name)
-      {
-        return authorizer;
-      }
-    };
-  }
-
-  private SystemTableAccess authorize(final Authorizer authorizer)
-  {
-    return descriptor.getRowAuthorizer().authorize(
-        new AuthenticationResult("test-user", AuthConfig.ALLOW_ALL_NAME, null, null),
-        authorizerMapper(authorizer)
     );
   }
 

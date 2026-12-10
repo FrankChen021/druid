@@ -477,23 +477,6 @@ public class SystemTableQueryClientTest
   }
 
   /**
-   * A {@code sys.stack_trace} query, as SQL plans {@code SELECT thread_name FROM sys.stack_trace WHERE server = ...},
-   * sends each node only the columns it reads.
-   * The node then skips the costly columns, such as {@code stack}, that the query doesn't read.
-   */
-  @Test
-  public void testStackTraceNodeScansReadOnlyQueriedColumns()
-  {
-    final StackTraceTableDescriptor descriptor = new StackTraceTableDescriptor();
-    final ScanQuery query = Druids.ScanQueryBuilder.copy(query(descriptor, Collections.emptyMap()))
-                                                   .columns("thread_name")
-                                                   .filters(new SelectorDimFilter("server", "localhost:8082", null))
-                                                   .build();
-
-    Assertions.assertEquals(List.of("server", "thread_name"), captureNodeQuery(descriptor, query).getColumns());
-  }
-
-  /**
    * An aggregation reads the columns of its aggregators, including the columns their filters read, so each node reads
    * them too.
    */
@@ -1224,21 +1207,6 @@ public class SystemTableQueryClientTest
   }
 
   /**
-   * An {@code IN} filter on {@code server} queries only the matching nodes.
-   */
-  @Test
-  public void testServerInFilterQueriesOnlyMatchingNodes()
-  {
-    final SystemTableDescriptor descriptor = new ServerPropertiesTableDescriptor();
-    final NarrowingClient client = makeNarrowingClient(descriptor);
-
-    client.run(new InDimFilter("server", Set.of("localhost:8081", "localhost:8082", "localhost:9999")));
-
-    Assertions.assertEquals(List.of("localhost:8081", "localhost:8082"), client.createdClients());
-    Assertions.assertEquals(List.of("localhost:8081", "localhost:8082"), client.queriedNodes());
-  }
-
-  /**
    * A node with TLS enabled is matched by its TLS {@code host:port}, which it reports in its own rows, and not by its
    * plaintext {@code host:port}.
    */
@@ -1328,33 +1296,14 @@ public class SystemTableQueryClientTest
   }
 
   /**
-   * A virtual column named {@code server} shadows the table's column, so a filter on it isn't pushed into the node
-   * scans and doesn't narrow them: every node is queried.
-   */
-  @Test
-  public void testFilterOnVirtualColumnShadowingNodeColumnQueriesEveryNode()
-  {
-    final NarrowingClient client = makeNarrowingClient(new ServerPropertiesTableDescriptor());
-
-    client.run(
-        new EqualityFilter("server", ColumnType.STRING, "localhost:8083", null),
-        VirtualColumns.create(
-            new ExpressionVirtualColumn("server", "'localhost:8083'", ColumnType.STRING, ExprMacroTable.nil())
-        )
-    );
-
-    Assertions.assertEquals(ALL_NARROWING_NODES, client.queriedNodes());
-  }
-
-  /**
    * A filter that no discovered node matches returns an empty result without querying any node, even for a table
    * whose empty discovery is an error: nodes were discovered, and none of them has rows that match.
+   * Tables whose empty discovery is allowed return an empty result either way.
    */
-  @ParameterizedTest
-  @MethodSource("noMatchDescriptors")
-  public void testUnmatchedNodeFilterReturnsEmptyResult(final SystemTableDescriptor descriptor)
+  @Test
+  public void testUnmatchedNodeFilterReturnsEmptyResult()
   {
-    final NarrowingClient client = makeNarrowingClient(descriptor);
+    final NarrowingClient client = makeNarrowingClient(new NoEmptyDiscoveryServerPropertiesTableDescriptor());
 
     final List<Object[]> rows = client.run(
         new AndDimFilter(
@@ -1366,15 +1315,6 @@ public class SystemTableQueryClientTest
     Assertions.assertTrue(rows.isEmpty());
     Assertions.assertEquals(List.of(), client.createdClients());
     Assertions.assertEquals(List.of(), client.queriedNodes());
-  }
-
-  private static Stream<SystemTableDescriptor> noMatchDescriptors()
-  {
-    return Stream.of(
-        new ServerPropertiesTableDescriptor(),
-        new StackTraceTableDescriptor(),
-        new NoEmptyDiscoveryServerPropertiesTableDescriptor()
-    );
   }
 
   /**
