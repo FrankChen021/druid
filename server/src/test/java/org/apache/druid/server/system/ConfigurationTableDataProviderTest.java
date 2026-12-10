@@ -37,6 +37,7 @@ import com.fasterxml.jackson.databind.SerializerProvider;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
+import com.google.common.collect.Iterables;
 import com.google.inject.Guice;
 import com.google.inject.Injector;
 import com.google.inject.Key;
@@ -63,6 +64,7 @@ import org.apache.druid.metadata.PasswordProvider;
 import org.apache.druid.query.DefaultQueryConfig;
 import org.apache.druid.query.SystemTableAccess;
 import org.apache.druid.query.filter.EqualityFilter;
+import org.apache.druid.query.filter.Filter;
 import org.apache.druid.query.filter.InDimFilter;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.filter.SelectorFilter;
@@ -81,8 +83,9 @@ import org.apache.druid.server.security.ResourceType;
 import org.apache.druid.server.security.SensitiveProperties;
 import org.apache.druid.server.system.table.ConfigurationTableDataProvider;
 import org.apache.druid.server.system.table.ConfigurationTableDescriptor;
-import org.apache.druid.server.system.table.SystemTableColumns;
+import org.apache.druid.server.system.table.SystemTableColumnSelection;
 import org.apache.druid.server.system.table.SystemTableRowAuthorizer;
+import org.apache.druid.server.system.table.SystemTableRowGroup;
 import org.joda.time.DateTime;
 import org.joda.time.DateTimeZone;
 import org.joda.time.Duration;
@@ -104,8 +107,8 @@ import java.util.Set;
 
 public class ConfigurationTableDataProviderTest
 {
-  private static final SystemTableColumns ALL_COLUMNS =
-      SystemTableColumns.all(ConfigurationTableDescriptor.ROW_SIGNATURE);
+  private static final SystemTableColumnSelection ALL_COLUMNS =
+      SystemTableColumnSelection.all(ConfigurationTableDescriptor.ROW_SIGNATURE);
 
   private static final AuthenticationResult AUTH = new AuthenticationResult("test", AuthConfig.ALLOW_ALL_NAME, null, null);
   private final ObjectMapper mapper = new DefaultObjectMapper();
@@ -250,19 +253,25 @@ public class ConfigurationTableDataProviderTest
 
     final Object[] withoutValues =
         find(rows(provider, columns(Set.of("property", "value_type"))), "druid.example.threads");
+    Assertions.assertEquals("int", withoutValues[5]);
+    // Columns that the query doesn't read are left null.
     Assertions.assertNull(withoutValues[9]);
     Assertions.assertNull(withoutValues[7]);
     Assertions.assertNull(withoutValues[10]);
-    Assertions.assertEquals("AVAILABLE", withoutValues[12]);
+    Assertions.assertNull(withoutValues[12]);
 
-    final Object[] withDefaults =
-        find(rows(provider, columns(Set.of("property", "default_value"))), "druid.example.threads");
-    Assertions.assertEquals("5", withDefaults[7]);
-
-    for (final String valueColumn : List.of("effective_value", "default_value", "is_changed", "status", "error_message")) {
+    // Reading any column that depends on the values reads them, and fills that column.
+    final Map<String, Object> expected = new HashMap<>();
+    expected.put("effective_value", "1");
+    expected.put("default_value", "5");
+    expected.put("is_changed", 1L);
+    expected.put("status", "AVAILABLE");
+    expected.put("error_message", null);
+    for (final Map.Entry<String, Object> entry : expected.entrySet()) {
       final Object[] withValues =
-          find(rows(provider, columns(Set.of("property", valueColumn))), "druid.example.threads");
-      Assertions.assertEquals("1", withValues[9], valueColumn);
+          find(rows(provider, columns(Set.of("property", entry.getKey()))), "druid.example.threads");
+      final int column = ConfigurationTableDescriptor.ROW_SIGNATURE.indexOf(entry.getKey());
+      Assertions.assertEquals(entry.getValue(), withValues[column], entry.getKey());
     }
   }
 
@@ -1028,21 +1037,45 @@ public class ConfigurationTableDataProviderTest
   {
     final Injector injector = injector(binder -> JsonConfigProvider.bind(binder, "druid.example", ExampleConfig.class));
     final ConfigurationTableDataProvider provider = provider(injector);
-    Assertions.assertFalse(
-        provider.getRows(List.of(new SelectorFilter("server", "other")), ALL_COLUMNS).iterator().hasNext()
-    );
-    Assertions.assertFalse(provider.getRows(
+    Assertions.assertTrue(rows(provider, List.of(new SelectorFilter("server", "other")), ALL_COLUMNS, 100).isEmpty());
+    Assertions.assertTrue(rows(
+        provider,
         List.of(new EqualityFilter("service_name", ColumnType.STRING, "broker", null)),
-        ALL_COLUMNS
-    ).iterator().hasNext());
-    Assertions.assertTrue(
-        provider.getRows(List.of(new SelectorFilter("service_name", "overlord")), ALL_COLUMNS).iterator().hasNext()
+        ALL_COLUMNS,
+        100
+    ).isEmpty());
+    Assertions.assertFalse(
+        rows(provider, List.of(new SelectorFilter("service_name", "overlord")), ALL_COLUMNS, 100).isEmpty()
     );
-    Assertions.assertTrue(
-        provider.getRows(List.of(new InDimFilter("service_name", Set.of("broker", "overlord"))), ALL_COLUMNS)
-                .iterator()
-                .hasNext()
+    Assertions.assertFalse(
+        rows(provider, List.of(new InDimFilter("service_name", Set.of("broker", "overlord"))), ALL_COLUMNS, 100)
+            .isEmpty()
     );
+  }
+
+  /**
+   * The row group is refilled for each group of rows, so rows split across small groups must equal rows read in one
+   * group, and the properties are read again on each pass.
+   */
+  @Test
+  public void testRowsSplitAcrossRowGroups()
+  {
+    properties.setProperty("druid.example.threads", "7");
+    final Injector injector = injector(binder -> JsonConfigProvider.bind(binder, "druid.example", ExampleConfig.class));
+    injector.getInstance(ExampleConfig.class);
+    final ConfigurationTableDataProvider provider = provider(injector);
+
+    final List<Object[]> expected = rows(provider, List.of(), ALL_COLUMNS, 1000);
+    Assertions.assertTrue(expected.size() > 2);
+    final List<Object[]> split = rows(provider, List.of(), ALL_COLUMNS, 2);
+    Assertions.assertEquals(expected.size(), split.size());
+    for (int i = 0; i < expected.size(); i++) {
+      Assertions.assertArrayEquals(expected.get(i), split.get(i));
+    }
+
+    final Iterable<SystemTableRowGroup> groups = provider.getRowGroups(List.of(), ALL_COLUMNS, 1000);
+    Assertions.assertEquals(1, Iterables.size(groups));
+    Assertions.assertEquals(1, Iterables.size(groups));
   }
 
   @Test
@@ -1106,16 +1139,29 @@ public class ConfigurationTableDataProviderTest
     return rows(provider, ALL_COLUMNS);
   }
 
-  private static List<Object[]> rows(final ConfigurationTableDataProvider provider, final SystemTableColumns columns)
+  private static List<Object[]> rows(
+      final ConfigurationTableDataProvider provider,
+      final SystemTableColumnSelection columns
+  )
+  {
+    return rows(provider, List.of(), columns, 100);
+  }
+
+  private static List<Object[]> rows(
+      final ConfigurationTableDataProvider provider,
+      final List<Filter> filters,
+      final SystemTableColumnSelection columns,
+      final int maxRows
+  )
   {
     final List<Object[]> rows = new ArrayList<>();
-    provider.getRows(List.of(), columns).forEach(rows::add);
+    SystemTableRowGroup.toRows(provider.getRowGroups(filters, columns, maxRows), columns).forEach(rows::add);
     return rows;
   }
 
-  private static SystemTableColumns columns(final Set<String> queriedColumns)
+  private static SystemTableColumnSelection columns(final Set<String> queriedColumns)
   {
-    return SystemTableColumns.of(ConfigurationTableDescriptor.ROW_SIGNATURE, queriedColumns, Set.of());
+    return SystemTableColumnSelection.of(ConfigurationTableDescriptor.ROW_SIGNATURE, queriedColumns, Set.of());
   }
 
   private static Object[] find(final List<Object[]> rows, final String property)

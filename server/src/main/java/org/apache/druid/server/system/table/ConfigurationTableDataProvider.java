@@ -80,9 +80,11 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
@@ -170,12 +172,32 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
   }
 
   /**
-   * Returns the configuration properties of this service.
+   * Returns the configuration properties of this service, written directly into row groups.
+   * The properties are inspected each time the result is iterated, not when this method is called.
+   */
+  @Override
+  public Iterable<SystemTableRowGroup> getRowGroups(
+      final List<Filter> filters,
+      final SystemTableColumnSelection columns,
+      final int maxRows
+  )
+  {
+    return () -> new RowGroupIterator(
+        readRows(filters, columns),
+        new SystemTableRowGroup(columns.getRowSignature(), maxRows),
+        columns,
+        node.getHostAndPortToUse(),
+        node.getServiceName(),
+        nodeRoles
+    );
+  }
+
+  /**
+   * Returns the configuration properties of this service, ordered by property and then by configuration class.
    * The effective and default values of the properties are read only if the query reads a column that depends on
    * them.
    */
-  @Override
-  public Iterable<Object[]> getRows(final List<Filter> filters, final SystemTableColumns columns)
+  private List<PropertyRow> readRows(final List<Filter> filters, final SystemTableColumnSelection columns)
   {
     // Access is checked when the query is authorized, with the descriptor's row authorizer.
     final Map<String, Set<String>> stringValues = SystemTableStringFilters.getStringValues(filters);
@@ -232,11 +254,7 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
         Comparator.comparing((PropertyRow row) -> row.property)
                   .thenComparing(row -> row.configClass, Comparator.nullsFirst(Comparator.naturalOrder()))
     );
-    final List<Object[]> result = new ArrayList<>(rows.size());
-    for (final PropertyRow row : rows) {
-      result.add(row.toArray(node, nodeRoles));
-    }
-    return result;
+    return rows;
   }
 
   /**
@@ -1479,26 +1497,132 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
       this.error = error;
     }
 
-    private Object[] toArray(final DruidNode node, final String nodeRoles)
+    /**
+     * Writes the row's read columns into a row of the row group.
+     * Every read column is written, nulls included, since the row group is refilled for each group of rows.
+     */
+    private void write(
+        final SystemTableRowGroup group,
+        final int row,
+        final SystemTableColumnSelection columns,
+        final String server,
+        final String serviceName,
+        final String nodeRoles
+    )
     {
       final boolean available = AVAILABLE.equals(status);
       final boolean showDefault = hasDefault && !redacted && !ERROR.equals(status);
-      return new Object[]{
-          node.getHostAndPortToUse(),
-          node.getServiceName(),
-          nodeRoles,
-          property,
-          configClass,
-          valueType,
-          valueSource,
-          showDefault ? defaultValue : null,
-          redacted ? null : configured,
-          available && !redacted ? effective : null,
-          available ? changed : null,
-          hidesValue || masked ? 1L : 0L,
-          status,
-          error
-      };
+      writeString(group, row, columns, ConfigurationTableDescriptor.COL_SERVER, server);
+      writeString(group, row, columns, ConfigurationTableDescriptor.COL_SERVICE_NAME, serviceName);
+      writeString(group, row, columns, ConfigurationTableDescriptor.COL_NODE_ROLES, nodeRoles);
+      writeString(group, row, columns, ConfigurationTableDescriptor.COL_PROPERTY, property);
+      writeString(group, row, columns, ConfigurationTableDescriptor.COL_CONFIG_CLASS, configClass);
+      writeString(group, row, columns, ConfigurationTableDescriptor.COL_VALUE_TYPE, valueType);
+      writeString(group, row, columns, ConfigurationTableDescriptor.COL_VALUE_SOURCE, valueSource);
+      writeString(
+          group,
+          row,
+          columns,
+          ConfigurationTableDescriptor.COL_DEFAULT_VALUE,
+          showDefault ? defaultValue : null
+      );
+      writeString(
+          group,
+          row,
+          columns,
+          ConfigurationTableDescriptor.COL_CONFIGURED_VALUE,
+          redacted ? null : configured
+      );
+      writeString(
+          group,
+          row,
+          columns,
+          ConfigurationTableDescriptor.COL_EFFECTIVE_VALUE,
+          available && !redacted ? effective : null
+      );
+      final int changedColumn = ConfigurationTableDescriptor.COL_IS_CHANGED.index;
+      if (columns.isRead(changedColumn)) {
+        if (available && changed != null) {
+          group.setLong(changedColumn, row, changed);
+        } else {
+          group.setNull(changedColumn, row);
+        }
+      }
+      final int redactedColumn = ConfigurationTableDescriptor.COL_IS_REDACTED.index;
+      if (columns.isRead(redactedColumn)) {
+        group.setLong(redactedColumn, row, hidesValue || masked ? 1L : 0L);
+      }
+      writeString(group, row, columns, ConfigurationTableDescriptor.COL_STATUS, status);
+      writeString(group, row, columns, ConfigurationTableDescriptor.COL_ERROR_MESSAGE, error);
+    }
+
+    private static void writeString(
+        final SystemTableRowGroup group,
+        final int row,
+        final SystemTableColumnSelection columns,
+        final SystemTableColumn column,
+        @Nullable final String value
+    )
+    {
+      if (columns.isRead(column.index)) {
+        group.setString(column.index, row, value);
+      }
+    }
+  }
+
+  /**
+   * Writes the rows of one pass into a row group, which is refilled for each group of rows.
+   */
+  private static class RowGroupIterator implements Iterator<SystemTableRowGroup>
+  {
+    private final List<PropertyRow> rows;
+    private final SystemTableRowGroup group;
+    private final SystemTableColumnSelection columns;
+    private final String server;
+    private final String serviceName;
+    private final String nodeRoles;
+    private int next;
+    private boolean ready;
+
+    RowGroupIterator(
+        final List<PropertyRow> rows,
+        final SystemTableRowGroup group,
+        final SystemTableColumnSelection columns,
+        final String server,
+        final String serviceName,
+        final String nodeRoles
+    )
+    {
+      this.rows = rows;
+      this.group = group;
+      this.columns = columns;
+      this.server = server;
+      this.serviceName = serviceName;
+      this.nodeRoles = nodeRoles;
+    }
+
+    @Override
+    public boolean hasNext()
+    {
+      if (!ready) {
+        int row = 0;
+        for (; row < group.capacity() && next < rows.size(); row++, next++) {
+          rows.get(next).write(group, row, columns, server, serviceName, nodeRoles);
+        }
+        group.setSize(row);
+        ready = row > 0;
+      }
+      return ready;
+    }
+
+    @Override
+    public SystemTableRowGroup next()
+    {
+      if (!hasNext()) {
+        throw new NoSuchElementException();
+      }
+      ready = false;
+      return group;
     }
   }
 }
