@@ -39,6 +39,7 @@ import org.apache.druid.sql.calcite.parser.DruidSqlAlterTable;
 import org.apache.druid.sql.calcite.parser.DruidSqlCreateTable;
 import org.apache.druid.sql.calcite.parser.DruidSqlInsert;
 import org.apache.druid.sql.calcite.parser.DruidSqlReplace;
+import org.apache.druid.sql.calcite.parser.DruidSqlShowGrants;
 import org.apache.druid.sql.calcite.run.SqlEngine;
 import org.joda.time.DateTimeZone;
 
@@ -148,6 +149,11 @@ public class DruidPlanner implements Closeable
     if (query.getKind() == SqlKind.EXPLAIN) {
       explain = (SqlExplain) query;
       query = explain.getExplicandum();
+    }
+
+    if (query instanceof DruidSqlShowGrants) {
+      // A shortcut for a query on sys.grants, which is planned, authorized and run in its place
+      query = ((DruidSqlShowGrants) query).toQuery();
     }
 
     SqlStatementHandler.HandlerContext handlerContext = new HandlerContextImpl();

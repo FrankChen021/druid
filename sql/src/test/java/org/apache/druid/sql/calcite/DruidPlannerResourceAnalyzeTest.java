@@ -263,6 +263,9 @@ public class DruidPlannerResourceAnalyzeTest extends BaseCalciteQueryTest
         PLANNER_CONFIG_AUTHORIZE_SYS_TABLES
     );
     testSysTable("SELECT * FROM sys.grants", "grants", PLANNER_CONFIG_AUTHORIZE_SYS_TABLES);
+    // SHOW GRANTS is authorized as the query on sys.grants that it is a shortcut for
+    testSysTable("SHOW GRANTS", null, PLANNER_CONFIG_DEFAULT);
+    testSysTable("SHOW GRANTS", "grants", PLANNER_CONFIG_AUTHORIZE_SYS_TABLES);
   }
 
   private void testSysTable(String sql, String name, PlannerConfig plannerConfig)

@@ -427,6 +427,16 @@ SET priority = '-2K';
 
 For other approaches to set the query context, see [Set query context](./query-context.md).
 
+## SHOW GRANTS
+
+The `SHOW GRANTS` statement lists the permissions that you hold. It takes no clauses and returns the same rows and columns as `SELECT * FROM sys.grants`. To filter or sort the permissions, or to select specific columns, query the [`sys.grants`](sql-metadata-tables.md#grants-table) table. That section also describes the columns, the permissions required to run the statement, and the Authorizers that support it.
+
+```sql
+SHOW GRANTS
+```
+
+You can't use `SHOW GRANTS` with `EXPLAIN PLAN FOR`, in a subquery, in a view definition, or with the [MSQ task engine](../multi-stage-query/index.md).
+
 ## Identifiers and literals
 
 Identifiers like datasource and column names can optionally be quoted using double quotes. To escape a double quote

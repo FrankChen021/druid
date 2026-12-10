@@ -66,6 +66,7 @@ data: {
       "org.apache.druid.sql.calcite.parser.DruidSqlInsert"
       "org.apache.druid.sql.calcite.parser.DruidSqlParserUtils"
       "org.apache.druid.sql.calcite.parser.DruidSqlPropertyAssignment"
+      "org.apache.druid.sql.calcite.parser.DruidSqlShowGrants"
       "org.apache.druid.sql.calcite.external.ExtendOperator"
       "org.apache.druid.sql.calcite.external.ParameterizeOperator"
       "org.apache.druid.sql.calcite.parser.SqlProjectionSpec"
@@ -85,6 +86,7 @@ data: {
       "PROJECTION"
       "SEALED"
       "LONG"
+      "GRANTS"
     ]
 
     nonReservedKeywordsToAdd: [
@@ -96,6 +98,7 @@ data: {
       "PROJECTION"
       "SEALED"
       "LONG"
+      "GRANTS"
     ]
 
     # List of methods for parsing custom SQL statements.
@@ -106,6 +109,7 @@ data: {
       "DruidSqlExplain()"
       "DruidSqlReplaceEof()"
       "DruidSqlAlterTable()"
+      "DruidSqlShowGrants()"
     ]
 
     # CREATE reaches DruidSqlCreateTable through Calcite's stock SqlCreate() production, which supplies the
@@ -142,6 +146,7 @@ data: {
       "common.ftl"
       "ddl.ftl"
       "explain.ftl"
+      "grants.ftl"
       "replace.ftl"
     ]
   }

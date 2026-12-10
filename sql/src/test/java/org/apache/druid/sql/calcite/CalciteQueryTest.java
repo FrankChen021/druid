@@ -121,6 +121,8 @@ import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.segment.join.JoinType;
 import org.apache.druid.segment.virtual.ExpressionVirtualColumn;
+import org.apache.druid.server.security.Action;
+import org.apache.druid.server.security.Grant;
 import org.apache.druid.sql.calcite.DecoupledTestConfig.IgnoreQueriesReason;
 import org.apache.druid.sql.calcite.DecoupledTestConfig.QuidemTestCaseReason;
 import org.apache.druid.sql.calcite.NotYetSupported.Modes;
@@ -414,6 +416,32 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
                 "WRITE"
             }
         )
+    );
+  }
+
+  @Test
+  public void testShowGrants()
+  {
+    msqIncompatible();
+    // The same rows as SELECT * FROM sys.grants. The authorizer of the tests lists the grants of the superuser only.
+    final ImmutableList.Builder<Object[]> expected = ImmutableList.builder();
+    for (final Grant grant : Grant.onAllResources(Action.values())) {
+      expected.add(
+          new Object[]{
+              CalciteTests.SUPER_USER_AUTH_RESULT.getAuthorizerName(),
+              CalciteTests.TEST_SUPERUSER_NAME,
+              grant.resourceType(),
+              grant.resourceName(),
+              grant.action().name()
+          }
+      );
+    }
+    testQuery(
+        PLANNER_CONFIG_DEFAULT,
+        "SHOW GRANTS",
+        CalciteTests.SUPER_USER_AUTH_RESULT,
+        ImmutableList.of(),
+        expected.build()
     );
   }
 

@@ -455,6 +455,8 @@ The following Authorizers support this table. With any other Authorizer, the que
 |`readOnly` in the `druid-basic-security` extension|One row for the `READ` action on each [resource type](../operations/security-user-auth.md#resource-types), with `resource_name` `.*`. A resource type that an extension uses without registering it with Druid is allowed but not listed.|
 |`allowAll`|One row for each action on each resource type, with `resource_name` `.*`. A resource type that an extension uses without registering it with Druid is allowed but not listed.|
 
+To list all your permissions, you can also use the [`SHOW GRANTS`](sql.md#show-grants) statement, which is a shortcut for `SELECT * FROM sys.grants`.
+
 For example, to list your permissions on external data, use the query
 
 ```sql
