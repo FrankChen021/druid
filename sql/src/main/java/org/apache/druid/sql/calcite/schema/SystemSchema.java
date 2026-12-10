@@ -287,6 +287,7 @@ public class SystemSchema extends AbstractTableSchema
           authenticationResult,
           SystemTableModule.isEnabled(properties)
       );
+      case SystemGrantsTable.TABLE_NAME -> new SystemGrantsTable(authorizerMapper, authenticationResult);
       case QUERIES_TABLE -> new QueriesTable(
           sqlEngineRegistryProvider,
           jsonMapper,

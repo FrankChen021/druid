@@ -25,10 +25,13 @@ import org.apache.druid.security.basic.authorization.ReadOnlyAuthorizer;
 import org.apache.druid.server.security.Access;
 import org.apache.druid.server.security.Action;
 import org.apache.druid.server.security.AuthenticationResult;
+import org.apache.druid.server.security.Grant;
 import org.apache.druid.server.security.Resource;
 import org.apache.druid.server.security.ResourceType;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 
 public class ReadOnlyAuthorizerTest
 {
@@ -85,5 +88,23 @@ public class ReadOnlyAuthorizerTest
     );
     Assertions.assertTrue(access.isAllowed());
     Assertions.assertFalse(access.getPolicy().isPresent());
+  }
+
+  @Test
+  public void testListGrants()
+  {
+    final ReadOnlyAuthorizer authorizer = new ReadOnlyAuthorizer(null);
+    final AuthenticationResult authenticationResult = new AuthenticationResult("anonymous", "anonymous", null, null);
+
+    final List<Grant> grants = authorizer.listGrants(authenticationResult).orElseThrow();
+
+    Assertions.assertEquals(ResourceType.knownTypes().size(), grants.size());
+    for (final String resourceType : ResourceType.knownTypes()) {
+      Assertions.assertTrue(grants.contains(new Grant(resourceType, ".*", Action.READ)), resourceType);
+      // What is listed is allowed, and the action that is not listed is denied
+      final Resource resource = new Resource("anyResource", resourceType);
+      Assertions.assertTrue(authorizer.authorize(authenticationResult, resource, Action.READ).isAllowed());
+      Assertions.assertFalse(authorizer.authorize(authenticationResult, resource, Action.WRITE).isAllowed());
+    }
   }
 }

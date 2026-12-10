@@ -118,6 +118,36 @@ public class BasicAuthConfigurationTest extends AbstractAuthConfigurationTest
     Assertions.assertTrue(invisible.contains("Object 'server_properties' not found within 'sys'"), invisible);
   }
 
+  /**
+   * {@code sys.grants} lists the permissions that the roles of the caller hold, and nothing of other users. With
+   * {@code druid.auth.authorizeSystemTablesDirectly}, the table isn't visible without SYSTEM_TABLE READ on it.
+   */
+  @Test
+  public void test_sysGrants_listsThePermissionsOfTheCaller()
+  {
+    final String sql = "SELECT authorizer, grantee, resource_type, resource_name, action FROM sys.grants"
+                       + " ORDER BY resource_type, resource_name";
+
+    final String grants = makeSQLQueryRequest(
+        getHttpClient(User.DATASOURCE_WITH_STATE_USER),
+        sql,
+        HttpResponseStatus.OK
+    ).getContent();
+    final String rowPrefix = getAuthorizerName() + "," + User.DATASOURCE_WITH_STATE_USER.getName() + ",";
+    Assertions.assertEquals(
+        "authorizer,grantee,resource_type,resource_name,action\n"
+        + rowPrefix + "DATASOURCE,auth_test,READ\n"
+        + rowPrefix + "STATE,.*,READ\n"
+        + rowPrefix + "SYSTEM_TABLE,.*,READ",
+        grants.trim()
+    );
+
+    final String invisible =
+        makeSQLQueryRequest(getHttpClient(User.DATASOURCE_ONLY_USER), sql, HttpResponseStatus.BAD_REQUEST)
+            .getContent();
+    Assertions.assertTrue(invisible.contains("Object 'grants' not found within 'sys'"), invisible);
+  }
+
   @Override
   protected void setupDatasourceOnlyUser()
   {
