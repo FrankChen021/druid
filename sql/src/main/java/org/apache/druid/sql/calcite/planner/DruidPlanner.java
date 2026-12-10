@@ -37,6 +37,7 @@ import org.apache.druid.server.security.Resource;
 import org.apache.druid.server.security.ResourceAction;
 import org.apache.druid.sql.calcite.parser.DruidSqlAlterTable;
 import org.apache.druid.sql.calcite.parser.DruidSqlCreateTable;
+import org.apache.druid.sql.calcite.parser.DruidSqlGrant;
 import org.apache.druid.sql.calcite.parser.DruidSqlInsert;
 import org.apache.druid.sql.calcite.parser.DruidSqlReplace;
 import org.apache.druid.sql.calcite.parser.DruidSqlShowGrants;
@@ -165,6 +166,14 @@ public class DruidPlanner implements Closeable
         throw InvalidSqlInput.exception("EXPLAIN is not supported for [%s]", query.getKind());
       }
       return createDdlHandler(handlerContext, query);
+    }
+
+    if (query instanceof DruidSqlGrant) {
+      // The grammar does not admit EXPLAIN of GRANT or REVOKE; this guards the case anyway.
+      if (explain != null) {
+        throw InvalidSqlInput.exception("EXPLAIN is not supported for [%s]", ((DruidSqlGrant) query).operationName());
+      }
+      return new GrantHandler(handlerContext, (DruidSqlGrant) query);
     }
 
     if (query.getKind() == SqlKind.INSERT) {

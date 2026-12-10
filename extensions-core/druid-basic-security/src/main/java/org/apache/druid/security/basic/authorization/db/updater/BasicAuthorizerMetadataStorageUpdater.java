@@ -57,6 +57,20 @@ public interface BasicAuthorizerMetadataStorageUpdater
 
   void setPermissions(String prefix, String roleName, List<ResourceAction> permissions);
 
+  /**
+   * Adds permissions to a role and keeps the permissions that the role already has. A permission that the role
+   * already has is not added again. Unlike reading the permissions of the role and calling {@link #setPermissions},
+   * this does not lose a concurrent change to the role.
+   */
+  void grantPermissions(String prefix, String roleName, List<ResourceAction> permissions);
+
+  /**
+   * Removes permissions from a role and keeps its other permissions. A permission that the role does not have is
+   * ignored. A permission is removed only if its resource type, resource name and action are equal to those given: a
+   * resource name is not matched as a pattern.
+   */
+  void revokePermissions(String prefix, String roleName, List<ResourceAction> permissions);
+
   Map<String, BasicAuthorizerUser> getCachedUserMap(String prefix);
 
   Map<String, BasicAuthorizerGroupMapping> getCachedGroupMappingMap(String prefix);
