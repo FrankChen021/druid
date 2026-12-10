@@ -82,18 +82,7 @@ public abstract class AuthorizerDdlHandler extends SqlStatementHandler.BaseState
   @Override
   public void validate()
   {
-    if (!handlerContext.plannerContext().featureAvailable(EngineFeature.CAN_DDL)) {
-      throw InvalidSqlInput.exception(
-          "[%s] is not supported by requested SQL engine [%s]. It executes immediately and returns no task, so it"
-          + " is available only on interactive engines",
-          operationName,
-          handlerContext.engine().name()
-      );
-    }
-    if (!handlerContext.plannerContext().getParameters().isEmpty()) {
-      throw InvalidSqlInput.exception("Dynamic parameters are not supported for [%s]", operationName);
-    }
-
+    validateEngineAndParameters(handlerContext, operationName);
     validateStatement();
 
     resourceActions = ImmutableSet.of(
@@ -140,13 +129,7 @@ public abstract class AuthorizerDdlHandler extends SqlStatementHandler.BaseState
     final PlannerContext plannerContext = handlerContext.plannerContext();
     final AuthenticationResult authenticationResult = plannerContext.getAuthenticationResult();
     final String authorizerName = authenticationResult.getAuthorizerName();
-    final Authorizer authorizer = plannerContext.getPlannerToolbox().authorizerMapper().getAuthorizer(authorizerName);
-    if (authorizer == null) {
-      // An authenticator that names an authorizer that is not configured
-      throw DruidException.forPersona(DruidException.Persona.OPERATOR)
-                          .ofCategory(DruidException.Category.RUNTIME_FAILURE)
-                          .build("No authorizer found with name[%s]", authorizerName);
-    }
+    final Authorizer authorizer = authorizerOf(plannerContext);
 
     try {
       apply(authorizer, authenticationResult);
@@ -156,6 +139,46 @@ public abstract class AuthorizerDdlHandler extends SqlStatementHandler.BaseState
                           .ofCategory(DruidException.Category.UNSUPPORTED)
                           .build("Authorizer[%s] does not support [%s]", authorizerName, operationName);
     }
+  }
+
+  /**
+   * Rejects a statement about an authorizer on an engine that runs statements as tasks, and with dynamic
+   * parameters. Such a statement is applied or answered by the service that receives it.
+   *
+   * @param operationName the name of the statement, for messages
+   */
+  static void validateEngineAndParameters(
+      final SqlStatementHandler.HandlerContext handlerContext,
+      final String operationName
+  )
+  {
+    if (!handlerContext.plannerContext().featureAvailable(EngineFeature.CAN_DDL)) {
+      throw InvalidSqlInput.exception(
+          "[%s] is not supported by requested SQL engine [%s]. It executes immediately and returns no task, so it"
+          + " is available only on interactive engines",
+          operationName,
+          handlerContext.engine().name()
+      );
+    }
+    if (!handlerContext.plannerContext().getParameters().isEmpty()) {
+      throw InvalidSqlInput.exception("Dynamic parameters are not supported for [%s]", operationName);
+    }
+  }
+
+  /**
+   * Returns the authorizer of the user who runs the statement.
+   */
+  static Authorizer authorizerOf(final PlannerContext plannerContext)
+  {
+    final String authorizerName = plannerContext.getAuthenticationResult().getAuthorizerName();
+    final Authorizer authorizer = plannerContext.getPlannerToolbox().authorizerMapper().getAuthorizer(authorizerName);
+    if (authorizer == null) {
+      // An authenticator that names an authorizer that is not configured
+      throw DruidException.forPersona(DruidException.Persona.OPERATOR)
+                          .ofCategory(DruidException.Category.RUNTIME_FAILURE)
+                          .build("No authorizer found with name[%s]", authorizerName);
+    }
+    return authorizer;
   }
 
   /**

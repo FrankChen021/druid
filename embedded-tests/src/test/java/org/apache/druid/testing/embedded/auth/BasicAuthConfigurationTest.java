@@ -259,6 +259,35 @@ public class BasicAuthConfigurationTest extends AbstractAuthConfigurationTest
     );
     awaitStatus(userClient, query, HttpResponseStatus.OK);
 
+    // The administrator can list what was set up, which the user cannot
+    final String grantsHeader = "authorizer,grantee,resource_type,resource_name,action\n";
+    Assertions.assertEquals(
+        grantsHeader + getAuthorizerName() + "," + role + ",DATASOURCE,auth_test,READ",
+        queryCsv(adminClient, "SHOW GRANTS FOR ROLE " + role)
+    );
+    Assertions.assertEquals(
+        grantsHeader + getAuthorizerName() + "," + user + ",DATASOURCE,auth_test,READ",
+        queryCsv(adminClient, "SHOW GRANTS FOR USER " + user)
+    );
+    final List<String> roles = List.of(queryCsv(adminClient, "SHOW ROLES").split("\n"));
+    Assertions.assertEquals("role_name", roles.get(0));
+    Assertions.assertTrue(roles.containsAll(List.of("admin", "druid_system", role)), roles.toString());
+    final List<String> users = List.of(queryCsv(adminClient, "SHOW USERS").split("\n"));
+    Assertions.assertEquals("user_name", users.get(0));
+    Assertions.assertTrue(users.containsAll(List.of("admin", "druid_system", user)), users.toString());
+    final String missing =
+        makeSQLQueryRequest(adminClient, "SHOW GRANTS FOR ROLE noSuchRole", HttpResponseStatus.BAD_REQUEST)
+            .getContent();
+    Assertions.assertTrue(missing.contains("Role [noSuchRole] does not exist."), missing);
+    for (final String sql : List.of(
+        "SHOW ROLES",
+        "SHOW USERS",
+        "SHOW GRANTS FOR ROLE " + role,
+        "SHOW GRANTS FOR USER " + user
+    )) {
+      makeSQLQueryRequest(userClient, sql, HttpResponseStatus.FORBIDDEN);
+    }
+
     // Taking the role from the user denies the query again
     makeSQLQueryRequest(
         adminClient,

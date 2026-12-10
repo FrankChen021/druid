@@ -184,7 +184,7 @@ Queries on the [system schema tables](../querying/sql-metadata-tables.md#system-
 
 When `druid.auth.authorizeSystemTablesDirectly` is true, users also require  `SYSTEM_TABLE` authorization on a system schema table to query it.
 
-The [`GRANT` and `REVOKE`](../querying/sql.md#grant-and-revoke) statements, the [role statements](../querying/sql.md#create-role-drop-role-grant-role-and-revoke-role), and the [user statements](../querying/sql.md#create-user-and-drop-user) require CONFIG WRITE permissions on the resource name `security`.
+The [`GRANT` and `REVOKE`](../querying/sql.md#grant-and-revoke) statements, the [role statements](../querying/sql.md#create-role-drop-role-grant-role-and-revoke-role), and the [user statements](../querying/sql.md#create-user-and-drop-user) require CONFIG WRITE permissions on the resource name `security`. The [`SHOW ROLES`, `SHOW USERS`, and `SHOW GRANTS FOR`](../querying/sql.md#show-roles-show-users-and-show-grants-for) statements require CONFIG READ permissions on it.
 
 ## Configuration propagation
 

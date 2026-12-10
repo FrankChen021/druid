@@ -24,11 +24,51 @@
 SqlNode DruidSqlShowGrants() :
 {
   final Span s;
+  final SqlNode name;
 }
 {
   <SHOW> { s = span(); } <GRANTS>
+  (
+    // The permissions of a role or of another user, for those who may read the security configuration
+    <FOR>
+    (
+      <ROLE> name = GrantRole()
+      {
+        return new DruidSqlShowSecurity(s.end(this), DruidSqlShowSecurity.Subject.GRANTS_FOR_ROLE, name);
+      }
+    |
+      <USER> name = GrantRole()
+      {
+        return new DruidSqlShowSecurity(s.end(this), DruidSqlShowSecurity.Subject.GRANTS_FOR_USER, name);
+      }
+    )
+  |
+    {
+      return new DruidSqlShowGrants(s.end(this));
+    }
+  )
+}
+
+// SHOW ROLES and SHOW USERS list the roles and the users of the authorizer of the user who runs them.
+SqlNode DruidSqlShowRoles() :
+{
+  final Span s;
+}
+{
+  <SHOW> { s = span(); } <ROLES>
   {
-    return new DruidSqlShowGrants(s.end(this));
+    return new DruidSqlShowSecurity(s.end(this), DruidSqlShowSecurity.Subject.ROLES, null);
+  }
+}
+
+SqlNode DruidSqlShowUsers() :
+{
+  final Span s;
+}
+{
+  <SHOW> { s = span(); } <USERS>
+  {
+    return new DruidSqlShowSecurity(s.end(this), DruidSqlShowSecurity.Subject.USERS, null);
   }
 }
 

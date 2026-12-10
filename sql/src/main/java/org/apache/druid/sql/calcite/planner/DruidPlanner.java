@@ -42,6 +42,7 @@ import org.apache.druid.sql.calcite.parser.DruidSqlInsert;
 import org.apache.druid.sql.calcite.parser.DruidSqlReplace;
 import org.apache.druid.sql.calcite.parser.DruidSqlSecurityDdl;
 import org.apache.druid.sql.calcite.parser.DruidSqlShowGrants;
+import org.apache.druid.sql.calcite.parser.DruidSqlShowSecurity;
 import org.apache.druid.sql.calcite.run.SqlEngine;
 import org.joda.time.DateTimeZone;
 
@@ -175,6 +176,16 @@ public class DruidPlanner implements Closeable
         throw InvalidSqlInput.exception("EXPLAIN is not supported for [%s]", ((DruidSqlGrant) query).operationName());
       }
       return new GrantHandler(handlerContext, (DruidSqlGrant) query);
+    }
+
+    if (query instanceof DruidSqlShowSecurity) {
+      if (explain != null) {
+        throw InvalidSqlInput.exception(
+            "EXPLAIN is not supported for [%s]",
+            ((DruidSqlShowSecurity) query).operationName()
+        );
+      }
+      return new ShowSecurityHandler(handlerContext, (DruidSqlShowSecurity) query);
     }
 
     if (query instanceof DruidSqlSecurityDdl) {
