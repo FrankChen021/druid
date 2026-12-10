@@ -36,12 +36,13 @@ import org.apache.druid.rpc.ServiceClient;
 import org.apache.druid.rpc.StandardRetryPolicy;
 import org.apache.druid.server.security.ResourceAction;
 
+import javax.annotation.Nullable;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
 
 /**
- * Adds permissions to a role of a basic authorizer, or removes them from it, by calling the Coordinator, which owns
+ * Changes the roles of a basic authorizer and their permissions by calling the Coordinator, which owns
  * the roles. Services other than the Coordinator hold a read-only copy of the roles that the Coordinator keeps up to
  * date, so a change takes effect on them when the Coordinator has propagated it.
  * <p>
@@ -52,12 +53,16 @@ import java.util.concurrent.ExecutionException;
 public class BasicAuthorizerPermissionClient
 {
   private static final String AUDIT_COMMENT = "Changed with a SQL statement";
+  private static final String BASE_PATH = "/druid-ext/basic-security/authorization/db";
 
   /**
    * A statement waits for the Coordinator, so a Coordinator that is not available must fail the statement quickly
    * rather than hold it for the minutes that the default policy of the Coordinator client retries for. Sending a
-   * change again is safe, as granting a permission that a role has and revoking one that it does not have change
-   * nothing.
+   * change of permissions again is safe, as granting a permission that a role has and revoking one that it does not
+   * have change nothing. The other changes are errors when they are already in place, such as creating a role that
+   * exists or taking a role from a user who does not have it. Such a statement fails with that error in the rare
+   * case that the change is sent again after the Coordinator applied it, which happens when its answer was lost or
+   * when it failed after applying the change.
    */
   private static final int MAX_ATTEMPTS = 3;
 
@@ -106,6 +111,62 @@ public class BasicAuthorizerPermissionClient
     update("revoke", authorizerName, roleName, permissions, author);
   }
 
+  /**
+   * Creates a role that has no permissions.
+   */
+  public void createRole(final String authorizerName, final String roleName, final String author)
+  {
+    send(HttpMethod.POST, rolePath(authorizerName, roleName), null, author, "create role", roleName);
+  }
+
+  /**
+   * Deletes a role, which the users who have it lose.
+   */
+  public void dropRole(final String authorizerName, final String roleName, final String author)
+  {
+    send(HttpMethod.DELETE, rolePath(authorizerName, roleName), null, author, "drop role", roleName);
+  }
+
+  /**
+   * Gives a role to a user.
+   */
+  public void grantRole(
+      final String authorizerName,
+      final String roleName,
+      final String userName,
+      final String author
+  )
+  {
+    send(
+        HttpMethod.POST,
+        userRolePath(authorizerName, userName, roleName),
+        null,
+        author,
+        "give user[" + userName + "] the role",
+        roleName
+    );
+  }
+
+  /**
+   * Takes a role from a user.
+   */
+  public void revokeRole(
+      final String authorizerName,
+      final String roleName,
+      final String userName,
+      final String author
+  )
+  {
+    send(
+        HttpMethod.DELETE,
+        userRolePath(authorizerName, userName, roleName),
+        null,
+        author,
+        "take from user[" + userName + "] the role",
+        roleName
+    );
+  }
+
   private void update(
       final String operation,
       final String authorizerName,
@@ -114,16 +175,71 @@ public class BasicAuthorizerPermissionClient
       final String author
   )
   {
-    final String path = StringUtils.format(
-        "/druid-ext/basic-security/authorization/db/%s/roles/%s/permissions/%s",
-        StringUtils.urlEncode(authorizerName),
-        StringUtils.urlEncode(roleName),
-        operation
+    send(
+        HttpMethod.POST,
+        rolePath(authorizerName, roleName) + "/permissions/" + operation,
+        permissions,
+        author,
+        operation + " permissions of role",
+        roleName
     );
-    final RequestBuilder request = new RequestBuilder(HttpMethod.POST, path)
-        .jsonContent(jsonMapper, permissions)
+  }
+
+  private static String rolePath(final String authorizerName, final String roleName)
+  {
+    return StringUtils.format(
+        "%s/%s/roles/%s",
+        BASE_PATH,
+        pathSegment(authorizerName),
+        pathSegment(roleName)
+    );
+  }
+
+  private static String userRolePath(final String authorizerName, final String userName, final String roleName)
+  {
+    return StringUtils.format(
+        "%s/%s/users/%s/roles/%s",
+        BASE_PATH,
+        pathSegment(authorizerName),
+        pathSegment(userName),
+        pathSegment(roleName)
+    );
+  }
+
+  /**
+   * Returns a name as a segment of a path. The names {@code .} and {@code ..} are rejected, because as segments
+   * they would point the request at another path, and with it at another operation, than the one that was asked for.
+   */
+  private static String pathSegment(final String name)
+  {
+    if (".".equals(name) || "..".equals(name)) {
+      throw InvalidInput.exception("The name [%s] cannot be used in a statement", name);
+    }
+    return StringUtils.urlEncode(name);
+  }
+
+  /**
+   * Sends a change to the Coordinator and waits for it to be applied.
+   *
+   * @param content   the JSON content of the request, if it has any
+   * @param operation what the request does, for messages, such as "create role"
+   * @param name      the name of what the request changes, for messages
+   */
+  private void send(
+      final HttpMethod method,
+      final String path,
+      @Nullable final Object content,
+      final String author,
+      final String operation,
+      final String name
+  )
+  {
+    final RequestBuilder request = new RequestBuilder(method, path)
         .header(AuditManager.X_DRUID_AUTHOR, author)
         .header(AuditManager.X_DRUID_COMMENT, AUDIT_COMMENT);
+    if (content != null) {
+      request.jsonContent(jsonMapper, content);
+    }
 
     try {
       coordinatorClient.request(request, new BytesFullResponseHandler());
@@ -132,18 +248,19 @@ public class BasicAuthorizerPermissionClient
       Thread.currentThread().interrupt();
       throw DruidException.forPersona(DruidException.Persona.USER)
                           .ofCategory(DruidException.Category.CANCELED)
-                          .build(e, "Interrupted while changing the permissions of role[%s]", roleName);
+                          .build(e, "Interrupted while trying to %s[%s]", operation, name);
     }
     catch (ExecutionException e) {
       if (e.getCause() instanceof HttpResponseException httpException) {
-        throw translate(httpException, operation, roleName);
+        throw translate(httpException, operation, name);
       }
       throw DruidException.forPersona(DruidException.Persona.OPERATOR)
                           .ofCategory(DruidException.Category.RUNTIME_FAILURE)
                           .build(
                               e.getCause(),
-                              "Could not change the permissions of role[%s] on the Coordinator: %s",
-                              roleName,
+                              "Could not %s[%s] on the Coordinator: %s",
+                              operation,
+                              name,
                               e.getCause() == null ? e.getMessage() : e.getCause().getMessage()
                           );
     }
@@ -152,7 +269,7 @@ public class BasicAuthorizerPermissionClient
   private DruidException translate(
       final HttpResponseException httpException,
       final String operation,
-      final String roleName
+      final String name
   )
   {
     final HttpResponseStatus status = httpException.getResponse().getStatus();
@@ -162,24 +279,25 @@ public class BasicAuthorizerPermissionClient
       return InvalidInput.exception("%s", errorMessage(httpException.getResponse().getContent()));
     }
     if (HttpResponseStatus.NOT_FOUND.equals(status)) {
-      // An authorizer that the Coordinator does not have, or a Coordinator of a version that cannot add or remove
-      // single permissions, such as during a rolling upgrade.
+      // A Coordinator that does not have the endpoint: one of a version that cannot add or remove single
+      // permissions, such as during a rolling upgrade, or one that does not load the extension.
       return DruidException.forPersona(DruidException.Persona.OPERATOR)
                            .ofCategory(DruidException.Category.UNSUPPORTED)
                            .build(
                                httpException,
-                               "The Coordinator cannot %s permissions of role[%s]. It may run a version that does"
-                               + " not support it, or not have the authorizer configured.",
+                               "The Coordinator cannot %s[%s]. It may run a version that does not support it, or"
+                               + " not have the security extension loaded.",
                                operation,
-                               roleName
+                               name
                            );
     }
     return DruidException.forPersona(DruidException.Persona.OPERATOR)
                          .ofCategory(DruidException.Category.RUNTIME_FAILURE)
                          .build(
                              httpException,
-                             "Could not change the permissions of role[%s] on the Coordinator: %s",
-                             roleName,
+                             "Could not %s[%s] on the Coordinator: %s",
+                             operation,
+                             name,
                              httpException.getMessage()
                          );
   }

@@ -467,8 +467,46 @@ These statements have the following requirements and limitations:
 
 - You need `WRITE` permission on the `CONFIG` resource `security`, which is the permission required to change permissions through the API of the Authorizer.
 - Only the `basic` Authorizer of the [`druid-basic-security`](../development/extensions-core/druid-basic-security.md) extension supports them. With any other Authorizer, the statements fail. The Coordinator applies the change and propagates it to the other services, so it can take a few seconds to be in effect. The change is recorded in the audit log with you as the author.
-- You can grant permissions to roles only, not to users. To create roles or to assign them to users, use the API of the Authorizer.
+- You can grant permissions to roles only, not to users. To give users the permissions, give them the role with [`GRANT ROLE`](#create-role-drop-role-grant-role-and-revoke-role).
 - You can't use these statements with `EXPLAIN PLAN FOR`, with dynamic parameters, or with the [MSQ task engine](../multi-stage-query/index.md).
+
+## CREATE ROLE, DROP ROLE, GRANT ROLE, and REVOKE ROLE
+
+These statements create and delete the roles of the Authorizer that authorizes you, and give roles to users. They return no rows.
+
+```sql
+CREATE ROLE role
+DROP ROLE role
+GRANT ROLE role TO USER user_name
+REVOKE ROLE role FROM USER user_name
+```
+
+- `CREATE ROLE` creates a role that has no permissions. Add permissions to it with [`GRANT`](#grant-and-revoke).
+- `DROP ROLE` deletes a role. The users and LDAP group mappings that have the role lose its permissions.
+- `GRANT ROLE` gives a role to a user, who then holds the permissions of the role. `REVOKE ROLE` takes the role from the user.
+- Write a role name or user name that isn't a valid identifier, such as a name with a dash, as a string literal: `GRANT ROLE 'data-team' TO USER 'alice@example.com'`.
+
+For example, to let the user `alice` read the datasources whose names start with `wiki`:
+
+```sql
+CREATE ROLE analyst
+```
+
+```sql
+GRANT READ ON DATASOURCE 'wiki.*' TO ROLE analyst
+```
+
+```sql
+GRANT ROLE analyst TO USER alice
+```
+
+The statements fail if what they ask for is already in place or can't be done: creating a role that exists, deleting a role that doesn't exist, giving a user a role that the user already has, or naming a role or user that doesn't exist.
+
+These statements have the same requirements and limitations as [`GRANT` and `REVOKE`](#grant-and-revoke): you need `WRITE` permission on the `CONFIG` resource `security`, only the `basic` Authorizer supports them, the change can take a few seconds to be in effect, and you can't use them with `EXPLAIN PLAN FOR`, with dynamic parameters, or with the MSQ task engine. In addition:
+
+- The user must be known to the Authorizer. To add users, use the API of the Authorizer.
+- You can give roles to users only. To give a role to the members of an LDAP group, use the group mapping API of the Authorizer.
+- You can't delete the built-in roles `admin` and `druid_system` or take them from the users of the same names, because Druid services depend on them. The API of the Authorizer has no such restriction.
 
 ## Identifiers and literals
 

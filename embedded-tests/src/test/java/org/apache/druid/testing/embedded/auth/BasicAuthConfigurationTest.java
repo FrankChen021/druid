@@ -208,6 +208,70 @@ public class BasicAuthConfigurationTest extends AbstractAuthConfigurationTest
   }
 
   /**
+   * An administrator creates a role, grants it a permission and gives it to a user, all with statements, and the
+   * user can then run a query that was denied before. Taking the role from the user, or deleting it, denies the
+   * query again.
+   */
+  @Test
+  public void test_roleStatements_giveAndTakeTheAccessOfAUser()
+  {
+    final String user = "roleTestUser";
+    final String role = "roleTestRole";
+    postAsAdmin(null, "/authentication/db/basic/users/%s", user);
+    postAsAdmin(
+        new BasicAuthenticatorCredentialUpdate("helloworld", 5000),
+        "/authentication/db/basic/users/%s/credentials",
+        user
+    );
+    postAsAdmin(null, "/authorization/db/basic/users/%s", user);
+    final HttpClient userClient = new CredentialedHttpClient(new BasicCredentials(user, "helloworld"), httpClient);
+    final HttpClient adminClient = getHttpClient(User.ADMIN);
+    final String query = "SELECT COUNT(*) FROM auth_test";
+
+    // A user who may not change the security configuration cannot create a role
+    makeSQLQueryRequest(userClient, "CREATE ROLE " + role, HttpResponseStatus.FORBIDDEN);
+
+    // A role with the permission does not let the user run the query until the user has the role
+    makeSQLQueryRequest(adminClient, "CREATE ROLE " + role, HttpResponseStatus.OK);
+    makeSQLQueryRequest(
+        adminClient,
+        StringUtils.format("GRANT READ ON DATASOURCE 'auth_test' TO ROLE %s", role),
+        HttpResponseStatus.OK
+    );
+    assertDatasourceIsHidden(userClient, query);
+
+    makeSQLQueryRequest(
+        adminClient,
+        StringUtils.format("GRANT ROLE %s TO USER %s", role, user),
+        HttpResponseStatus.OK
+    );
+    awaitStatus(userClient, query, HttpResponseStatus.OK);
+
+    // Taking the role from the user denies the query again
+    makeSQLQueryRequest(
+        adminClient,
+        StringUtils.format("REVOKE ROLE %s FROM USER %s", role, user),
+        HttpResponseStatus.OK
+    );
+    awaitStatus(userClient, query, HttpResponseStatus.BAD_REQUEST);
+    assertDatasourceIsHidden(userClient, query);
+
+    // So does deleting the role that the user has
+    makeSQLQueryRequest(
+        adminClient,
+        StringUtils.format("GRANT ROLE %s TO USER %s", role, user),
+        HttpResponseStatus.OK
+    );
+    awaitStatus(userClient, query, HttpResponseStatus.OK);
+    final String exists =
+        makeSQLQueryRequest(adminClient, "CREATE ROLE " + role, HttpResponseStatus.BAD_REQUEST).getContent();
+    Assertions.assertTrue(exists.contains("Role [" + role + "] already exists."), exists);
+    makeSQLQueryRequest(adminClient, "DROP ROLE " + role, HttpResponseStatus.OK);
+    awaitStatus(userClient, query, HttpResponseStatus.BAD_REQUEST);
+    assertDatasourceIsHidden(userClient, query);
+  }
+
+  /**
    * Asserts that the query fails as it does for a datasource that does not exist, which is how the Broker denies a
    * SQL query on a datasource that the user may not read.
    */

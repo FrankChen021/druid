@@ -23,8 +23,10 @@ import com.fasterxml.jackson.annotation.JacksonInject;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonTypeName;
+import org.apache.druid.error.InvalidInput;
 import org.apache.druid.java.util.common.IAE;
 import org.apache.druid.security.basic.BasicAuthDBConfig;
+import org.apache.druid.security.basic.BasicAuthUtils;
 import org.apache.druid.security.basic.authorization.db.cache.BasicAuthorizerCacheManager;
 import org.apache.druid.security.basic.authorization.entity.BasicAuthorizerPermission;
 import org.apache.druid.security.basic.authorization.entity.BasicAuthorizerRole;
@@ -210,6 +212,66 @@ public class BasicRoleBasedAuthorizer implements Authorizer
   public void revoke(AuthenticationResult grantor, String roleName, List<Grant> grants)
   {
     permissionClient().revoke(name, roleName, toResourceActions(grants), grantor.getIdentity());
+  }
+
+  /**
+   * Creates a role by calling the Coordinator. Like the other changes of roles, it is in effect on this service once
+   * the Coordinator has propagated it.
+   */
+  @Override
+  public void createRole(AuthenticationResult grantor, String roleName)
+  {
+    permissionClient().createRole(name, roleName, grantor.getIdentity());
+  }
+
+  /**
+   * Deletes a role by calling the Coordinator. The roles that the authorizer sets up for the administrator and for
+   * the services are kept, see {@link #rejectBuiltIn}.
+   */
+  @Override
+  public void dropRole(AuthenticationResult grantor, String roleName)
+  {
+    rejectBuiltIn("role", roleName);
+    permissionClient().dropRole(name, roleName, grantor.getIdentity());
+  }
+
+  /**
+   * Gives a role to a user by calling the Coordinator. The user must be known to this authorizer.
+   */
+  @Override
+  public void grantRole(AuthenticationResult grantor, String roleName, String userName)
+  {
+    permissionClient().grantRole(name, roleName, userName, grantor.getIdentity());
+  }
+
+  /**
+   * Takes a role from a user by calling the Coordinator. The administrator and the services keep the roles that the
+   * authorizer sets up for them, see {@link #rejectBuiltIn}.
+   */
+  @Override
+  public void revokeRole(AuthenticationResult grantor, String roleName, String userName)
+  {
+    if (roleName.equals(userName)) {
+      rejectBuiltIn("role of user", roleName);
+    }
+    permissionClient().revokeRole(name, roleName, userName, grantor.getIdentity());
+  }
+
+  /**
+   * Rejects a statement that would take away what the authorizer sets up when it starts: the administrator and
+   * the internal user of the services, each with a role of the same name. Without the internal role, the services
+   * cannot talk to each other, which includes the calls that statements make, so that no statement could undo it.
+   * The API of the authorizer has no such guard, and remains the way to do this on purpose.
+   */
+  private static void rejectBuiltIn(final String what, final String builtInName)
+  {
+    if (BasicAuthUtils.ADMIN_NAME.equals(builtInName) || BasicAuthUtils.INTERNAL_USER_NAME.equals(builtInName)) {
+      throw InvalidInput.exception(
+          "The built-in %s [%s] cannot be removed with a statement. Use the API of the authorizer",
+          what,
+          builtInName
+      );
+    }
   }
 
   private BasicAuthorizerPermissionClient permissionClient()
