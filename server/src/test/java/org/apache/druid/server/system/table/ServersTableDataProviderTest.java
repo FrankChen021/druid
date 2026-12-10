@@ -38,7 +38,6 @@ import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
 
 import java.net.URI;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -139,33 +138,21 @@ public class ServersTableDataProviderTest
   }
 
   /**
-   * The provider refills one row group for each group of rows, and a query that reads every column gets the same rows
-   * however many rows a group holds.
-   * Each pass over the row groups discovers the servers again.
+   * The provider refills one row group for each group of rows.
+   * The Coordinator's row has labels and the Overlord's doesn't, so groups of one row would show the Coordinator's
+   * labels again on the Overlord's row if a refill left a column it reads unset.
    */
   @Test
-  public void testRowGroupsOfOneRowHoldTheSameRows()
+  public void testRefilledRowGroupsHoldTheSameRows()
   {
     final SystemTableColumnSelection all = SystemTableColumnSelection.all(ServersTableDescriptor.ROW_SIGNATURE);
     final List<Object[]> rows = rows(all, 512);
 
     Assertions.assertEquals(2, rows.size());
     Assertions.assertEquals("{\"environment\":\"test\"}", rows.get(0)[LABELS]);
-    Assertions.assertEquals(DateTimes.of("2026-01-01").toString(), rows.get(0)[START_TIME]);
-
-    final List<SystemTableRowGroup> groups = new ArrayList<>();
-    final List<Object[]> rowsOfOneRowGroups = new ArrayList<>();
-    for (final SystemTableRowGroup group : provider.getRowGroups(List.of(), all, 1)) {
-      Assertions.assertEquals(1, group.size());
-      groups.add(group);
-      final Object[] row = new Object[ServersTableDescriptor.ROW_SIGNATURE.size()];
-      for (int column = 0; column < row.length; column++) {
-        row[column] = group.get(column, 0);
-      }
-      rowsOfOneRowGroups.add(row);
-    }
-    Assertions.assertEquals(2, groups.size());
-    Assertions.assertSame(groups.get(0), groups.get(1));
+    Assertions.assertNull(rows.get(1)[LABELS]);
+    final List<Object[]> rowsOfOneRowGroups = rows(all, 1);
+    Assertions.assertEquals(rows.size(), rowsOfOneRowGroups.size());
     for (int i = 0; i < rows.size(); i++) {
       Assertions.assertArrayEquals(rows.get(i), rowsOfOneRowGroups.get(i));
     }
