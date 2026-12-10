@@ -31,3 +31,87 @@ SqlNode DruidSqlShowGrants() :
     return new DruidSqlShowGrants(s.end(this));
   }
 }
+
+// GRANT and REVOKE change the permissions of a role of the authorizer of the user who runs them:
+//
+//   GRANT action [, action ]* ON resourceType 'resourceName' TO ROLE role
+//   REVOKE action [, action ]* ON resourceType 'resourceName' FROM ROLE role
+//
+// The resource name is a string literal, because it is a name pattern in the syntax of the authorizer rather than the
+// name of a table.
+SqlNode DruidSqlGrant() :
+{
+  final Span s;
+  final SqlNodeList actions;
+  final SqlIdentifier resourceType;
+  final SqlNode resourceName;
+  final SqlNode role;
+}
+{
+  <GRANT> { s = span(); }
+  actions = GrantActionList()
+  <ON> resourceType = GrantResourceType()
+  resourceName = StringLiteral()
+  <TO> <ROLE> role = GrantRole()
+  {
+    return new DruidSqlGrant(s.end(this), false, actions, resourceType, resourceName, role);
+  }
+}
+
+SqlNode DruidSqlRevoke() :
+{
+  final Span s;
+  final SqlNodeList actions;
+  final SqlIdentifier resourceType;
+  final SqlNode resourceName;
+  final SqlNode role;
+}
+{
+  <REVOKE> { s = span(); }
+  actions = GrantActionList()
+  <ON> resourceType = GrantResourceType()
+  resourceName = StringLiteral()
+  <FROM> <ROLE> role = GrantRole()
+  {
+    return new DruidSqlGrant(s.end(this), true, actions, resourceType, resourceName, role);
+  }
+}
+
+SqlNodeList GrantActionList() :
+{
+  final Span s;
+  final List<SqlNode> actions = new ArrayList<SqlNode>();
+  SqlIdentifier action;
+}
+{
+  action = SimpleIdentifier() { s = span(); actions.add(action); }
+  (
+    <COMMA> action = SimpleIdentifier() { actions.add(action); }
+  )*
+  {
+    return new SqlNodeList(actions, s.end(this));
+  }
+}
+
+// A resource type is an identifier. EXTERNAL is a reserved keyword and also a resource type, so it is accepted here
+// without quotes.
+SqlIdentifier GrantResourceType() :
+{
+  final SqlIdentifier resourceType;
+}
+{
+  resourceType = SimpleIdentifier() { return resourceType; }
+|
+  <EXTERNAL> { return new SqlIdentifier("EXTERNAL", getPos()); }
+}
+
+// A role name that is not a valid identifier, such as one with a dash, can be given as a string literal.
+SqlNode GrantRole() :
+{
+  final SqlNode role;
+}
+{
+  role = SimpleIdentifier() { return role; }
+|
+  role = StringLiteral() { return role; }
+}

@@ -148,6 +148,106 @@ public class BasicAuthConfigurationTest extends AbstractAuthConfigurationTest
     Assertions.assertTrue(invisible.contains("Object 'grants' not found within 'sys'"), invisible);
   }
 
+  /**
+   * An administrator grants a permission with a GRANT statement, the user who has the role can then run a query that
+   * was denied before, and after a REVOKE statement the query is denied again. The statements go from the Broker to
+   * the Coordinator, which changes the role and propagates the change to the Broker.
+   */
+  @Test
+  public void test_grantAndRevoke_allowAndDenyTheQueriesOfAUser()
+  {
+    final String user = "grantTestUser";
+    final String role = user + "Role";
+    final HttpClient userClient = createUserWithClient(
+        user,
+        List.of(new ResourceAction(new Resource(".*", ResourceType.SYSTEM_TABLE), Action.READ))
+    );
+    final HttpClient adminClient = getHttpClient(User.ADMIN);
+    final String query = "SELECT COUNT(*) FROM auth_test";
+    final String grantsQuery = "SELECT resource_type, resource_name, action FROM sys.grants"
+                               + " WHERE resource_type = 'DATASOURCE'";
+    final String grantsHeader = "resource_type,resource_name,action";
+
+    // Before the grant, the user cannot read the datasource, and cannot grant the permission to their own role
+    assertDatasourceIsHidden(userClient, query);
+    Assertions.assertEquals(grantsHeader, queryCsv(userClient, grantsQuery));
+    makeSQLQueryRequest(
+        userClient,
+        StringUtils.format("GRANT READ ON DATASOURCE 'auth_test' TO ROLE %s", role),
+        HttpResponseStatus.FORBIDDEN
+    );
+    assertDatasourceIsHidden(userClient, query);
+
+    // The administrator grants the permission, and the user can run the query
+    makeSQLQueryRequest(
+        adminClient,
+        StringUtils.format("GRANT READ ON DATASOURCE 'auth_test' TO ROLE %s", role),
+        HttpResponseStatus.OK
+    );
+    awaitStatus(userClient, query, HttpResponseStatus.OK);
+    Assertions.assertEquals(queryCsv(adminClient, query), queryCsv(userClient, query));
+    Assertions.assertEquals(grantsHeader + "\nDATASOURCE,auth_test,READ", queryCsv(userClient, grantsQuery));
+
+    // The administrator revokes the permission, and the query is denied again
+    makeSQLQueryRequest(
+        adminClient,
+        StringUtils.format("REVOKE READ ON DATASOURCE 'auth_test' FROM ROLE %s", role),
+        HttpResponseStatus.OK
+    );
+    awaitStatus(userClient, query, HttpResponseStatus.BAD_REQUEST);
+    assertDatasourceIsHidden(userClient, query);
+    Assertions.assertEquals(grantsHeader, queryCsv(userClient, grantsQuery));
+
+    // An error of the Coordinator reaches the administrator as an error of the statement
+    final String invalid = makeSQLQueryRequest(
+        adminClient,
+        "GRANT READ ON DATASOURCE 'auth_test' TO ROLE noSuchRole",
+        HttpResponseStatus.BAD_REQUEST
+    ).getContent();
+    Assertions.assertTrue(invalid.contains("Role [noSuchRole] does not exist."), invalid);
+  }
+
+  /**
+   * Asserts that the query fails as it does for a datasource that does not exist, which is how the Broker denies a
+   * SQL query on a datasource that the user may not read.
+   */
+  private void assertDatasourceIsHidden(final HttpClient client, final String sql)
+  {
+    final String error = makeSQLQueryRequest(client, sql, HttpResponseStatus.BAD_REQUEST).getContent();
+    Assertions.assertTrue(error.contains("Object 'auth_test' not found"), error);
+  }
+
+  private String queryCsv(final HttpClient client, final String sql)
+  {
+    return makeSQLQueryRequest(client, sql, HttpResponseStatus.OK).getContent().trim();
+  }
+
+  /**
+   * Waits until a query gets the given status, which is when the Broker has the change of permissions that the
+   * Coordinator propagates to it.
+   */
+  private void awaitStatus(final HttpClient client, final String sql, final HttpResponseStatus expected)
+  {
+    for (int attempt = 0; attempt < 100; attempt++) {
+      try {
+        makeSQLQueryRequest(client, sql, expected);
+        return;
+      }
+      catch (RuntimeException e) {
+        // Not yet the expected status
+      }
+      try {
+        Thread.sleep(100);
+      }
+      catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new RuntimeException(e);
+      }
+    }
+    // Fails with the status and content of the response
+    makeSQLQueryRequest(client, sql, expected);
+  }
+
   @Override
   protected void setupDatasourceOnlyUser()
   {

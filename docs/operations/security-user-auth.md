@@ -184,6 +184,8 @@ Queries on the [system schema tables](../querying/sql-metadata-tables.md#system-
 
 When `druid.auth.authorizeSystemTablesDirectly` is true, users also require  `SYSTEM_TABLE` authorization on a system schema table to query it.
 
+The [`GRANT` and `REVOKE`](../querying/sql.md#grant-and-revoke) statements require CONFIG WRITE permissions on the resource name `security`.
+
 ## Configuration propagation
 
 To prevent excessive load on the Coordinator, the Authenticator and Authorizer user/role Druid metadata store state is cached on each Druid process.

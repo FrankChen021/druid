@@ -71,4 +71,36 @@ public interface Authorizer
   {
     return Optional.empty();
   }
+
+  /**
+   * Adds permissions to a role of this authorizer, for the SQL {@code GRANT} statement. The caller has already
+   * checked that {@code grantor} may change the security configuration. Granting a permission that the role already
+   * has is not an error.
+   * <p>
+   * The default implementation is for authorizers that have no roles or cannot change their permissions.
+   *
+   * @param grantor  The authentication result of the user who grants the permissions, for auditing
+   * @param roleName The role that gets the permissions
+   * @param grants   The permissions to add. The resource name of a grant is a name or a name pattern in the syntax of
+   *                 this authorizer, as in the grants that {@link #listGrants} returns.
+   * @throws UnsupportedOperationException if this authorizer does not support granting permissions
+   */
+  default void grant(AuthenticationResult grantor, String roleName, List<Grant> grants)
+  {
+    throw new UnsupportedOperationException("grant");
+  }
+
+  /**
+   * Removes permissions from a role of this authorizer, for the SQL {@code REVOKE} statement. The counterpart of
+   * {@link #grant}. Revoking a permission that the role does not have is not an error.
+   *
+   * @param grantor  The authentication result of the user who revokes the permissions, for auditing
+   * @param roleName The role that loses the permissions
+   * @param grants   The permissions to remove
+   * @throws UnsupportedOperationException if this authorizer does not support revoking permissions
+   */
+  default void revoke(AuthenticationResult grantor, String roleName, List<Grant> grants)
+  {
+    throw new UnsupportedOperationException("revoke");
+  }
 }

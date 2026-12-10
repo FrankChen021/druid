@@ -555,6 +555,82 @@ public class BasicAuthorizerResource
   }
 
   /**
+   * Add permissions to a role, keeping the permissions that the role already has.
+   *
+   * @param req         HTTP request
+   * @param roleName    Name of role
+   * @param permissions Permissions to add
+   *
+   * @return OK response. 400 error if role doesn't exist, the list is empty or any permission entry is malformed.
+   */
+  @POST
+  @Path("/db/{authorizerName}/roles/{roleName}/permissions/grant")
+  @Produces(MediaType.APPLICATION_JSON)
+  @Consumes(MediaType.APPLICATION_JSON)
+  @ResourceFilters(BasicSecurityResourceFilter.class)
+  public Response grantRolePermissions(
+      @Context HttpServletRequest req,
+      @PathParam("authorizerName") final String authorizerName,
+      @PathParam("roleName") String roleName,
+      List<ResourceAction> permissions
+  )
+  {
+    authValidator.validateAuthorizerName(authorizerName);
+
+    final Response validationResponse = validatePermissionsToChange(permissions);
+    if (validationResponse != null) {
+      return validationResponse;
+    }
+
+    final Response response = resourceHandler.grantRolePermissions(authorizerName, roleName, permissions);
+    performAuditIfSuccess(authorizerName, req, response, "Grant permissions[%s] to role[%s]", permissions, roleName);
+
+    return response;
+  }
+
+  /**
+   * Remove permissions from a role, keeping its other permissions. A permission that the role doesn't have is
+   * ignored.
+   *
+   * @param req         HTTP request
+   * @param roleName    Name of role
+   * @param permissions Permissions to remove
+   *
+   * @return OK response. 400 error if role doesn't exist, the list is empty or any permission entry is malformed.
+   */
+  @POST
+  @Path("/db/{authorizerName}/roles/{roleName}/permissions/revoke")
+  @Produces(MediaType.APPLICATION_JSON)
+  @Consumes(MediaType.APPLICATION_JSON)
+  @ResourceFilters(BasicSecurityResourceFilter.class)
+  public Response revokeRolePermissions(
+      @Context HttpServletRequest req,
+      @PathParam("authorizerName") final String authorizerName,
+      @PathParam("roleName") String roleName,
+      List<ResourceAction> permissions
+  )
+  {
+    authValidator.validateAuthorizerName(authorizerName);
+
+    final Response validationResponse = validatePermissionsToChange(permissions);
+    if (validationResponse != null) {
+      return validationResponse;
+    }
+
+    final Response response = resourceHandler.revokeRolePermissions(authorizerName, roleName, permissions);
+    performAuditIfSuccess(
+        authorizerName,
+        req,
+        response,
+        "Revoke permissions[%s] from role[%s]",
+        permissions,
+        roleName
+    );
+
+    return response;
+  }
+
+  /**
    * Get the permissions of a role.
    *
    * <p>By default, the response wraps each permission in a {@code BasicAuthorizerPermission} object that includes
@@ -604,6 +680,20 @@ public class BasicAuthorizerResource
       }
     }
     return null;
+  }
+
+  /**
+   * Like {@link #validatePermissions}, for the endpoints that add or remove permissions, where a missing or empty
+   * list has no meaning.
+   */
+  private static Response validatePermissionsToChange(final List<ResourceAction> permissions)
+  {
+    if (permissions == null || permissions.isEmpty()) {
+      return Response.status(Response.Status.BAD_REQUEST)
+                     .entity(ImmutableMap.of("error", "At least one permission is required."))
+                     .build();
+    }
+    return validatePermissions(permissions);
   }
 
   private static String findValidationError(final ResourceAction entry, final int index)

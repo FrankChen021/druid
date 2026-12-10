@@ -36,6 +36,8 @@ import org.apache.druid.server.security.Grant;
 import org.apache.druid.server.security.Resource;
 import org.apache.druid.server.security.ResourceAction;
 
+import javax.annotation.Nullable;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -53,10 +55,40 @@ public class BasicRoleBasedAuthorizer implements Authorizer
   private final String name;
   private final BasicAuthDBConfig dbConfig;
   private final RoleProvider roleProvider;
+  @Nullable
+  private final BasicAuthorizerPermissionClient permissionClient;
+
+  /**
+   * Creates an authorizer that cannot change the permissions of roles, see {@link #grant} and {@link #revoke}.
+   */
+  public BasicRoleBasedAuthorizer(
+      BasicAuthorizerCacheManager cacheManager,
+      String name,
+      String initialAdminUser,
+      String initialAdminRole,
+      String initialAdminGroupMapping,
+      Boolean enableCacheNotifications,
+      Long cacheNotificationTimeout,
+      RoleProvider roleProvider
+  )
+  {
+    this(
+        cacheManager,
+        null,
+        name,
+        initialAdminUser,
+        initialAdminRole,
+        initialAdminGroupMapping,
+        enableCacheNotifications,
+        cacheNotificationTimeout,
+        roleProvider
+    );
+  }
 
   @JsonCreator
   public BasicRoleBasedAuthorizer(
       @JacksonInject BasicAuthorizerCacheManager cacheManager,
+      @JacksonInject @Nullable BasicAuthorizerPermissionClient permissionClient,
       @JsonProperty("name") String name,
       @JsonProperty("initialAdminUser") String initialAdminUser,
       @JsonProperty("initialAdminRole") String initialAdminRole,
@@ -67,6 +99,7 @@ public class BasicRoleBasedAuthorizer implements Authorizer
   )
   {
     this.name = name;
+    this.permissionClient = permissionClient;
     this.dbConfig = new BasicAuthDBConfig(
         null,
         null,
@@ -156,6 +189,46 @@ public class BasicRoleBasedAuthorizer implements Authorizer
       }
     }
     return Optional.of(List.copyOf(grants));
+  }
+
+  /**
+   * Adds permissions to a role by calling the Coordinator, which owns the roles. The resource name of a grant is a
+   * regular expression that must match the whole name of a resource. The permissions are in effect on this service
+   * once the Coordinator has propagated the change to it.
+   */
+  @Override
+  public void grant(AuthenticationResult grantor, String roleName, List<Grant> grants)
+  {
+    permissionClient().grant(name, roleName, toResourceActions(grants), grantor.getIdentity());
+  }
+
+  /**
+   * Removes permissions from a role by calling the Coordinator. A permission is removed if its resource type,
+   * resource name and action are equal to those of a grant: the resource name is not matched as a pattern.
+   */
+  @Override
+  public void revoke(AuthenticationResult grantor, String roleName, List<Grant> grants)
+  {
+    permissionClient().revoke(name, roleName, toResourceActions(grants), grantor.getIdentity());
+  }
+
+  private BasicAuthorizerPermissionClient permissionClient()
+  {
+    if (permissionClient == null) {
+      throw new UnsupportedOperationException("No client to change permissions");
+    }
+    return permissionClient;
+  }
+
+  private static List<ResourceAction> toResourceActions(List<Grant> grants)
+  {
+    final List<ResourceAction> resourceActions = new ArrayList<>();
+    for (final Grant grant : grants) {
+      resourceActions.add(
+          new ResourceAction(new Resource(grant.resourceName(), grant.resourceType()), grant.action())
+      );
+    }
+    return resourceActions;
   }
 
   private boolean permissionCheck(Resource resource, Action action, BasicAuthorizerPermission permission)

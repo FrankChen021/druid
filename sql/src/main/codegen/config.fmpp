@@ -63,6 +63,7 @@ data: {
       "org.apache.druid.sql.calcite.parser.DruidSqlAlterTable"
       "org.apache.druid.sql.calcite.parser.DruidSqlColumnDeclaration"
       "org.apache.druid.sql.calcite.parser.DruidSqlCreateTable"
+      "org.apache.druid.sql.calcite.parser.DruidSqlGrant"
       "org.apache.druid.sql.calcite.parser.DruidSqlInsert"
       "org.apache.druid.sql.calcite.parser.DruidSqlParserUtils"
       "org.apache.druid.sql.calcite.parser.DruidSqlPropertyAssignment"
@@ -110,6 +111,8 @@ data: {
       "DruidSqlReplaceEof()"
       "DruidSqlAlterTable()"
       "DruidSqlShowGrants()"
+      "DruidSqlGrant()"
+      "DruidSqlRevoke()"
     ]
 
     # CREATE reaches DruidSqlCreateTable through Calcite's stock SqlCreate() production, which supplies the

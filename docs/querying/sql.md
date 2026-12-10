@@ -437,6 +437,39 @@ SHOW GRANTS
 
 You can't use `SHOW GRANTS` with `EXPLAIN PLAN FOR`, in a subquery, in a view definition, or with the [MSQ task engine](../multi-stage-query/index.md).
 
+## GRANT and REVOKE
+
+The `GRANT` statement adds permissions to a role, and the `REVOKE` statement removes permissions from a role. They change the roles of the Authorizer that authorizes you, and return no rows.
+
+```sql
+GRANT action [, action ...] ON resource_type 'resource_name' TO ROLE role
+REVOKE action [, action ...] ON resource_type 'resource_name' FROM ROLE role
+```
+
+- `action` is `READ` or `WRITE`.
+- `resource_type` is a [resource type](../operations/security-user-auth.md#resource-types), such as `DATASOURCE` or `EXTERNAL`. Actions and resource types are not case-sensitive.
+- `resource_name` is a string literal with the name or name pattern of the resources, in the syntax of the Authorizer. For the `basic` Authorizer, it is a Java regular expression that must match the whole resource name.
+- `role` is the name of an existing role. Write a name that isn't a valid identifier, such as a name with a dash, as a string literal: `TO ROLE 'data-team'`.
+
+For example, to let the members of the role `analyst` read the datasources whose names start with `wiki`, and to stop them from writing to those datasources:
+
+```sql
+GRANT READ ON DATASOURCE 'wiki.*' TO ROLE analyst
+```
+
+```sql
+REVOKE WRITE ON DATASOURCE 'wiki.*' FROM ROLE analyst
+```
+
+`REVOKE` removes the permissions whose resource type, resource name, and action are the same as in the statement. It doesn't match the resource name as a pattern: revoking `READ` on `'.*'` doesn't remove a permission on `'wiki.*'`, and revoking `READ` on `'wikipedia'` doesn't narrow a permission on `'wiki.*'`. Granting a permission that the role already has, or revoking one that it doesn't have, is not an error. The members of the role can check the result with [`SHOW GRANTS`](#show-grants).
+
+These statements have the following requirements and limitations:
+
+- You need `WRITE` permission on the `CONFIG` resource `security`, which is the permission required to change permissions through the API of the Authorizer.
+- Only the `basic` Authorizer of the [`druid-basic-security`](../development/extensions-core/druid-basic-security.md) extension supports them. With any other Authorizer, the statements fail. The Coordinator applies the change and propagates it to the other services, so it can take a few seconds to be in effect. The change is recorded in the audit log with you as the author.
+- You can grant permissions to roles only, not to users. To create roles or to assign them to users, use the API of the Authorizer.
+- You can't use these statements with `EXPLAIN PLAN FOR`, with dynamic parameters, or with the [MSQ task engine](../multi-stage-query/index.md).
+
 ## Identifiers and literals
 
 Identifiers like datasource and column names can optionally be quoted using double quotes. To escape a double quote

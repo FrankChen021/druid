@@ -32,6 +32,7 @@ import org.apache.druid.server.security.ResourceType;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 public class TestAuthorizer
 {
@@ -79,8 +80,48 @@ public class TestAuthorizer
                ? Optional.of(Grant.onAllResources(Action.values()))
                : Optional.empty();
       }
+
+      /**
+       * Records the call, see {@link #GRANT_CALLS}, unless the role is {@link #UNSUPPORTED_ROLE}.
+       */
+      @Override
+      public void grant(AuthenticationResult grantor, String roleName, List<Grant> grants)
+      {
+        if (UNSUPPORTED_ROLE.equals(roleName)) {
+          throw new UnsupportedOperationException("grant");
+        }
+        GRANT_CALLS.add(new GrantCall(false, grantor.getIdentity(), roleName, grants));
+      }
+
+      @Override
+      public void revoke(AuthenticationResult grantor, String roleName, List<Grant> grants)
+      {
+        if (UNSUPPORTED_ROLE.equals(roleName)) {
+          throw new UnsupportedOperationException("revoke");
+        }
+        GRANT_CALLS.add(new GrantCall(true, grantor.getIdentity(), roleName, grants));
+      }
     };
   }
+
+  /**
+   * A call of {@link Authorizer#grant} or {@link Authorizer#revoke} on an authorizer made by {@link #simple}.
+   */
+  public record GrantCall(boolean revoke, String grantor, String roleName, List<Grant> grants)
+  {
+  }
+
+  /**
+   * The calls of {@link Authorizer#grant} and {@link Authorizer#revoke} on the authorizers made by {@link #simple},
+   * for tests of the GRANT and REVOKE statements to check. Such tests clear it before each test.
+   */
+  public static final List<GrantCall> GRANT_CALLS = new CopyOnWriteArrayList<>();
+
+  /**
+   * A role for which the authorizers made by {@link #simple} behave as an authorizer that does not support
+   * {@link Authorizer#grant} and {@link Authorizer#revoke}.
+   */
+  public static final String UNSUPPORTED_ROLE = "unsupportedRole";
 
   AuthenticationResult authenticationResult;
   Resource resource;
