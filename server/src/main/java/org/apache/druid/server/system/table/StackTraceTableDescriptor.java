@@ -38,26 +38,47 @@ import java.util.Set;
 public class StackTraceTableDescriptor implements SystemTableDescriptor
 {
   public static final String TABLE_NAME = "stack_trace";
-  public static final RowSignature ROW_SIGNATURE = RowSignature
-      .builder()
-      .add("server", ColumnType.STRING)
-      .add("service_name", ColumnType.STRING)
-      .add("node_roles", ColumnType.STRING)
-      .add("collected_at", ColumnType.STRING)
-      .add("thread_id", ColumnType.LONG)
-      .add("thread_name", ColumnType.STRING)
-      .add("thread_state", ColumnType.STRING)
-      .add("daemon", ColumnType.LONG)
-      .add("priority", ColumnType.LONG)
-      .add("cpu_time_ns", ColumnType.LONG)
-      .add("user_cpu_time_ns", ColumnType.LONG)
-      .add("lock_name", ColumnType.STRING)
-      .add("lock_owner_id", ColumnType.LONG)
-      .add("lock_owner_name", ColumnType.STRING)
-      .add("is_deadlocked", ColumnType.LONG)
-      .add("stack", ColumnType.STRING)
-      .add("error_message", ColumnType.STRING)
-      .build();
+
+  public static final SystemTableColumn COL_SERVER = new SystemTableColumn("server", ColumnType.STRING, 0);
+  public static final SystemTableColumn COL_SERVICE_NAME = new SystemTableColumn("service_name", ColumnType.STRING, 1);
+  public static final SystemTableColumn COL_NODE_ROLES = new SystemTableColumn("node_roles", ColumnType.STRING, 2);
+  public static final SystemTableColumn COL_COLLECTED_AT = new SystemTableColumn("collected_at", ColumnType.STRING, 3);
+  public static final SystemTableColumn COL_THREAD_ID = new SystemTableColumn("thread_id", ColumnType.LONG, 4);
+  public static final SystemTableColumn COL_THREAD_NAME = new SystemTableColumn("thread_name", ColumnType.STRING, 5);
+  public static final SystemTableColumn COL_THREAD_STATE = new SystemTableColumn("thread_state", ColumnType.STRING, 6);
+  public static final SystemTableColumn COL_DAEMON = new SystemTableColumn("daemon", ColumnType.LONG, 7);
+  public static final SystemTableColumn COL_PRIORITY = new SystemTableColumn("priority", ColumnType.LONG, 8);
+  public static final SystemTableColumn COL_CPU_TIME_NS = new SystemTableColumn("cpu_time_ns", ColumnType.LONG, 9);
+  public static final SystemTableColumn COL_USER_CPU_TIME_NS =
+      new SystemTableColumn("user_cpu_time_ns", ColumnType.LONG, 10);
+  public static final SystemTableColumn COL_LOCK_NAME = new SystemTableColumn("lock_name", ColumnType.STRING, 11);
+  public static final SystemTableColumn COL_LOCK_OWNER_ID = new SystemTableColumn("lock_owner_id", ColumnType.LONG, 12);
+  public static final SystemTableColumn COL_LOCK_OWNER_NAME =
+      new SystemTableColumn("lock_owner_name", ColumnType.STRING, 13);
+  public static final SystemTableColumn COL_IS_DEADLOCKED = new SystemTableColumn("is_deadlocked", ColumnType.LONG, 14);
+  public static final SystemTableColumn COL_STACK = new SystemTableColumn("stack", ColumnType.STRING, 15);
+  public static final SystemTableColumn COL_ERROR_MESSAGE =
+      new SystemTableColumn("error_message", ColumnType.STRING, 16);
+
+  public static final RowSignature ROW_SIGNATURE = SystemTableColumn.toRowSignature(
+      COL_SERVER,
+      COL_SERVICE_NAME,
+      COL_NODE_ROLES,
+      COL_COLLECTED_AT,
+      COL_THREAD_ID,
+      COL_THREAD_NAME,
+      COL_THREAD_STATE,
+      COL_DAEMON,
+      COL_PRIORITY,
+      COL_CPU_TIME_NS,
+      COL_USER_CPU_TIME_NS,
+      COL_LOCK_NAME,
+      COL_LOCK_OWNER_ID,
+      COL_LOCK_OWNER_NAME,
+      COL_IS_DEADLOCKED,
+      COL_STACK,
+      COL_ERROR_MESSAGE
+  );
 
   private static final String SERVER_FILTER_REQUIRED_MESSAGE =
       "sys.stack_trace requires a filter on the server column using '=' or 'IN' that applies directly to its scan. "
@@ -65,8 +86,8 @@ public class StackTraceTableDescriptor implements SystemTableDescriptor
 
   private static final Set<NodeRole> NODE_ROLES = Set.of(NodeRole.values());
   private static final Map<String, NodeAttribute> NODE_COLUMNS = Map.of(
-      "server", NodeAttribute.HOST_AND_PORT,
-      "service_name", NodeAttribute.SERVICE_NAME
+      COL_SERVER.name, NodeAttribute.HOST_AND_PORT,
+      COL_SERVICE_NAME.name, NodeAttribute.SERVICE_NAME
   );
 
   @Override
@@ -117,7 +138,7 @@ public class StackTraceTableDescriptor implements SystemTableDescriptor
     InvalidInput.conditionalException(
         SystemTableFilters.getStringValues(
             Filters.toFilter(nodeQuery.getFilter()),
-            StackTraceTableDataProvider.SERVER_COLUMN
+            COL_SERVER.name
         ) != null,
         SERVER_FILTER_REQUIRED_MESSAGE
     );

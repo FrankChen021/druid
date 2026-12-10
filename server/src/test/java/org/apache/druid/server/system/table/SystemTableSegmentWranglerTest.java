@@ -171,14 +171,15 @@ public class SystemTableSegmentWranglerTest
     final SystemTableDataProvider provider = new SystemTableCursorFactoryTest.RecordingProvider()
     {
       @Override
-      public Iterable<Object[]> getRows(
+      public Iterable<SystemTableRowGroup> getRowGroups(
           final List<Filter> filters,
-          final SystemTableColumns columns,
+          final SystemTableColumnSelection columns,
+          final int maxRows,
           final QueryContext context
       )
       {
         receivedContext.set(context);
-        return super.getRows(filters, columns);
+        return super.getRowGroups(filters, columns, maxRows);
       }
     };
     final Segment segment = wrangler(provider, Set.of()).getSegmentsForIntervals(
@@ -235,14 +236,15 @@ public class SystemTableSegmentWranglerTest
     final SystemTableDataProvider provider = new SystemTableCursorFactoryTest.RecordingProvider()
     {
       @Override
-      public Iterable<Object[]> getRows(
+      public Iterable<SystemTableRowGroup> getRowGroups(
           final List<Filter> filters,
-          final SystemTableColumns columns,
+          final SystemTableColumnSelection columns,
+          final int maxRows,
           final QueryContext context
       )
       {
         receivedContext.set(context);
-        return super.getRows(filters, columns);
+        return super.getRowGroups(filters, columns, maxRows);
       }
     };
     final Segment segment = new FilteredSegment(

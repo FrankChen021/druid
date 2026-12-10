@@ -154,20 +154,25 @@ public class SystemTableCursorFactoryTest
     final SystemTableDataProvider provider = new SystemTableDataProvider()
     {
       @Override
-      public Iterable<Object[]> getRows(final List<Filter> filters, final SystemTableColumns columns)
+      public Iterable<SystemTableRowGroup> getRowGroups(
+          final List<Filter> filters,
+          final SystemTableColumnSelection columns,
+          final int maxRows
+      )
       {
         throw new AssertionError("The cursor factory must pass the query context");
       }
 
       @Override
-      public Iterable<Object[]> getRows(
+      public Iterable<SystemTableRowGroup> getRowGroups(
           final List<Filter> filters,
-          final SystemTableColumns columns,
+          final SystemTableColumnSelection columns,
+          final int maxRows,
           final QueryContext context
       )
       {
         receivedContext.set(context);
-        return ROWS;
+        return SystemTableRowGroup.fromRows(ROWS, columns, maxRows);
       }
     };
 
@@ -190,20 +195,25 @@ public class SystemTableCursorFactoryTest
     final SystemTableDataProvider provider = new SystemTableDataProvider()
     {
       @Override
-      public Iterable<Object[]> getRows(final List<Filter> filters, final SystemTableColumns columns)
+      public Iterable<SystemTableRowGroup> getRowGroups(
+          final List<Filter> filters,
+          final SystemTableColumnSelection columns,
+          final int maxRows
+      )
       {
         throw new AssertionError("The cursor factory must pass the query context");
       }
 
       @Override
-      public Iterable<Object[]> getRows(
+      public Iterable<SystemTableRowGroup> getRowGroups(
           final List<Filter> filters,
-          final SystemTableColumns columns,
+          final SystemTableColumnSelection columns,
+          final int maxRows,
           final QueryContext context
       )
       {
         receivedContext.set(context);
-        return ROWS;
+        return SystemTableRowGroup.fromRows(ROWS, columns, maxRows);
       }
     };
     final SystemTableCursorFactory cursorFactory = new SystemTableCursorFactory(

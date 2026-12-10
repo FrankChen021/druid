@@ -175,7 +175,7 @@ public class ServerPropertiesTableDataProviderTest
 
   private static List<Object[]> rows(final ServerPropertiesTableDataProvider supplier, final Filter filter)
   {
-    return toRows(supplier.getRows(List.of(filter), ALL_COLUMNS));
+    return toRows(rows(supplier, List.of(filter), ALL_COLUMNS));
   }
 
   /**
