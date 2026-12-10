@@ -30,8 +30,11 @@ import org.apache.druid.query.filter.ExpressionDimFilter;
 import org.apache.druid.query.filter.InDimFilter;
 import org.apache.druid.query.filter.LikeDimFilter;
 import org.apache.druid.query.filter.NotDimFilter;
+import org.apache.druid.query.filter.NullFilter;
 import org.apache.druid.query.filter.OrDimFilter;
+import org.apache.druid.query.filter.RangeFilter;
 import org.apache.druid.query.filter.SelectorDimFilter;
+import org.apache.druid.query.filter.TypedInFilter;
 import org.apache.druid.query.ordering.StringComparators;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.server.security.Access;
@@ -73,6 +76,13 @@ public class SystemTableAuthorizationTest
         new LikeDimFilter("supervisor_id", "supervisor-%", null, null)
     ));
     Assertions.assertTrue(SystemTableAuthorization.isRowSafeFilter(bound(null)));
+    Assertions.assertTrue(SystemTableAuthorization.isRowSafeFilter(
+        new TypedInFilter("supervisor_id", ColumnType.STRING, List.of("supervisor-a", "supervisor-b"), null, null)
+    ));
+    Assertions.assertTrue(SystemTableAuthorization.isRowSafeFilter(
+        new RangeFilter("supervisor_id", ColumnType.STRING, "supervisor-a", "supervisor-c", null, null, null)
+    ));
+    Assertions.assertTrue(SystemTableAuthorization.isRowSafeFilter(new NullFilter("supervisor_id", null)));
   }
 
   /**

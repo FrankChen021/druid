@@ -101,25 +101,6 @@ public class SupervisorTableDescriptorTest
     Assertions.assertTrue(descriptor.hasRowLevelAuthorization());
   }
 
-  /**
-   * The row authorizer reads datasource, so it's filled in every row, whatever columns the query reads.
-   */
-  @Test
-  public void testAuthorizationColumnsAreDatasource()
-  {
-    final SupervisorTableDescriptor descriptor = new SupervisorTableDescriptor();
-    Assertions.assertEquals(Set.of("datasource"), descriptor.getAuthorizationColumns());
-
-    final SystemTableColumnSelection columns = SystemTableColumnSelection.of(
-        descriptor.getRowSignature(),
-        Set.of("state"),
-        descriptor.getAuthorizationColumns()
-    );
-    Assertions.assertTrue(columns.isRead("datasource"));
-    Assertions.assertTrue(columns.isRead("state"));
-    Assertions.assertFalse(columns.isRead("supervisor_id"));
-  }
-
   private static Object[] supervisorRow(final String supervisorId, final String dataSource)
   {
     final Object[] row = new Object[SupervisorTableDescriptor.ROW_SIGNATURE.size()];

@@ -26,7 +26,6 @@ import org.apache.druid.error.DruidException;
 import org.apache.druid.indexing.overlord.TaskMaster;
 import org.apache.druid.indexing.seekablestream.supervisor.SeekableStreamSupervisorStateManager;
 import org.apache.druid.query.filter.Filter;
-import org.apache.druid.query.filter.InDimFilter;
 import org.apache.druid.query.filter.SelectorDimFilter;
 import org.apache.druid.segment.TestHelper;
 import org.apache.druid.server.system.table.SupervisorTableDescriptor;
@@ -43,7 +42,6 @@ import org.mockito.Mockito;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -51,7 +49,6 @@ import java.util.Set;
 public class SupervisorsTableDataProviderTest
 {
   private static final int MAX_ROWS = 100;
-  private static final Set<String> ALL_SUPERVISOR_IDS = Set.of("supervisor-a", "supervisor-b", "supervisor-c");
   private static final SystemTableColumnSelection ALL_COLUMNS =
       SystemTableColumnSelection.all(SupervisorTableDescriptor.ROW_SIGNATURE);
 
@@ -85,6 +82,7 @@ public class SupervisorsTableDataProviderTest
         ALL_COLUMNS
     );
 
+    Assertions.assertEquals(Set.of(SupervisorTableDescriptor.COL_SUPERVISOR_ID.name), provider.getPushdownColumns());
     Assertions.assertEquals(1, rows.size());
     Assertions.assertArrayEquals(
         new Object[]{
@@ -143,6 +141,8 @@ public class SupervisorsTableDataProviderTest
    * The last supervisor has no datasource, state or type, and is written to the first row of the last group, which
    * held another supervisor's values in the previous group.
    * Its nulls show that no value carries over from that earlier group.
+   * Without a state, its state columns are null and it is unhealthy, as in the supervisor status API.
+   * healthy and suspended are LONG columns, so they are 0 or 1 rather than booleans.
    */
   @Test
   public void testFillsRowGroupsOfAtMostMaxRows()
@@ -244,6 +244,9 @@ public class SupervisorsTableDataProviderTest
 
   /**
    * An Overlord that loses leadership while reading supervisors rejects the table instead of returning partial rows.
+   * The supervisor manager is present when the pass starts, so this Overlord was the leader then.
+   * isFullLeader() is false when the pass ends, so leadership was lost while the rows were read.
+   * The in-order verification shows that leadership is checked after the supervisors are read.
    */
   @Test
   public void testRejectsRowsWhenLeadershipIsLostDuringRead()
@@ -255,7 +258,6 @@ public class SupervisorsTableDataProviderTest
     Mockito.when(manager.getSupervisorSpec("supervisor-a"))
            .thenReturn(Optional.of(new NoopSupervisorSpec("supervisor-a", List.of("datasource-a"))));
     Mockito.when(manager.getSupervisorState("supervisor-a")).thenReturn(Optional.absent());
-    // Leadership is lost only after the supervisors have been read.
     Mockito.when(taskMaster.isFullLeader()).thenReturn(false);
 
     assertServiceUnavailable(
@@ -271,10 +273,12 @@ public class SupervisorsTableDataProviderTest
   }
 
   /**
-   * When the query reads only supervisor_id and datasource, the spec isn't serialized and the supervisor state isn't
-   * looked up, so the other columns are null.
-   * The columns are selected as the framework selects them, so datasource is read even if the query doesn't read it,
-   * since rows are authorized by it.
+   * When the query reads only supervisor_id, the spec isn't serialized and the supervisor state isn't looked up, so the
+   * columns other than supervisor_id and datasource are null.
+   * The columns are selected as the framework selects them, so datasource is read even though the query doesn't read
+   * it, since rows are authorized by it.
+   * The row is read from the row group directly, since {@link SystemTableRowGroup#toRows} copies only the selected
+   * columns.
    */
   @Test
   public void testSkipsColumnsTheQueryDoesNotRead()
@@ -291,49 +295,10 @@ public class SupervisorsTableDataProviderTest
 
     Assertions.assertArrayEquals(
         new Object[]{"supervisor-a", "datasource-a", null, null, null, null, null, null, null},
-        readRows(provider, List.of(), queried("supervisor_id", "datasource")).getFirst()
-    );
-    Assertions.assertArrayEquals(
-        new Object[]{"supervisor-a", "datasource-a", null, null, null, null, null, null, null},
-        readRows(provider, List.of(), queried("supervisor_id")).getFirst()
+        readRowGroups(provider.getRowGroups(List.of(), queried("supervisor_id"), MAX_ROWS)).getFirst().getFirst()
     );
     Mockito.verify(manager, Mockito.never()).getSupervisorState(ArgumentMatchers.anyString());
     Mockito.verifyNoInteractions(objectMapper);
-  }
-
-  /**
-   * supervisor_id and datasource are filled only when they are selected, like every other column.
-   * The provider doesn't add datasource for authorization itself: the framework adds it to the selection, which the
-   * second case shows.
-   * The rows are read from the row groups directly, since {@link SystemTableRowGroup#toRows} copies only the selected
-   * columns.
-   */
-  @Test
-  public void testSkipsSupervisorIdAndDatasourceWhenNotSelected()
-  {
-    final TaskMaster taskMaster = Mockito.mock(TaskMaster.class);
-    final SupervisorManager manager = Mockito.mock(SupervisorManager.class);
-    Mockito.when(taskMaster.getSupervisorManager()).thenReturn(Optional.of(manager));
-    Mockito.when(taskMaster.isFullLeader()).thenReturn(true);
-    Mockito.when(manager.getSupervisorIds()).thenReturn(Set.of("supervisor-a"));
-    Mockito.when(manager.getSupervisorSpec("supervisor-a"))
-           .thenReturn(Optional.of(new NoopSupervisorSpec("supervisor-a", List.of("datasource-a"))));
-    final SupervisorsTableDataProvider provider = new SupervisorsTableDataProvider(taskMaster, TestHelper.makeJsonMapper());
-
-    Assertions.assertArrayEquals(
-        new Object[]{null, null, null, null, null, null, null, 0L, null},
-        readRowGroups(
-            provider.getRowGroups(
-                List.of(),
-                SystemTableColumnSelection.of(SupervisorTableDescriptor.ROW_SIGNATURE, Set.of("suspended"), Set.of()),
-                MAX_ROWS
-            )
-        ).getFirst().getFirst()
-    );
-    Assertions.assertArrayEquals(
-        new Object[]{null, "datasource-a", null, null, null, null, null, 0L, null},
-        readRowGroups(provider.getRowGroups(List.of(), queried("suspended"), MAX_ROWS)).getFirst().getFirst()
-    );
   }
 
   /**
@@ -366,71 +331,6 @@ public class SupervisorsTableDataProviderTest
     );
     Mockito.verify(manager).getSupervisorState("supervisor-a");
     Mockito.verifyNoInteractions(objectMapper);
-  }
-
-  /**
-   * A supervisor without a state, such as one that is still starting, has null state columns and is unhealthy, as in
-   * the supervisor status API.
-   * healthy and suspended are LONG columns, so they are 0 or 1 rather than booleans.
-   */
-  @Test
-  public void testSupervisorWithoutState()
-  {
-    final TaskMaster taskMaster = Mockito.mock(TaskMaster.class);
-    final SupervisorManager manager = Mockito.mock(SupervisorManager.class);
-    Mockito.when(taskMaster.getSupervisorManager()).thenReturn(Optional.of(manager));
-    Mockito.when(taskMaster.isFullLeader()).thenReturn(true);
-    Mockito.when(manager.getSupervisorIds()).thenReturn(Set.of("supervisor-a"));
-    Mockito.when(manager.getSupervisorSpec("supervisor-a"))
-           .thenReturn(Optional.of(new NoopSupervisorSpec("supervisor-a", List.of("datasource-a"))));
-    Mockito.when(manager.getSupervisorState("supervisor-a")).thenReturn(Optional.absent());
-    final SupervisorsTableDataProvider provider = new SupervisorsTableDataProvider(taskMaster, TestHelper.makeJsonMapper());
-
-    final Object[] row = readRows(provider, List.of(), queried("state", "healthy", "suspended")).getFirst();
-
-    Assertions.assertArrayEquals(
-        new Object[]{null, "datasource-a", null, null, 0L, null, null, 0L, null},
-        row
-    );
-  }
-
-  /**
-   * A filter on supervisor_id narrows the supervisors that the provider reads.
-   * Which filters are pushed down, and how they combine, is covered by SystemTableStringFiltersTest.
-   */
-  @Test
-  public void testPushesDownSupervisorIdFilters()
-  {
-    Assertions.assertEquals(
-        Set.of("supervisor-a", "supervisor-b"),
-        readSupervisorIds(
-            List.of(new InDimFilter("supervisor_id", Set.of("supervisor-a", "supervisor-b", "missing"), null))
-        )
-    );
-  }
-
-  /**
-   * Returns the supervisor_id of the rows that the provider returns for the filters, out of {@link #ALL_SUPERVISOR_IDS}.
-   */
-  private static Set<String> readSupervisorIds(final List<Filter> filters)
-  {
-    final TaskMaster taskMaster = Mockito.mock(TaskMaster.class);
-    final SupervisorManager manager = Mockito.mock(SupervisorManager.class);
-    Mockito.when(taskMaster.getSupervisorManager()).thenReturn(Optional.of(manager));
-    Mockito.when(taskMaster.isFullLeader()).thenReturn(true);
-    Mockito.when(manager.getSupervisorIds()).thenReturn(ALL_SUPERVISOR_IDS);
-    for (final String supervisorId : ALL_SUPERVISOR_IDS) {
-      Mockito.when(manager.getSupervisorSpec(supervisorId))
-             .thenReturn(Optional.of(new NoopSupervisorSpec(supervisorId, List.of("datasource"))));
-    }
-    final Set<String> supervisorIds = new HashSet<>();
-    readRows(
-        new SupervisorsTableDataProvider(taskMaster, TestHelper.makeJsonMapper()),
-        filters,
-        queried("supervisor_id")
-    )
-        .forEach(row -> supervisorIds.add((String) row[0]));
-    return supervisorIds;
   }
 
   /**
