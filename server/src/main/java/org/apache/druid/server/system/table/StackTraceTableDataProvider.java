@@ -26,6 +26,7 @@ import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.filter.Filter;
+import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.server.DruidNode;
 
 import javax.annotation.Nullable;
@@ -34,32 +35,26 @@ import java.lang.management.ManagementFactory;
 import java.lang.management.MonitorInfo;
 import java.lang.management.ThreadInfo;
 import java.lang.management.ThreadMXBean;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
+import java.util.NoSuchElementException;
 import java.util.Set;
 import java.util.function.LongUnaryOperator;
 
 /**
  * Native row supplier for {@code sys.stack_trace}.
  *
- * <p>Each call takes a thread dump of this service. The service returns no rows unless it matches the filters on
- * {@code server} and {@code service_name}. SQL queries must filter on {@code server}, which
- * {@link StackTraceTableDescriptor#validateNodeQuery} checks on the Broker.</p>
+ * <p>Each pass over the rows takes a thread dump of this service.
+ * The service returns no rows unless it matches the filters on {@code server} and {@code service_name}.
+ * SQL queries must filter on {@code server}, which {@link StackTraceTableDescriptor#validateNodeQuery} checks on the
+ * Broker.</p>
  */
 public class StackTraceTableDataProvider implements SystemTableDataProvider
 {
-  static final String SERVER_COLUMN = "server";
-  private static final String SERVICE_NAME_COLUMN = "service_name";
-  private static final String NODE_ROLES_COLUMN = "node_roles";
-  private static final String COLLECTED_AT_COLUMN = "collected_at";
-  private static final String CPU_TIME_COLUMN = "cpu_time_ns";
-  private static final String USER_CPU_TIME_COLUMN = "user_cpu_time_ns";
-  private static final String IS_DEADLOCKED_COLUMN = "is_deadlocked";
-  private static final String STACK_COLUMN = "stack";
-
-  private static final Set<String> PUSHDOWN_COLUMNS = Set.of(SERVER_COLUMN, SERVICE_NAME_COLUMN);
+  private static final Set<String> PUSHDOWN_COLUMNS =
+      Set.of(StackTraceTableDescriptor.COL_SERVER.name, StackTraceTableDescriptor.COL_SERVICE_NAME.name);
 
   private final DruidNode selfNode;
   private final Set<NodeRole> selfNodeRoles;
@@ -81,21 +76,28 @@ public class StackTraceTableDataProvider implements SystemTableDataProvider
   }
 
   @Override
-  public Iterable<Object[]> getRows(final List<Filter> filters, final SystemTableColumns columns)
+  public Iterable<SystemTableRowGroup> getRowGroups(
+      final List<Filter> filters,
+      final SystemTableColumnSelection columns,
+      final int maxRows
+  )
   {
-    return getRows(filters, columns, QueryContext.empty());
+    return getRowGroups(filters, columns, maxRows, QueryContext.empty());
   }
 
   /**
-   * Returns this service's threads, computing only the columns that the query reads. The columns that cost the most
-   * are skipped when unread: {@code stack}, which needs every thread's frames and locks, {@code is_deadlocked}, which
-   * needs deadlock detection, the two CPU time columns, which need one call per thread, and {@code node_roles} and
-   * {@code collected_at}, which are formatted. The row authorizer reads no column, so no column must be filled.
+   * Returns this service's threads, filling only the columns that the query reads.
+   * Each pass over the result takes a new thread dump, and fills the row groups from it directly.
+   * The columns that cost the most are skipped when unread: {@code stack}, which needs every thread's frames and
+   * locks, {@code is_deadlocked}, which needs deadlock detection, the two CPU time columns, which need one call per
+   * thread, and {@code node_roles} and {@code collected_at}, which are formatted.
+   * The row authorizer reads no column, so no column must be filled.
    */
   @Override
-  public Iterable<Object[]> getRows(
+  public Iterable<SystemTableRowGroup> getRowGroups(
       final List<Filter> filters,
-      final SystemTableColumns columns,
+      final SystemTableColumnSelection columns,
+      final int maxRows,
       final QueryContext queryContext
   )
   {
@@ -103,75 +105,182 @@ public class StackTraceTableDataProvider implements SystemTableDataProvider
     final int maxStackTraceFrameDepth = queryContext.get(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH);
 
     final String server = selfNode.getHostAndPortToUse();
-    if (!SystemTableFilters.allowsValue(filters, SERVER_COLUMN, server)
-        || !SystemTableFilters.allowsValue(filters, SERVICE_NAME_COLUMN, selfNode.getServiceName())) {
+    if (!SystemTableFilters.allowsValue(filters, StackTraceTableDescriptor.COL_SERVER.name, server)
+        || !SystemTableFilters.allowsValue(
+            filters,
+            StackTraceTableDescriptor.COL_SERVICE_NAME.name,
+            selfNode.getServiceName()
+        )) {
       return Collections.emptyList();
     }
 
-    final String nodeRoles = columns.isRead(NODE_ROLES_COLUMN)
+    final String nodeRoles = columns.isRead(StackTraceTableDescriptor.COL_NODE_ROLES.index)
                              ? selfNodeRoles.stream().map(NodeRole::getJsonName).sorted().toList().toString()
                              : null;
-    return collectRows(server, selfNode.getServiceName(), nodeRoles, maxStackTraceFrameDepth, columns);
+    return () -> new ThreadRowGroupIterator(
+        server,
+        selfNode.getServiceName(),
+        nodeRoles,
+        maxStackTraceFrameDepth,
+        columns,
+        maxRows
+    );
   }
 
-  private static List<Object[]> collectRows(
-      final String server,
-      final String serviceName,
-      @Nullable final String nodeRoles,
-      final int maxStackTraceFrameDepth,
-      final SystemTableColumns columns
-  )
+  /**
+   * Takes a thread dump of this service, and fills one row group at a time with its threads.
+   * The same row group is refilled for each group of the pass.
+   */
+  private static class ThreadRowGroupIterator implements Iterator<SystemTableRowGroup>
   {
-    final boolean readsStack = columns.isRead(STACK_COLUMN);
-    final boolean readsCpuTime = columns.isRead(CPU_TIME_COLUMN);
-    final boolean readsUserCpuTime = columns.isRead(USER_CPU_TIME_COLUMN);
-    final String collectedAt = columns.isRead(COLLECTED_AT_COLUMN) ? DateTimes.nowUtc().toString() : null;
-    final ThreadMXBean threadMxBean = ManagementFactory.getThreadMXBean();
-    final boolean cpuTimeEnabled = (readsCpuTime || readsUserCpuTime) && isCpuTimeEnabled(threadMxBean);
-    final Set<Long> deadlockedThreadIds = columns.isRead(IS_DEADLOCKED_COLUMN)
-                                          ? findDeadlockedThreadIds(threadMxBean)
-                                          : null;
-    final long[] threadIds = threadMxBean.getAllThreadIds();
-    // Frames and held locks are only needed to format the stack.
-    final ThreadInfo[] threadInfos = threadMxBean.getThreadInfo(
-        threadIds,
-        readsStack && threadMxBean.isObjectMonitorUsageSupported(),
-        readsStack && threadMxBean.isSynchronizerUsageSupported(),
-        readsStack ? maxStackTraceFrameDepth : 0
-    );
-    final List<Object[]> rows = new ArrayList<>(threadInfos.length);
+    private final String server;
+    private final String serviceName;
+    @Nullable
+    private final String nodeRoles;
+    @Nullable
+    private final String collectedAt;
+    private final ThreadMXBean threadMxBean;
+    private final ThreadInfo[] threadInfos;
+    @Nullable
+    private final Set<Long> deadlockedThreadIds;
+    private final boolean readsCpuTime;
+    private final boolean readsUserCpuTime;
+    private final boolean cpuTimeEnabled;
+    private final boolean[] read;
+    private final SystemTableRowGroup group;
+    private final int maxRows;
+    private int nextThread;
+    private boolean ready;
 
-    for (final ThreadInfo threadInfo : threadInfos) {
-      if (threadInfo == null) {
-        continue;
+    private ThreadRowGroupIterator(
+        final String server,
+        final String serviceName,
+        @Nullable final String nodeRoles,
+        final int maxStackTraceFrameDepth,
+        final SystemTableColumnSelection columns,
+        final int maxRows
+    )
+    {
+      final RowSignature signature = columns.getRowSignature();
+      this.read = new boolean[signature.size()];
+      for (int column = 0; column < read.length; column++) {
+        read[column] = columns.isRead(column);
       }
+      this.server = server;
+      this.serviceName = serviceName;
+      this.nodeRoles = nodeRoles;
+      this.maxRows = maxRows;
+      this.group = new SystemTableRowGroup(signature, maxRows);
 
-      final long threadId = threadInfo.getThreadId();
-      final long rawLockOwnerId = threadInfo.getLockOwnerId();
-      rows.add(
-          new Object[]{
-              server,
-              serviceName,
-              nodeRoles,
-              collectedAt,
-              threadId,
-              threadInfo.getThreadName(),
-              threadInfo.getThreadState().name(),
-              threadInfo.isDaemon() ? 1L : 0L,
-              (long) threadInfo.getPriority(),
-              cpuTimeEnabled && readsCpuTime ? getThreadTime(threadMxBean::getThreadCpuTime, threadId) : null,
-              cpuTimeEnabled && readsUserCpuTime ? getThreadTime(threadMxBean::getThreadUserTime, threadId) : null,
-              threadInfo.getLockName(),
-              rawLockOwnerId < 0 ? null : rawLockOwnerId,
-              threadInfo.getLockOwnerName(),
-              deadlockedThreadIds == null ? null : (deadlockedThreadIds.contains(threadId) ? 1L : 0L),
-              readsStack ? formatThreadInfo(threadInfo) : null,
-              null
-          }
+      final boolean readsStack = read[StackTraceTableDescriptor.COL_STACK.index];
+      this.readsCpuTime = read[StackTraceTableDescriptor.COL_CPU_TIME_NS.index];
+      this.readsUserCpuTime = read[StackTraceTableDescriptor.COL_USER_CPU_TIME_NS.index];
+      this.collectedAt = read[StackTraceTableDescriptor.COL_COLLECTED_AT.index] ? DateTimes.nowUtc().toString() : null;
+      this.threadMxBean = ManagementFactory.getThreadMXBean();
+      this.cpuTimeEnabled = (readsCpuTime || readsUserCpuTime) && isCpuTimeEnabled(threadMxBean);
+      this.deadlockedThreadIds = read[StackTraceTableDescriptor.COL_IS_DEADLOCKED.index]
+                                 ? findDeadlockedThreadIds(threadMxBean)
+                                 : null;
+      // Frames and held locks are only needed to format the stack.
+      this.threadInfos = threadMxBean.getThreadInfo(
+          threadMxBean.getAllThreadIds(),
+          readsStack && threadMxBean.isObjectMonitorUsageSupported(),
+          readsStack && threadMxBean.isSynchronizerUsageSupported(),
+          readsStack ? maxStackTraceFrameDepth : 0
       );
     }
 
-    return rows;
+    @Override
+    public boolean hasNext()
+    {
+      if (!ready) {
+        int row = 0;
+        while (row < maxRows && nextThread < threadInfos.length) {
+          final ThreadInfo threadInfo = threadInfos[nextThread++];
+          // A thread that ended after its ID was read has no info.
+          if (threadInfo != null) {
+            fillRow(row++, threadInfo);
+          }
+        }
+        group.setSize(row);
+        ready = row > 0;
+      }
+      return ready;
+    }
+
+    @Override
+    public SystemTableRowGroup next()
+    {
+      if (!hasNext()) {
+        throw new NoSuchElementException();
+      }
+      ready = false;
+      return group;
+    }
+
+    private void fillRow(final int row, final ThreadInfo threadInfo)
+    {
+      final long threadId = threadInfo.getThreadId();
+      setString(StackTraceTableDescriptor.COL_SERVER, row, server);
+      setString(StackTraceTableDescriptor.COL_SERVICE_NAME, row, serviceName);
+      setString(StackTraceTableDescriptor.COL_NODE_ROLES, row, nodeRoles);
+      setString(StackTraceTableDescriptor.COL_COLLECTED_AT, row, collectedAt);
+      setLong(StackTraceTableDescriptor.COL_THREAD_ID, row, threadId);
+      setString(StackTraceTableDescriptor.COL_THREAD_NAME, row, threadInfo.getThreadName());
+      setString(StackTraceTableDescriptor.COL_THREAD_STATE, row, threadInfo.getThreadState().name());
+      setLong(StackTraceTableDescriptor.COL_DAEMON, row, threadInfo.isDaemon() ? 1L : 0L);
+      setLong(StackTraceTableDescriptor.COL_PRIORITY, row, (long) threadInfo.getPriority());
+      if (readsCpuTime) {
+        setLong(
+            StackTraceTableDescriptor.COL_CPU_TIME_NS,
+            row,
+            cpuTimeEnabled ? getThreadTime(threadMxBean::getThreadCpuTime, threadId) : null
+        );
+      }
+      if (readsUserCpuTime) {
+        setLong(
+            StackTraceTableDescriptor.COL_USER_CPU_TIME_NS,
+            row,
+            cpuTimeEnabled ? getThreadTime(threadMxBean::getThreadUserTime, threadId) : null
+        );
+      }
+      setString(StackTraceTableDescriptor.COL_LOCK_NAME, row, threadInfo.getLockName());
+      final long lockOwnerId = threadInfo.getLockOwnerId();
+      setLong(StackTraceTableDescriptor.COL_LOCK_OWNER_ID, row, lockOwnerId < 0 ? null : lockOwnerId);
+      setString(StackTraceTableDescriptor.COL_LOCK_OWNER_NAME, row, threadInfo.getLockOwnerName());
+      if (deadlockedThreadIds != null) {
+        setLong(StackTraceTableDescriptor.COL_IS_DEADLOCKED, row, deadlockedThreadIds.contains(threadId) ? 1L : 0L);
+      }
+      if (read[StackTraceTableDescriptor.COL_STACK.index]) {
+        group.setString(StackTraceTableDescriptor.COL_STACK.index, row, formatThreadInfo(threadInfo));
+      }
+      setString(StackTraceTableDescriptor.COL_ERROR_MESSAGE, row, null);
+    }
+
+    /**
+     * Sets a value of a {@code STRING} column, if the query reads it.
+     */
+    private void setString(final SystemTableColumn column, final int row, @Nullable final String value)
+    {
+      if (read[column.index]) {
+        group.setString(column.index, row, value);
+      }
+    }
+
+    /**
+     * Sets a value of a {@code LONG} column, if the query reads it.
+     */
+    private void setLong(final SystemTableColumn column, final int row, @Nullable final Long value)
+    {
+      if (!read[column.index]) {
+        return;
+      }
+      if (value == null) {
+        group.setNull(column.index, row);
+      } else {
+        group.setLong(column.index, row, value);
+      }
+    }
   }
 
   /**

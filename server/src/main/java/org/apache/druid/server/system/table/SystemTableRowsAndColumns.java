@@ -212,7 +212,8 @@ public class SystemTableRowsAndColumns implements RowsAndColumns, CloseableShape
             provider.getRowGroups(
                 SystemTableCursorFactory.getPushdownFilters(provider, filter, VirtualColumns.EMPTY),
                 columns,
-                SystemTableCursorFactory.ROW_GROUP_SIZE
+                SystemTableCursorFactory.ROW_GROUP_SIZE,
+                queryContext
             ),
             columns
         ),
