@@ -99,7 +99,7 @@ public class BasicAuthorizerPermissionClientTest
   }
 
   @Test
-  public void testAuthorizerChangesRolesThroughTheClient()
+  public void testAuthorizerChangesRolesAndUsersThroughTheClient()
   {
     final BasicRoleBasedAuthorizer authorizer =
         new BasicRoleBasedAuthorizer(null, client, "my authorizer", null, null, null, null, null, null);
@@ -118,10 +118,16 @@ public class BasicAuthorizerPermissionClientTest
 
     expectRoleRequest(HttpMethod.DELETE, base + "/users/bob%20b/roles/data%2Fteam");
     authorizer.revokeRole(alice, "data/team", "bob b");
+
+    expectRoleRequest(HttpMethod.POST, base + "/users/bob%20b");
+    authorizer.createUser(alice, "bob b");
+
+    expectRoleRequest(HttpMethod.DELETE, base + "/users/bob%20b");
+    authorizer.dropUser(alice, "bob b");
   }
 
   @Test
-  public void testBuiltInRolesAreKept()
+  public void testBuiltInRolesAndUsersAreKept()
   {
     final BasicRoleBasedAuthorizer authorizer =
         new BasicRoleBasedAuthorizer(null, client, "basic", null, null, null, null, null, null);
@@ -137,6 +143,10 @@ public class BasicAuthorizerPermissionClientTest
           DruidException.Category.INVALID_INPUT,
           Assertions.assertThrows(DruidException.class, () -> authorizer.revokeRole(alice, builtIn, builtIn))
                     .getCategory()
+      );
+      Assertions.assertEquals(
+          "The built-in user [" + builtIn + "] cannot be removed with a statement. Use the API of the authorizer",
+          Assertions.assertThrows(DruidException.class, () -> authorizer.dropUser(alice, builtIn)).getMessage()
       );
     }
 
@@ -156,6 +166,7 @@ public class BasicAuthorizerPermissionClientTest
       );
       Assertions.assertThrows(DruidException.class, () -> client.grantRole("basic", name, "bob", "alice"));
       Assertions.assertThrows(DruidException.class, () -> client.revokeRole("basic", "analyst", name, "alice"));
+      Assertions.assertThrows(DruidException.class, () -> client.createUser("basic", name, "alice"));
     }
   }
 
@@ -195,6 +206,8 @@ public class BasicAuthorizerPermissionClientTest
         UnsupportedOperationException.class,
         () -> authorizer.revokeRole(alice, "analyst", "bob")
     );
+    Assertions.assertThrows(UnsupportedOperationException.class, () -> authorizer.createUser(alice, "bob"));
+    Assertions.assertThrows(UnsupportedOperationException.class, () -> authorizer.dropUser(alice, "bob"));
   }
 
   @Test

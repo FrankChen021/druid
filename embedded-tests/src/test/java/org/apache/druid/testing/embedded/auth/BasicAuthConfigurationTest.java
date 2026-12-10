@@ -208,12 +208,12 @@ public class BasicAuthConfigurationTest extends AbstractAuthConfigurationTest
   }
 
   /**
-   * An administrator creates a role, grants it a permission and gives it to a user, all with statements, and the
-   * user can then run a query that was denied before. Taking the role from the user, or deleting it, denies the
-   * query again.
+   * An administrator makes a user known to the authorizer, creates a role, grants it a permission and gives it to
+   * the user, all with statements, and the user can then run a query that was denied before. Taking the role from
+   * the user, deleting the role, or deleting the user denies the query again.
    */
   @Test
-  public void test_roleStatements_giveAndTakeTheAccessOfAUser()
+  public void test_roleAndUserStatements_giveAndTakeTheAccessOfAUser()
   {
     final String user = "roleTestUser";
     final String role = "roleTestRole";
@@ -223,13 +223,25 @@ public class BasicAuthConfigurationTest extends AbstractAuthConfigurationTest
         "/authentication/db/basic/users/%s/credentials",
         user
     );
-    postAsAdmin(null, "/authorization/db/basic/users/%s", user);
     final HttpClient userClient = new CredentialedHttpClient(new BasicCredentials(user, "helloworld"), httpClient);
     final HttpClient adminClient = getHttpClient(User.ADMIN);
     final String query = "SELECT COUNT(*) FROM auth_test";
 
-    // A user who may not change the security configuration cannot create a role
+    // The user can log in, but is not known to the authorizer, so cannot be given a role
+    final String unknown = makeSQLQueryRequest(
+        adminClient,
+        StringUtils.format("GRANT ROLE admin TO USER %s", user),
+        HttpResponseStatus.BAD_REQUEST
+    ).getContent();
+    Assertions.assertTrue(unknown.contains("User [" + user + "] does not exist."), unknown);
+    makeSQLQueryRequest(adminClient, "CREATE USER " + user, HttpResponseStatus.OK);
+    final String userExists =
+        makeSQLQueryRequest(adminClient, "CREATE USER " + user, HttpResponseStatus.BAD_REQUEST).getContent();
+    Assertions.assertTrue(userExists.contains("User [" + user + "] already exists."), userExists);
+
+    // A user who may not change the security configuration cannot create a role or a user
     makeSQLQueryRequest(userClient, "CREATE ROLE " + role, HttpResponseStatus.FORBIDDEN);
+    makeSQLQueryRequest(userClient, "CREATE USER someone", HttpResponseStatus.FORBIDDEN);
 
     // A role with the permission does not let the user run the query until the user has the role
     makeSQLQueryRequest(adminClient, "CREATE ROLE " + role, HttpResponseStatus.OK);
@@ -267,6 +279,17 @@ public class BasicAuthConfigurationTest extends AbstractAuthConfigurationTest
         makeSQLQueryRequest(adminClient, "CREATE ROLE " + role, HttpResponseStatus.BAD_REQUEST).getContent();
     Assertions.assertTrue(exists.contains("Role [" + role + "] already exists."), exists);
     makeSQLQueryRequest(adminClient, "DROP ROLE " + role, HttpResponseStatus.OK);
+    awaitStatus(userClient, query, HttpResponseStatus.BAD_REQUEST);
+    assertDatasourceIsHidden(userClient, query);
+
+    // And deleting the user from the authorizer, after which the user has none of the roles
+    makeSQLQueryRequest(
+        adminClient,
+        StringUtils.format("GRANT ROLE admin TO USER %s", user),
+        HttpResponseStatus.OK
+    );
+    awaitStatus(userClient, query, HttpResponseStatus.OK);
+    makeSQLQueryRequest(adminClient, "DROP USER " + user, HttpResponseStatus.OK);
     awaitStatus(userClient, query, HttpResponseStatus.BAD_REQUEST);
     assertDatasourceIsHidden(userClient, query);
   }

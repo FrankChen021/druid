@@ -175,3 +175,31 @@ SqlNode DruidSqlRevokeRole() :
     return new DruidSqlSecurityDdl(s.end(this), DruidSqlSecurityDdl.Operation.REVOKE_ROLE, role, user);
   }
 }
+
+// Statements about the users that the authorizer knows, which can be given roles:
+//
+//   CREATE USER user
+//   DROP USER user
+SqlNode DruidSqlCreateUser() :
+{
+  final Span s;
+  final SqlNode user;
+}
+{
+  <CREATE> { s = span(); } <USER> user = GrantRole()
+  {
+    return new DruidSqlSecurityDdl(s.end(this), DruidSqlSecurityDdl.Operation.CREATE_USER, null, user);
+  }
+}
+
+SqlNode DruidSqlDropUser() :
+{
+  final Span s;
+  final SqlNode user;
+}
+{
+  <DROP> { s = span(); } <USER> user = GrantRole()
+  {
+    return new DruidSqlSecurityDdl(s.end(this), DruidSqlSecurityDdl.Operation.DROP_USER, null, user);
+  }
+}

@@ -32,12 +32,14 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * A statement that creates or deletes a role, or gives a role to a user or takes it from the user:
+ * A statement that creates or deletes a role or a user, or gives a role to a user or takes it from the user:
  * <ul>
  * <li>{@code CREATE ROLE role}</li>
  * <li>{@code DROP ROLE role}</li>
  * <li>{@code GRANT ROLE role TO USER user}</li>
  * <li>{@code REVOKE ROLE role FROM USER user}</li>
+ * <li>{@code CREATE USER user}</li>
+ * <li>{@code DROP USER user}</li>
  * </ul>
  * See {@link org.apache.druid.sql.calcite.planner.SecurityDdlHandler}.
  */
@@ -48,7 +50,9 @@ public class DruidSqlSecurityDdl extends SqlCall
     CREATE_ROLE("CREATE ROLE"),
     DROP_ROLE("DROP ROLE"),
     GRANT_ROLE("GRANT ROLE"),
-    REVOKE_ROLE("REVOKE ROLE");
+    REVOKE_ROLE("REVOKE ROLE"),
+    CREATE_USER("CREATE USER"),
+    DROP_USER("DROP USER");
 
     private final SqlOperator operator;
 
@@ -59,18 +63,19 @@ public class DruidSqlSecurityDdl extends SqlCall
   }
 
   private final Operation operation;
+  @Nullable
   private final SqlNode role;
   @Nullable
   private final SqlNode user;
 
   /**
-   * @param role the role, an identifier or a string literal
+   * @param role the role, an identifier or a string literal, for the statements that name one
    * @param user the user, an identifier or a string literal, for the statements that name one
    */
   public DruidSqlSecurityDdl(
       final SqlParserPos pos,
       final Operation operation,
-      final SqlNode role,
+      @Nullable final SqlNode role,
       @Nullable final SqlNode user
   )
   {
@@ -85,6 +90,7 @@ public class DruidSqlSecurityDdl extends SqlCall
     return operation;
   }
 
+  @Nullable
   public SqlNode getRole()
   {
     return role;
@@ -114,7 +120,9 @@ public class DruidSqlSecurityDdl extends SqlCall
   public List<SqlNode> getOperandList()
   {
     final List<SqlNode> operands = new ArrayList<>();
-    operands.add(role);
+    if (role != null) {
+      operands.add(role);
+    }
     if (user != null) {
       operands.add(user);
     }
@@ -125,10 +133,14 @@ public class DruidSqlSecurityDdl extends SqlCall
   public void unparse(final SqlWriter writer, final int leftPrec, final int rightPrec)
   {
     writer.keyword(operationName());
-    role.unparse(writer, 0, 0);
+    if (role != null) {
+      role.unparse(writer, 0, 0);
+      if (user != null) {
+        writer.keyword(operation == Operation.REVOKE_ROLE ? "FROM" : "TO");
+        writer.keyword("USER");
+      }
+    }
     if (user != null) {
-      writer.keyword(operation == Operation.REVOKE_ROLE ? "FROM" : "TO");
-      writer.keyword("USER");
       user.unparse(writer, 0, 0);
     }
   }

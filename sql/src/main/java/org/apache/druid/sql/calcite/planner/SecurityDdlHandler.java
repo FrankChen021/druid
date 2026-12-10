@@ -25,8 +25,9 @@ import org.apache.druid.server.security.Authorizer;
 import org.apache.druid.sql.calcite.parser.DruidSqlSecurityDdl;
 
 /**
- * Handles the statements that create and delete roles and give them to users: {@code CREATE ROLE},
- * {@code DROP ROLE}, {@code GRANT ROLE} and {@code REVOKE ROLE}. See {@link AuthorizerDdlHandler}.
+ * Handles the statements that create and delete roles and users and give roles to users: {@code CREATE ROLE},
+ * {@code DROP ROLE}, {@code GRANT ROLE}, {@code REVOKE ROLE}, {@code CREATE USER} and {@code DROP USER}. See
+ * {@link AuthorizerDdlHandler}.
  */
 public class SecurityDdlHandler extends AuthorizerDdlHandler
 {
@@ -46,7 +47,9 @@ public class SecurityDdlHandler extends AuthorizerDdlHandler
   @Override
   protected void validateStatement()
   {
-    roleName = stringValue(statement.getRole(), "role");
+    if (statement.getRole() != null) {
+      roleName = stringValue(statement.getRole(), "role");
+    }
     if (statement.getUser() != null) {
       userName = stringValue(statement.getUser(), "user");
     }
@@ -60,6 +63,8 @@ public class SecurityDdlHandler extends AuthorizerDdlHandler
       case DROP_ROLE -> authorizer.dropRole(authenticationResult, roleName);
       case GRANT_ROLE -> authorizer.grantRole(authenticationResult, roleName, userName);
       case REVOKE_ROLE -> authorizer.revokeRole(authenticationResult, roleName, userName);
+      case CREATE_USER -> authorizer.createUser(authenticationResult, userName);
+      case DROP_USER -> authorizer.dropUser(authenticationResult, userName);
       default -> throw DruidException.defensive("Unexpected operation[%s]", statement.getOperation());
     }
   }

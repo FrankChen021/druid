@@ -274,6 +274,27 @@ public class BasicRoleBasedAuthorizer implements Authorizer
     }
   }
 
+  /**
+   * Makes a user known to this authorizer by calling the Coordinator. It does not create the user of an
+   * authenticator, which holds the password.
+   */
+  @Override
+  public void createUser(AuthenticationResult grantor, String userName)
+  {
+    permissionClient().createUser(name, userName, grantor.getIdentity());
+  }
+
+  /**
+   * Removes a user from this authorizer by calling the Coordinator. The administrator and the internal user of the
+   * services are kept, see {@link #rejectBuiltIn}.
+   */
+  @Override
+  public void dropUser(AuthenticationResult grantor, String userName)
+  {
+    rejectBuiltIn("user", userName);
+    permissionClient().dropUser(name, userName, grantor.getIdentity());
+  }
+
   private BasicAuthorizerPermissionClient permissionClient()
   {
     if (permissionClient == null) {

@@ -159,4 +159,31 @@ public interface Authorizer
   {
     throw new UnsupportedOperationException("revokeRole");
   }
+
+  /**
+   * Makes a user known to this authorizer, so that the user can be given roles, for the SQL {@code CREATE USER}
+   * statement. The user has no roles at first. This does not let the user log in: that is the business of an
+   * {@link Authenticator}.
+   *
+   * @param grantor  The authentication result of the user who creates the user, for auditing
+   * @param userName The user to create
+   * @throws UnsupportedOperationException if this authorizer does not support creating users
+   */
+  default void createUser(AuthenticationResult grantor, String userName)
+  {
+    throw new UnsupportedOperationException("createUser");
+  }
+
+  /**
+   * Removes a user from this authorizer, together with the roles that the user was given, for the SQL
+   * {@code DROP USER} statement. The counterpart of {@link #createUser}.
+   *
+   * @param grantor  The authentication result of the user who deletes the user, for auditing
+   * @param userName The user to delete
+   * @throws UnsupportedOperationException if this authorizer does not support deleting users
+   */
+  default void dropUser(AuthenticationResult grantor, String userName)
+  {
+    throw new UnsupportedOperationException("dropUser");
+  }
 }

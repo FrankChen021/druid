@@ -486,7 +486,11 @@ REVOKE ROLE role FROM USER user_name
 - `GRANT ROLE` gives a role to a user, who then holds the permissions of the role. `REVOKE ROLE` takes the role from the user.
 - Write a role name or user name that isn't a valid identifier, such as a name with a dash, as a string literal: `GRANT ROLE 'data-team' TO USER 'alice@example.com'`.
 
-For example, to let the user `alice` read the datasources whose names start with `wiki`:
+For example, to let the user `alice` read the datasources whose names start with `wiki`, where [`CREATE USER`](#create-user-and-drop-user) is needed only if the Authorizer doesn't know `alice` yet:
+
+```sql
+CREATE USER alice
+```
 
 ```sql
 CREATE ROLE analyst
@@ -504,9 +508,26 @@ The statements fail if what they ask for is already in place or can't be done: c
 
 These statements have the same requirements and limitations as [`GRANT` and `REVOKE`](#grant-and-revoke): you need `WRITE` permission on the `CONFIG` resource `security`, only the `basic` Authorizer supports them, the change can take a few seconds to be in effect, and you can't use them with `EXPLAIN PLAN FOR`, with dynamic parameters, or with the MSQ task engine. In addition:
 
-- The user must be known to the Authorizer. To add users, use the API of the Authorizer.
+- The user must be known to the Authorizer. To add users, use [`CREATE USER`](#create-user-and-drop-user).
 - You can give roles to users only. To give a role to the members of an LDAP group, use the group mapping API of the Authorizer.
 - You can't delete the built-in roles `admin` and `druid_system` or take them from the users of the same names, because Druid services depend on them. The API of the Authorizer has no such restriction.
+
+## CREATE USER and DROP USER
+
+These statements add users to the Authorizer that authorizes you, and remove them from it. They return no rows.
+
+```sql
+CREATE USER user_name
+DROP USER user_name
+```
+
+- `CREATE USER` makes a user known to the Authorizer, with no roles, so that you can give roles to the user with [`GRANT ROLE`](#create-role-drop-role-grant-role-and-revoke-role).
+- `DROP USER` removes a user from the Authorizer, together with the roles that the user was given. You can't remove the built-in users `admin` and `druid_system`, because Druid services depend on them.
+- Write a user name that isn't a valid identifier as a string literal: `CREATE USER 'alice@example.com'`.
+
+These statements are about authorization only. They don't create or delete the account that a user logs in with, and they don't set a password: that is the task of the Authenticator, so use its API or the system that it reads users from. For example, a user who logs in through Kerberos or LDAP needs `CREATE USER` to be given roles with `GRANT ROLE`, and with the `basic` Authenticator you create the user and set the password with its API as well. Users who log in through LDAP can also get roles through group mappings, which need no `CREATE USER`.
+
+The statements fail when you create a user who exists or delete a user who doesn't exist. They have the same requirements and limitations as [`GRANT` and `REVOKE`](#grant-and-revoke).
 
 ## Identifiers and literals
 
