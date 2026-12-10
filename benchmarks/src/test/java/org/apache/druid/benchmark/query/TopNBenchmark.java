@@ -43,6 +43,8 @@ import org.apache.druid.query.aggregation.LongMaxAggregatorFactory;
 import org.apache.druid.query.aggregation.LongSumAggregatorFactory;
 import org.apache.druid.query.aggregation.hyperloglog.HyperUniquesAggregatorFactory;
 import org.apache.druid.query.aggregation.hyperloglog.HyperUniquesSerde;
+import org.apache.druid.query.aggregation.post.ArithmeticPostAggregator;
+import org.apache.druid.query.aggregation.post.FieldAccessPostAggregator;
 import org.apache.druid.query.context.ResponseContext;
 import org.apache.druid.query.ordering.StringComparators;
 import org.apache.druid.query.spec.MultipleIntervalSegmentSpec;
@@ -88,6 +90,7 @@ import org.openjdk.jmh.infra.Blackhole;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -104,7 +107,13 @@ public class TopNBenchmark
   @Param({"750000"})
   private int rowsPerSegment;
 
-  @Param({"basic.A", "basic.numericSort", "basic.alphanumericSort"})
+  @Param({
+      "basic.A",
+      "basic.numericSort",
+      "basic.alphanumericSort",
+      "basic.highCardinality",
+      "basic.highCardinalityPostAgg"
+  })
   private String schemaAndQuery;
 
   @Param({"10"})
@@ -148,12 +157,7 @@ public class TopNBenchmark
     { // basic.A
       QuerySegmentSpec intervalSpec = new MultipleIntervalSegmentSpec(Collections.singletonList(basicSchema.getDataInterval()));
 
-      List<AggregatorFactory> queryAggs = new ArrayList<>();
-      queryAggs.add(new LongSumAggregatorFactory("sumLongSequential", "sumLongSequential"));
-      queryAggs.add(new LongMaxAggregatorFactory("maxLongUniform", "maxLongUniform"));
-      queryAggs.add(new DoubleSumAggregatorFactory("sumFloatNormal", "sumFloatNormal"));
-      queryAggs.add(new DoubleMinAggregatorFactory("minFloatZipf", "minFloatZipf"));
-      queryAggs.add(new HyperUniquesAggregatorFactory("hyperUniquesMet", "hyper"));
+      List<AggregatorFactory> queryAggs = makeBasicAggregators();
 
       TopNQueryBuilder queryBuilderA = new TopNQueryBuilder()
           .dataSource("blah")
@@ -197,8 +201,57 @@ public class TopNBenchmark
 
       basicQueries.put("alphanumericSort", queryBuilderA);
     }
+    { // basic.highCardinality: many more dimension values than the threshold, ordered by an aggregator
+      final QuerySegmentSpec intervalSpec =
+          new MultipleIntervalSegmentSpec(Collections.singletonList(basicSchema.getDataInterval()));
+
+      final TopNQueryBuilder queryBuilderA = new TopNQueryBuilder()
+          .dataSource("blah")
+          .granularity(Granularity.fromString(queryGranularity))
+          .dimension("dimUniform")
+          .metric("sumFloatNormal")
+          .intervals(intervalSpec)
+          .aggregators(makeBasicAggregators());
+
+      basicQueries.put("highCardinality", queryBuilderA);
+    }
+    { // basic.highCardinalityPostAgg: many more dimension values than the threshold, ordered by a post-aggregator
+      final QuerySegmentSpec intervalSpec =
+          new MultipleIntervalSegmentSpec(Collections.singletonList(basicSchema.getDataInterval()));
+
+      final TopNQueryBuilder queryBuilderA = new TopNQueryBuilder()
+          .dataSource("blah")
+          .granularity(Granularity.fromString(queryGranularity))
+          .dimension("dimUniform")
+          .metric("sumPlusMax")
+          .intervals(intervalSpec)
+          .aggregators(makeBasicAggregators())
+          .postAggregators(
+              new ArithmeticPostAggregator(
+                  "sumPlusMax",
+                  "+",
+                  Arrays.asList(
+                      new FieldAccessPostAggregator("sumFloatNormal", "sumFloatNormal"),
+                      new FieldAccessPostAggregator("maxLongUniform", "maxLongUniform")
+                  )
+              )
+          );
+
+      basicQueries.put("highCardinalityPostAgg", queryBuilderA);
+    }
 
     SCHEMA_QUERY_MAP.put("basic", basicQueries);
+  }
+
+  private static List<AggregatorFactory> makeBasicAggregators()
+  {
+    final List<AggregatorFactory> queryAggs = new ArrayList<>();
+    queryAggs.add(new LongSumAggregatorFactory("sumLongSequential", "sumLongSequential"));
+    queryAggs.add(new LongMaxAggregatorFactory("maxLongUniform", "maxLongUniform"));
+    queryAggs.add(new DoubleSumAggregatorFactory("sumFloatNormal", "sumFloatNormal"));
+    queryAggs.add(new DoubleMinAggregatorFactory("minFloatZipf", "minFloatZipf"));
+    queryAggs.add(new HyperUniquesAggregatorFactory("hyperUniquesMet", "hyper"));
+    return queryAggs;
   }
 
   /**
