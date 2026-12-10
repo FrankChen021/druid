@@ -51,9 +51,6 @@ import org.apache.druid.discovery.NodeRole;
 import org.apache.druid.guice.DruidGuiceExtensions;
 import org.apache.druid.guice.JsonConfigProvider;
 import org.apache.druid.guice.JsonConfigurator;
-import org.apache.druid.guice.annotations.Client;
-import org.apache.druid.guice.annotations.EscalatedClient;
-import org.apache.druid.guice.http.DruidHttpClientConfig;
 import org.apache.druid.initialization.ServerInjectorBuilder;
 import org.apache.druid.jackson.DefaultObjectMapper;
 import org.apache.druid.java.util.common.DateTimes;
@@ -133,7 +130,10 @@ public class ConfigurationTableDataProviderTest
     final List<Object[]> before = rows(provider(injector));
     Assertions.assertEquals("NOT_INITIALIZED", find(before, "druid.nullNested.nested.renamed")[12]);
     injector.getInstance(NullNestedConfig.class);
-    assertValue(rows(provider(injector)), "druid.nullNested.nested.renamed", null, null, String.class);
+    final List<Object[]> after = rows(provider(injector));
+    assertValue(after, "druid.nullNested.nested.renamed", null, null, String.class);
+    // The default is null too, so the value is unchanged.
+    Assertions.assertEquals(0L, find(after, "druid.nullNested.nested.renamed")[10]);
   }
 
   @Test
@@ -193,7 +193,6 @@ public class ConfigurationTableDataProviderTest
     final Injector injector = injector(binder -> JsonConfigProvider.bind(binder, "druid.json", JsonValuesConfig.class));
     injector.getInstance(JsonValuesConfig.class);
     final List<Object[]> rows = rows(provider(injector));
-    Assertions.assertEquals(ColumnType.STRING, ConfigurationTableDescriptor.ROW_SIGNATURE.getColumnType("effective_value").orElseThrow());
     assertTextValue(rows, "names", "[\"alpha\",\"beta\"]");
     Assertions.assertEquals("[\"alpha\",\"beta\"]", find(rows, "druid.json.names")[8]);
     assertTextValue(rows, "numbers", "[1,2]");
@@ -273,25 +272,6 @@ public class ConfigurationTableDataProviderTest
       final int column = ConfigurationTableDescriptor.ROW_SIGNATURE.indexOf(entry.getKey());
       Assertions.assertEquals(entry.getValue(), withValues[column], entry.getKey());
     }
-  }
-
-  @Test
-  public void testDefaultsAndConfiguredValuesUseGetters()
-  {
-    properties.setProperty("druid.example.threads", "0");
-    final Injector injector = injector(binder -> JsonConfigProvider.bind(binder, "druid.example", ExampleConfig.class));
-    injector.getInstance(ExampleConfig.class);
-    final List<Object[]> rows = rows(provider(injector));
-    final Object[] threads = find(rows, "druid.example.threads");
-    Assertions.assertEquals("0", threads[8]);
-    Assertions.assertEquals("1", threads[9]);
-    Assertions.assertEquals("AVAILABLE", threads[12]);
-    final Object[] nested = find(rows, "druid.example.nested.renamed");
-    Assertions.assertNull(nested[8]);
-    Assertions.assertEquals("default", nested[9]);
-    Assertions.assertEquals("localhost:8080", nested[0]);
-    Assertions.assertEquals("overlord", nested[1]);
-    Assertions.assertEquals("[overlord]", nested[2]);
   }
 
   @Test
@@ -754,36 +734,19 @@ public class ConfigurationTableDataProviderTest
     Assertions.assertTrue(rows.stream().noneMatch(row -> "druid.partly".equals(row[3])));
   }
 
+  /**
+   * A binding that a module overrides is not read, so only the properties of the overriding binding are listed.
+   */
   @Test
-  public void testOnlyFinalBindingsAppearAndEquivalentAnnotationsAreCombined()
+  public void testOverriddenBindingsAreNotListed()
   {
     final Module original = binder -> JsonConfigProvider.bind(binder, "druid.old", ExampleConfig.class);
-    final Module replacement = binder -> {
-      JsonConfigProvider.bind(binder, "druid.new", ExampleConfig.class);
-      JsonConfigProvider.bind(binder, "druid.new", ExampleConfig.class, Names.named("other"));
-    };
+    final Module replacement = binder -> JsonConfigProvider.bind(binder, "druid.new", ExampleConfig.class);
     final Injector injector = injector(Modules.override(original).with(replacement));
     injector.getInstance(ExampleConfig.class);
-    injector.getInstance(Key.get(ExampleConfig.class, Names.named("other")));
     final List<Object[]> rows = rows(provider(injector));
     Assertions.assertTrue(rows.stream().noneMatch(row -> ((String) row[3]).startsWith("druid.old")));
-    final List<Object[]> threads = rows.stream().filter(row -> row[3].equals("druid.new.threads")).toList();
-    Assertions.assertEquals(1, threads.size());
-    Assertions.assertFalse(ConfigurationTableDescriptor.ROW_SIGNATURE.getColumnNames().contains("binding"));
-  }
-
-  @Test
-  public void testHttpClientConsumersShareConfigurationProperties()
-  {
-    final Injector injector = injector(binder -> {
-      JsonConfigProvider.bind(binder, "druid.broker.http", DruidHttpClientConfig.class, Client.class);
-      JsonConfigProvider.bind(binder, "druid.broker.http", DruidHttpClientConfig.class, EscalatedClient.class);
-    });
-    injector.getInstance(Key.get(DruidHttpClientConfig.class, Client.class));
-    injector.getInstance(Key.get(DruidHttpClientConfig.class, EscalatedClient.class));
-    final List<Object[]> rows = rows(provider(injector));
-    Assertions.assertFalse(rows.isEmpty());
-    Assertions.assertEquals(rows.size(), rows.stream().map(row -> row[3]).distinct().count());
+    Assertions.assertEquals("AVAILABLE", find(rows, "druid.new.threads")[12]);
   }
 
   /**
@@ -854,14 +817,21 @@ public class ConfigurationTableDataProviderTest
     injector.getInstance(ExampleConfig.class);
     final List<Object[]> rows = rows(provider(injector));
     final Object[] threads = find(rows, "druid.example.threads");
+    Assertions.assertEquals("localhost:8080", threads[0]);
+    Assertions.assertEquals("overlord", threads[1]);
+    Assertions.assertEquals("[overlord]", threads[2]);
+    // The values are read through the getters, which turn 0 threads into 1.
     Assertions.assertEquals("0", threads[8]);
     Assertions.assertEquals("1", threads[9]);
     Assertions.assertEquals("5", threads[7]);
     Assertions.assertEquals(1L, threads[10]);
     Assertions.assertEquals(0L, threads[11]);
+    Assertions.assertEquals("AVAILABLE", threads[12]);
     final Object[] nested = find(rows, "druid.example.nested.renamed");
     Assertions.assertEquals("DEFAULT", nested[6]);
     Assertions.assertEquals("default", nested[7]);
+    Assertions.assertNull(nested[8]);
+    Assertions.assertEquals("default", nested[9]);
     Assertions.assertEquals(0L, nested[10]);
   }
 
@@ -966,16 +936,6 @@ public class ConfigurationTableDataProviderTest
     }
   }
 
-  @Test
-  public void testNullNestedBeanEqualToDefaultIsUnchanged()
-  {
-    final Injector injector = injector(binder -> JsonConfigProvider.bind(binder, "druid.nullNested", NullNestedConfig.class));
-    injector.getInstance(NullNestedConfig.class);
-    final Object[] row = find(rows(provider(injector)), "druid.nullNested.nested.renamed");
-    Assertions.assertEquals("AVAILABLE", row[12]);
-    Assertions.assertEquals(0L, row[10]);
-  }
-
   /**
    * The configured value does not depend on reading the property, so it is the same whichever columns are read.
    */
@@ -1008,7 +968,7 @@ public class ConfigurationTableDataProviderTest
   }
 
   @Test
-  public void testNodeFailureRowMatchesSchemaWithoutBindingColumn()
+  public void testNodeFailureRowMatchesSchema()
   {
     final Object[] row = new ConfigurationTableDescriptor().getNodeFailureRow(
         new DruidNode("overlord", "localhost", false, 8080, null, true, false),

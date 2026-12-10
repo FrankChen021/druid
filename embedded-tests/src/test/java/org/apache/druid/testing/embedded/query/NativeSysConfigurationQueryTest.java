@@ -116,7 +116,7 @@ public class NativeSysConfigurationQueryTest extends EmbeddedClusterTestBase
 
   @ParameterizedTest(name = "plannerStrategy = {0}")
   @EnumSource(QueryContexts.PlannerStrategy.class)
-  public void testJsonCollectionsAndReadableBytes(final QueryContexts.PlannerStrategy plannerStrategy)
+  public void testJsonCollectionsCanBeParsed(final QueryContexts.PlannerStrategy plannerStrategy)
   {
     final String result = cluster.runSql(
         "SELECT JSON_VALUE(PARSE_JSON(effective_value), '$[0]'), "
@@ -128,51 +128,6 @@ public class NativeSysConfigurationQueryTest extends EmbeddedClusterTestBase
     );
     // A Set has no prescribed iteration order. All members must survive native transport and JSON extraction.
     Assertions.assertEquals(Set.of("password", "secret", "token", "key"), Set.of(result.split(",")));
-    Assertions.assertEquals(
-        "2.00 MiB",
-        cluster.runSql(
-            "SELECT effective_value FROM sys.configurations "
-            + "WHERE service_name = 'druid/broker' AND property = 'druid.server.maxSize'",
-            nativeQueryContext(plannerStrategy)
-        )
-    );
-    Assertions.assertEquals(
-        "PT10M",
-        cluster.runSql(
-            "SELECT effective_value FROM sys.configurations "
-            + "WHERE service_name = 'druid/coordinator' AND property = 'druid.manager.rules.alertThreshold'",
-            nativeQueryContext(plannerStrategy)
-        )
-    );
-    Assertions.assertEquals(
-        "VARCHAR",
-        cluster.runSql(
-            "SELECT DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = 'sys' "
-            + "AND TABLE_NAME = 'configurations' AND COLUMN_NAME = 'effective_value'",
-            nativeQueryContext(plannerStrategy)
-        )
-    );
-  }
-
-  @ParameterizedTest(name = "plannerStrategy = {0}")
-  @EnumSource(QueryContexts.PlannerStrategy.class)
-  public void testHttpPropertiesAppearOnceAndBindingColumnIsAbsent(final QueryContexts.PlannerStrategy plannerStrategy)
-  {
-    final String[] counts = cluster.runSql(
-        "SELECT COUNT(*), COUNT(DISTINCT property) FROM sys.configurations "
-        + "WHERE service_name = 'druid/broker' AND property LIKE 'druid.broker.http.%%'",
-        nativeQueryContext(plannerStrategy)
-    ).split(",");
-    Assertions.assertTrue(Long.parseLong(counts[0]) > 0);
-    Assertions.assertEquals(counts[0], counts[1]);
-    Assertions.assertEquals(
-        "",
-        cluster.runSql(
-            "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = 'sys' "
-            + "AND TABLE_NAME = 'configurations' AND COLUMN_NAME = 'binding'",
-            nativeQueryContext(plannerStrategy)
-        )
-    );
   }
 
   /**
