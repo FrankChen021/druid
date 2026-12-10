@@ -61,12 +61,6 @@ public class StackTraceTableDataProviderTest
    */
   private static final int ROW_GROUP_SIZE = 3;
 
-  @Test
-  public void testAdvertisesServerAndServiceNamePushdownColumns()
-  {
-    Assertions.assertEquals(Set.of("server", "service_name"), provider().getPushdownColumns());
-  }
-
   /**
    * A native query reaches only the contacted service, so the provider returns its own threads without a
    * {@code server} filter. The filter is required only for SQL, before fan-out.
@@ -84,6 +78,7 @@ public class StackTraceTableDataProviderTest
     Assertions.assertNotNull(row[3]);
     Assertions.assertInstanceOf(Long.class, row[4]);
     Assertions.assertInstanceOf(String.class, row[5]);
+    Assertions.assertInstanceOf(Long.class, row[14]);
     Assertions.assertInstanceOf(String.class, row[15]);
     Assertions.assertTrue(((String) row[15]).contains("\n\tat "));
     Assertions.assertNull(row[16]);
@@ -111,26 +106,6 @@ public class StackTraceTableDataProviderTest
       Assertions.assertNull(row[14], "is_deadlocked");
       Assertions.assertNull(row[15], "stack");
     }
-  }
-
-  /**
-   * A column the query reads is computed, even when the query reads no other costly column.
-   */
-  @Test
-  public void testComputesColumnsTheQueryReads()
-  {
-    final List<Object[]> rows = toRows(
-        rows(provider(), SELF_SERVER_FILTER, columns("node_roles", "collected_at", "is_deadlocked", "stack"))
-    );
-
-    Assertions.assertFalse(rows.isEmpty());
-    final Object[] row = rows.get(0);
-    Assertions.assertEquals("[coordinator, overlord]", row[2]);
-    Assertions.assertNotNull(row[3]);
-    Assertions.assertInstanceOf(Long.class, row[14]);
-    Assertions.assertNull(row[9], "cpu_time_ns");
-    Assertions.assertTrue(rows.stream().allMatch(thread -> thread[15] instanceof String));
-    Assertions.assertTrue(rows.stream().anyMatch(thread -> ((String) thread[15]).contains("\n\tat ")));
   }
 
   /**

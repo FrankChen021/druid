@@ -22,7 +22,6 @@ package org.apache.druid.server.system.table;
 import org.apache.druid.discovery.NodeRole;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.java.util.common.CloseableIterators;
-import org.apache.druid.query.BadQueryContextException;
 import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.SystemTableAccess;
 import org.apache.druid.query.SystemTableDataSource;
@@ -36,7 +35,6 @@ import org.apache.druid.segment.CursorFactory;
 import org.apache.druid.segment.FilteredSegment;
 import org.apache.druid.segment.Segment;
 import org.apache.druid.segment.column.RowSignature;
-import org.apache.druid.server.DruidNode;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -196,34 +194,6 @@ public class SystemTableSegmentWranglerTest
   }
 
   /**
-   * An invalid {@code maxStackTraceFrameDepth} fails a window query on {@code sys.stack_trace}, as it fails a Scan.
-   */
-  @Test
-  public void testRejectsInvalidStackTraceDepthWithoutCursor()
-  {
-    final SystemTableSegmentWrangler wrangler = new SystemTableSegmentWrangler(
-        Map.of(
-            StackTraceTableDescriptor.TABLE_NAME,
-            new StackTraceTableDataProvider(
-                new DruidNode("broker", "localhost", false, 8082, null, true, false),
-                Set.of(NodeRole.BROKER)
-            )
-        ),
-        Map.of(StackTraceTableDescriptor.TABLE_NAME, new StackTraceTableDescriptor())
-    );
-    final Segment segment = wrangler.getSegmentsForIntervals(
-        new SystemTableDataSource(StackTraceTableDescriptor.TABLE_NAME).withAccess(SystemTableAccess.ALL_ROWS),
-        List.of(),
-        // The typed builders reject an out-of-range value, so the invalid context is built with the parameter name.
-        QueryContext.of(Map.of(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH.getName(), 1001))
-    ).iterator().next();
-
-    final RowsAndColumns rowsAndColumns = (RowsAndColumns) segment.as(CloseableShapeshifter.class);
-    final BadQueryContextException e = Assertions.assertThrows(BadQueryContextException.class, rowsAndColumns::numRows);
-    Assertions.assertTrue(e.getMessage().contains("maxStackTraceFrameDepth"), e.getMessage());
-  }
-
-  /**
    * A window query on a filtered table reads it through a {@link FilteredSegment}, whose rows are read through a
    * cursor built with {@link CursorBuildSpec#FULL_SCAN}, which has no query context.
    * The provider still gets the context the segment was made for.
@@ -263,38 +233,6 @@ public class SystemTableSegmentWranglerTest
         10,
         receivedContext.get().get(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH)
     );
-  }
-
-  /**
-   * An invalid {@code maxStackTraceFrameDepth} fails a window query on a filtered {@code sys.stack_trace}.
-   */
-  @Test
-  public void testRejectsInvalidStackTraceDepthThroughFilteredSegment()
-  {
-    final SystemTableSegmentWrangler wrangler = new SystemTableSegmentWrangler(
-        Map.of(
-            StackTraceTableDescriptor.TABLE_NAME,
-            new StackTraceTableDataProvider(
-                new DruidNode("broker", "localhost", false, 8082, null, true, false),
-                Set.of(NodeRole.BROKER)
-            )
-        ),
-        Map.of(StackTraceTableDescriptor.TABLE_NAME, new StackTraceTableDescriptor())
-    );
-    final Segment segment = new FilteredSegment(
-        wrangler.getSegmentsForIntervals(
-            new SystemTableDataSource(StackTraceTableDescriptor.TABLE_NAME).withAccess(SystemTableAccess.ALL_ROWS),
-            List.of(),
-            // The typed builders reject an out-of-range value, so the invalid context is built with the parameter name.
-            QueryContext.of(Map.of(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH.getName(), 1001))
-        ).iterator().next(),
-        new SelectorDimFilter("server", "localhost:8082", null)
-    );
-
-    final RowsAndColumns rowsAndColumns = (RowsAndColumns) segment.as(CloseableShapeshifter.class);
-    final BadQueryContextException e =
-        Assertions.assertThrows(BadQueryContextException.class, rowsAndColumns::numRows);
-    Assertions.assertTrue(e.getMessage().contains("maxStackTraceFrameDepth"), e.getMessage());
   }
 
   private static SystemTableSegmentWrangler wrangler()

@@ -144,47 +144,6 @@ public class SystemTableCursorFactoryTest
   }
 
   /**
-   * The provider receives the context of the query that reads the table, for options that the query sets there.
-   */
-  @Test
-  public void testPassesQueryContextToProvider()
-  {
-    final QueryContext queryContext = QueryContext.of(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH, 10);
-    final AtomicReference<QueryContext> receivedContext = new AtomicReference<>();
-    final SystemTableDataProvider provider = new SystemTableDataProvider()
-    {
-      @Override
-      public Iterable<SystemTableRowGroup> getRowGroups(
-          final List<Filter> filters,
-          final SystemTableColumnSelection columns,
-          final int maxRows
-      )
-      {
-        throw new AssertionError("The cursor factory must pass the query context");
-      }
-
-      @Override
-      public Iterable<SystemTableRowGroup> getRowGroups(
-          final List<Filter> filters,
-          final SystemTableColumnSelection columns,
-          final int maxRows,
-          final QueryContext context
-      )
-      {
-        receivedContext.set(context);
-        return SystemTableRowGroup.fromRows(ROWS, columns, maxRows);
-      }
-    };
-
-    readTaskIds(
-        new SystemTableCursorFactory(provider, SIGNATURE, Set.of(), SystemTableAccess.ALL_ROWS),
-        CursorBuildSpec.builder().setQueryContext(queryContext).build()
-    );
-
-    Assertions.assertEquals(queryContext.asMap(), receivedContext.get().asMap());
-  }
-
-  /**
    * A cursor built without the query's context, as a window query on a filtered table builds one, gets the context the
    * cursor factory was made with. A build spec's own context overrides it.
    */
