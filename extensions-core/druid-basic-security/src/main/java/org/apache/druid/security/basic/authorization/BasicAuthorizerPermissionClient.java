@@ -42,9 +42,9 @@ import java.util.Map;
 import java.util.concurrent.ExecutionException;
 
 /**
- * Changes the roles of a basic authorizer and their permissions by calling the Coordinator, which owns
- * the roles. Services other than the Coordinator hold a read-only copy of the roles that the Coordinator keeps up to
- * date, so a change takes effect on them when the Coordinator has propagated it.
+ * Changes the roles and users of a basic authorizer by calling the Coordinator, which owns them. Services other
+ * than the Coordinator hold a read-only copy that the Coordinator keeps up to date, so a change takes effect on
+ * them when the Coordinator has propagated it.
  * <p>
  * The requests are sent with the internal credentials of this service. The caller is responsible for having
  * authorized the user on whose behalf it changes the permissions; the user is recorded as the author in the audit log
@@ -167,6 +167,22 @@ public class BasicAuthorizerPermissionClient
     );
   }
 
+  /**
+   * Makes a user known to the authorizer, with no roles.
+   */
+  public void createUser(final String authorizerName, final String userName, final String author)
+  {
+    send(HttpMethod.POST, userPath(authorizerName, userName), null, author, "create user", userName);
+  }
+
+  /**
+   * Removes a user from the authorizer, together with the roles that the user was given.
+   */
+  public void dropUser(final String authorizerName, final String userName, final String author)
+  {
+    send(HttpMethod.DELETE, userPath(authorizerName, userName), null, author, "drop user", userName);
+  }
+
   private void update(
       final String operation,
       final String authorizerName,
@@ -195,15 +211,19 @@ public class BasicAuthorizerPermissionClient
     );
   }
 
-  private static String userRolePath(final String authorizerName, final String userName, final String roleName)
+  private static String userPath(final String authorizerName, final String userName)
   {
     return StringUtils.format(
-        "%s/%s/users/%s/roles/%s",
+        "%s/%s/users/%s",
         BASE_PATH,
         pathSegment(authorizerName),
-        pathSegment(userName),
-        pathSegment(roleName)
+        pathSegment(userName)
     );
+  }
+
+  private static String userRolePath(final String authorizerName, final String userName, final String roleName)
+  {
+    return userPath(authorizerName, userName) + "/roles/" + pathSegment(roleName);
   }
 
   /**

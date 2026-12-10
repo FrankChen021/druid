@@ -125,6 +125,18 @@ public class TestAuthorizer
       {
         recordRoleCall("revokeRole", grantor, roleName, userName);
       }
+
+      @Override
+      public void createUser(AuthenticationResult grantor, String userName)
+      {
+        recordRoleCall("createUser", grantor, userName);
+      }
+
+      @Override
+      public void dropUser(AuthenticationResult grantor, String userName)
+      {
+        recordRoleCall("dropUser", grantor, userName);
+      }
     };
   }
 
@@ -140,7 +152,7 @@ public class TestAuthorizer
   }
 
   /**
-   * The calls of the methods of {@link Authorizer} that create and delete roles and give them to users, on the
+   * The calls of the methods of {@link Authorizer} that create and delete roles and users and give roles to users, on the
    * authorizers made by {@link #simple}, for tests of the statements to check. A call is recorded as the name of the
    * method, its names and the user, such as {@code grantRole(analyst, alice) by superuser}. Such tests clear it before
    * each test.

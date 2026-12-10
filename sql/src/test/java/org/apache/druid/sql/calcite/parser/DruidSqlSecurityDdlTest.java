@@ -55,6 +55,20 @@ public class DruidSqlSecurityDdlTest
   }
 
   @Test
+  public void testParseCreateAndDropUser()
+  {
+    final DruidSqlSecurityDdl create = parse("CREATE USER alice");
+    Assertions.assertEquals(DruidSqlSecurityDdl.Operation.CREATE_USER, create.getOperation());
+    Assertions.assertEquals("CREATE USER", create.operationName());
+    Assertions.assertEquals("alice", create.getUser().toString());
+    Assertions.assertNull(create.getRole());
+
+    final DruidSqlSecurityDdl drop = parse("DROP USER 'alice@example.com'");
+    Assertions.assertEquals(DruidSqlSecurityDdl.Operation.DROP_USER, drop.getOperation());
+    Assertions.assertEquals("'alice@example.com'", drop.getUser().toString());
+  }
+
+  @Test
   public void testGrantOfPermissionsIsStillAGrantOfPermissions()
   {
     // GRANT ROLE is tried first, and must leave the statements about permissions alone
@@ -75,6 +89,8 @@ public class DruidSqlSecurityDdlTest
     assertUnparseRoundTrips("DROP ROLE 'data-team'");
     assertUnparseRoundTrips("GRANT ROLE \"analyst\" TO USER \"alice\"");
     assertUnparseRoundTrips("REVOKE ROLE \"analyst\" FROM USER 'alice@example.com'");
+    assertUnparseRoundTrips("CREATE USER \"alice\"");
+    assertUnparseRoundTrips("DROP USER 'alice@example.com'");
   }
 
   @Test
@@ -93,6 +109,13 @@ public class DruidSqlSecurityDdlTest
     assertInvalid("GRANT ROLE analyst TO USER");
     assertInvalid("GRANT ROLE ? TO USER alice");
     assertInvalid("EXPLAIN PLAN FOR CREATE ROLE analyst");
+    assertInvalid("CREATE USER");
+    assertInvalid("CREATE USER a, b");
+    // USER is a reserved word, so a user of that name is written as a string
+    assertInvalid("CREATE USER user");
+    // A password is the business of an authenticator
+    assertInvalid("CREATE USER alice PASSWORD 'secret'");
+    assertInvalid("DROP USER");
   }
 
   private static DruidSqlSecurityDdl parse(final String sql)

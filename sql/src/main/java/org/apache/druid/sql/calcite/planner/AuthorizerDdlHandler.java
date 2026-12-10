@@ -39,8 +39,8 @@ import org.apache.druid.sql.calcite.run.EngineFeature;
 import java.util.Collections;
 
 /**
- * Base of the handlers of the statements that change the roles of an authorizer, such as {@code GRANT} and
- * {@code CREATE ROLE}.
+ * Base of the handlers of the statements that change the roles and users of an authorizer, such as {@code GRANT},
+ * {@code CREATE ROLE} and {@code CREATE USER}.
  * <p>
  * These statements are not queries. A subclass validates the statement and applies it through a method of the
  * {@link Authorizer} of the user who runs the statement, when the statement is run. No rows are returned.
@@ -163,7 +163,7 @@ public abstract class AuthorizerDdlHandler extends SqlStatementHandler.BaseState
    *
    * @param what what the name is of, for messages
    */
-  protected static String stringValue(final SqlNode node, final String what)
+  static String stringValue(final SqlNode node, final String what)
   {
     final String value;
     if (node instanceof SqlIdentifier identifier) {

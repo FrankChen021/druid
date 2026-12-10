@@ -44,7 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Tests that the statements that create and delete roles and give them to users are authorized and call the
+ * Tests that the statements that create and delete roles and users and give roles to users are authorized and call the
  * authorizer of the user as they claim to. The authorizer of the tests records the calls. Only the superuser may
  * change the security configuration.
  */
@@ -54,7 +54,9 @@ public class CalciteSecurityDdlTest extends BaseCalciteQueryTest
       "CREATE ROLE analyst",
       "DROP ROLE analyst",
       "GRANT ROLE analyst TO USER alice",
-      "REVOKE ROLE analyst FROM USER alice"
+      "REVOKE ROLE analyst FROM USER alice",
+      "CREATE USER alice",
+      "DROP USER alice"
   );
 
   @BeforeEach
@@ -76,7 +78,9 @@ public class CalciteSecurityDdlTest extends BaseCalciteQueryTest
             "createRole(analyst)" + by,
             "dropRole(analyst)" + by,
             "grantRole(analyst, alice)" + by,
-            "revokeRole(analyst, alice)" + by
+            "revokeRole(analyst, alice)" + by,
+            "createUser(alice)" + by,
+            "dropUser(alice)" + by
         ),
         TestAuthorizer.ROLE_CALLS
     );
@@ -136,6 +140,10 @@ public class CalciteSecurityDdlTest extends BaseCalciteQueryTest
         "The user must not be empty",
         assertThrows(DruidException.class, () -> execute("GRANT ROLE analyst TO USER ''")).getMessage()
     );
+    assertEquals(
+        "The user must not be empty",
+        assertThrows(DruidException.class, () -> execute("CREATE USER ''")).getMessage()
+    );
     assertTrue(TestAuthorizer.ROLE_CALLS.isEmpty());
   }
 
@@ -147,9 +155,12 @@ public class CalciteSecurityDdlTest extends BaseCalciteQueryTest
         "CREATE ROLE " + role,
         "DROP ROLE " + role,
         "GRANT ROLE " + role + " TO USER alice",
-        "REVOKE ROLE " + role + " FROM USER alice"
+        "REVOKE ROLE " + role + " FROM USER alice",
+        "CREATE USER " + role,
+        "DROP USER " + role
     );
-    final List<String> names = ImmutableList.of("CREATE ROLE", "DROP ROLE", "GRANT ROLE", "REVOKE ROLE");
+    final List<String> names =
+        ImmutableList.of("CREATE ROLE", "DROP ROLE", "GRANT ROLE", "REVOKE ROLE", "CREATE USER", "DROP USER");
 
     for (int i = 0; i < statements.size(); i++) {
       final String sql = statements.get(i);
