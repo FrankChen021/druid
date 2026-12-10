@@ -30,6 +30,7 @@ import org.apache.druid.security.basic.BasicAuthUtils;
 import org.apache.druid.security.basic.authorization.db.cache.BasicAuthorizerCacheManager;
 import org.apache.druid.security.basic.authorization.entity.BasicAuthorizerPermission;
 import org.apache.druid.security.basic.authorization.entity.BasicAuthorizerRole;
+import org.apache.druid.security.basic.authorization.entity.BasicAuthorizerUser;
 import org.apache.druid.server.security.Access;
 import org.apache.druid.server.security.Action;
 import org.apache.druid.server.security.AuthenticationResult;
@@ -57,6 +58,8 @@ public class BasicRoleBasedAuthorizer implements Authorizer
   private final String name;
   private final BasicAuthDBConfig dbConfig;
   private final RoleProvider roleProvider;
+  @Nullable
+  private final BasicAuthorizerCacheManager cacheManager;
   @Nullable
   private final BasicAuthorizerPermissionClient permissionClient;
 
@@ -102,6 +105,7 @@ public class BasicRoleBasedAuthorizer implements Authorizer
   {
     this.name = name;
     this.permissionClient = permissionClient;
+    this.cacheManager = cacheManager;
     this.dbConfig = new BasicAuthDBConfig(
         null,
         null,
@@ -168,11 +172,82 @@ public class BasicRoleBasedAuthorizer implements Authorizer
       return Optional.of(List.of());
     }
 
+    return Optional.of(grantsOfRoles(roleNames, roleMap()));
+  }
+
+  /**
+   * Lists the roles, sorted by name. This and the other methods that list roles, users and their permissions read
+   * the copy that the Coordinator keeps up to date on this service, which is what this service enforces. A change
+   * shows once it is in effect here.
+   */
+  @Override
+  public Optional<List<String>> listRoles(AuthenticationResult requester)
+  {
+    return Optional.of(List.copyOf(new TreeSet<>(roleMap().keySet())));
+  }
+
+  /**
+   * Lists the users who were added to this authorizer, sorted by name. Users who get their roles only through the
+   * mapping of an LDAP group are not among them.
+   */
+  @Override
+  public Optional<List<String>> listUsers(AuthenticationResult requester)
+  {
+    return Optional.of(List.copyOf(new TreeSet<>(userMap().keySet())));
+  }
+
+  @Override
+  public Optional<List<Grant>> listGrantsOfRole(AuthenticationResult requester, String roleName)
+  {
+    final Map<String, BasicAuthorizerRole> roleMap = roleMap();
+    if (!roleMap.containsKey(roleName)) {
+      throw InvalidInput.exception("Role [%s] does not exist.", roleName);
+    }
+    return Optional.of(grantsOfRoles(Set.of(roleName), roleMap));
+  }
+
+  /**
+   * Lists the permissions of the roles that the user was given. Roles that a user gets through the mapping of an
+   * LDAP group are not included, because the groups of a user are known only when the user logs in. For the same
+   * reason, a user who has roles only through such mappings is not known here.
+   */
+  @Override
+  public Optional<List<Grant>> listGrantsOfUser(AuthenticationResult requester, String userName)
+  {
+    final BasicAuthorizerUser user = userMap().get(userName);
+    if (user == null) {
+      throw InvalidInput.exception("User [%s] is not known to authorizer [%s].", userName, name);
+    }
+    // Sorted, so that the grants are listed in the same order every time
+    return Optional.of(grantsOfRoles(new TreeSet<>(user.getRoles()), roleMap()));
+  }
+
+  private Map<String, BasicAuthorizerRole> roleMap()
+  {
     final Map<String, BasicAuthorizerRole> roleMap = roleProvider.getRoleMap(name);
     if (roleMap == null) {
       throw new IAE("Could not load roleMap for authorizer [%s]", name);
     }
+    return roleMap;
+  }
 
+  private Map<String, BasicAuthorizerUser> userMap()
+  {
+    final Map<String, BasicAuthorizerUser> userMap = cacheManager == null ? null : cacheManager.getUserMap(name);
+    if (userMap == null) {
+      throw new IAE("Could not load userMap for authorizer [%s]", name);
+    }
+    return userMap;
+  }
+
+  /**
+   * Returns the permissions of roles as grants, each once. A role that is not in the map has none.
+   */
+  private static List<Grant> grantsOfRoles(
+      final Set<String> roleNames,
+      final Map<String, BasicAuthorizerRole> roleMap
+  )
+  {
     // A set, because several roles can hold the same permission
     final Set<Grant> grants = new LinkedHashSet<>();
     for (final String roleName : roleNames) {
@@ -190,7 +265,7 @@ public class BasicRoleBasedAuthorizer implements Authorizer
         }
       }
     }
-    return Optional.of(List.copyOf(grants));
+    return List.copyOf(grants);
   }
 
   /**

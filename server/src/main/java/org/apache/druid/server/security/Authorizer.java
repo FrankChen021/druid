@@ -73,6 +73,59 @@ public interface Authorizer
   }
 
   /**
+   * Lists the roles of this authorizer, for the SQL {@code SHOW ROLES} statement. The caller has already checked
+   * that {@code requester} may read the security configuration, which also holds for the other methods that list
+   * what is not the requester's own.
+   *
+   * @param requester The authentication result of the user who asks
+   * @return the names of the roles, or {@link Optional#empty()} if this authorizer has no roles or cannot list them
+   */
+  default Optional<List<String>> listRoles(AuthenticationResult requester)
+  {
+    return Optional.empty();
+  }
+
+  /**
+   * Lists the users that this authorizer knows, for the SQL {@code SHOW USERS} statement.
+   *
+   * @param requester The authentication result of the user who asks
+   * @return the names of the users, or {@link Optional#empty()} if this authorizer cannot list users
+   */
+  default Optional<List<String>> listUsers(AuthenticationResult requester)
+  {
+    return Optional.empty();
+  }
+
+  /**
+   * Lists the permissions of a role of this authorizer, for the SQL {@code SHOW GRANTS FOR ROLE} statement.
+   *
+   * @param requester The authentication result of the user who asks
+   * @param roleName  The role whose permissions to list
+   * @return the grants of the role, in the form that {@link #listGrants} returns them, or {@link Optional#empty()}
+   * if this authorizer has no roles or cannot list their permissions
+   */
+  default Optional<List<Grant>> listGrantsOfRole(AuthenticationResult requester, String roleName)
+  {
+    return Optional.empty();
+  }
+
+  /**
+   * Lists the permissions that a user holds, for the SQL {@code SHOW GRANTS FOR USER} statement. Unlike
+   * {@link #listGrants}, which lists the permissions of the user of a request, this is asked by one user about
+   * another, about whom the authorizer may know less than it knows about the user of a request, such as what an
+   * authenticator found out when the user logged in.
+   *
+   * @param requester The authentication result of the user who asks
+   * @param userName  The user whose permissions to list
+   * @return the grants of the user, or {@link Optional#empty()} if this authorizer cannot list the permissions of
+   * a user who is not the requester
+   */
+  default Optional<List<Grant>> listGrantsOfUser(AuthenticationResult requester, String userName)
+  {
+    return Optional.empty();
+  }
+
+  /**
    * Adds permissions to a role of this authorizer, for the SQL {@code GRANT} statement. The caller has already
    * checked that {@code grantor} may change the security configuration. Granting a permission that the role already
    * has is not an error.

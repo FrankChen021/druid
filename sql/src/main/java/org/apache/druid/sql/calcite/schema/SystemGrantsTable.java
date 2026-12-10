@@ -52,7 +52,7 @@ public class SystemGrantsTable extends AbstractTable implements ScannableTable
 {
   public static final String TABLE_NAME = "grants";
 
-  static final RowSignature ROW_SIGNATURE = RowSignature
+  public static final RowSignature ROW_SIGNATURE = RowSignature
       .builder()
       .add("authorizer", ColumnType.STRING)
       .add("grantee", ColumnType.STRING)

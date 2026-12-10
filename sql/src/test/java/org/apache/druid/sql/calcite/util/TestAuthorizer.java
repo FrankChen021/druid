@@ -81,6 +81,37 @@ public class TestAuthorizer
                : Optional.empty();
       }
 
+      @Override
+      public Optional<List<String>> listRoles(AuthenticationResult requester)
+      {
+        return Optional.of(List.of("admin", "analyst"));
+      }
+
+      @Override
+      public Optional<List<String>> listUsers(AuthenticationResult requester)
+      {
+        return Optional.of(List.of(superuserName, "alice"));
+      }
+
+      /**
+       * Lists a permission that is named after the role and the user who asks, twice, unless the role is
+       * {@link #UNSUPPORTED_ROLE}.
+       */
+      @Override
+      public Optional<List<Grant>> listGrantsOfRole(AuthenticationResult requester, String roleName)
+      {
+        final Grant grant = new Grant(ResourceType.DATASOURCE, roleName + "_" + requester.getIdentity(), Action.READ);
+        return UNSUPPORTED_ROLE.equals(roleName) ? Optional.empty() : Optional.of(List.of(grant, grant));
+      }
+
+      @Override
+      public Optional<List<Grant>> listGrantsOfUser(AuthenticationResult requester, String userName)
+      {
+        return UNSUPPORTED_ROLE.equals(userName)
+               ? Optional.empty()
+               : Optional.of(List.of(new Grant(ResourceType.DATASOURCE, userName + "_.*", Action.WRITE)));
+      }
+
       /**
        * Records the call, see {@link #GRANT_CALLS}, unless the role is {@link #UNSUPPORTED_ROLE}.
        */

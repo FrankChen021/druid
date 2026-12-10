@@ -529,6 +529,35 @@ These statements are about authorization only. They don't create or delete the a
 
 The statements fail when you create a user who exists or delete a user who doesn't exist. They have the same requirements and limitations as [`GRANT` and `REVOKE`](#grant-and-revoke).
 
+## SHOW ROLES, SHOW USERS, and SHOW GRANTS FOR
+
+These statements list the roles and users of the Authorizer that authorizes you, and the permissions of a role or of a user.
+
+```sql
+SHOW ROLES
+SHOW USERS
+SHOW GRANTS FOR ROLE role
+SHOW GRANTS FOR USER user_name
+```
+
+- `SHOW ROLES` returns one row for each role, with the column `role_name`.
+- `SHOW USERS` returns one row for each user that the Authorizer knows, with the column `user_name`.
+- `SHOW GRANTS FOR ROLE` returns the permissions of a role, and `SHOW GRANTS FOR USER` the permissions that a user holds through the roles that the user was given. They return the columns of the [`sys.grants`](sql-metadata-tables.md#grants-table) table, with the role or the user as the `grantee`.
+
+For example, to check the result of a [`GRANT`](#grant-and-revoke) statement:
+
+```sql
+SHOW GRANTS FOR ROLE analyst
+```
+
+These statements have the following requirements and limitations:
+
+- You need `READ` permission on the `CONFIG` resource `security`, which is the permission required to read roles and users through the API of the Authorizer. [`SHOW GRANTS`](#show-grants) without `FOR` lists your own permissions and needs no permission.
+- Only the `basic` Authorizer of the [`druid-basic-security`](../development/extensions-core/druid-basic-security.md) extension supports them. With any other Authorizer, the statements fail.
+- The rows are what the service that runs the statement enforces, so a change can take a few seconds to show.
+- `SHOW GRANTS FOR USER` doesn't include the permissions that a user gets through the mapping of an LDAP group, because the groups of a user are known only when the user logs in. The user can list them with `SHOW GRANTS`. For a user who has roles only through such mappings, the statement fails, because the Authorizer doesn't know the user, and `SHOW USERS` doesn't list the user.
+- The statements take no clauses, so you can't filter or sort the rows. You can't use them with `EXPLAIN PLAN FOR`, in a subquery, with dynamic parameters, or with the [MSQ task engine](../multi-stage-query/index.md).
+
 ## Identifiers and literals
 
 Identifiers like datasource and column names can optionally be quoted using double quotes. To escape a double quote
