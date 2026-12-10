@@ -323,7 +323,7 @@ Authorizer that requests should be directed to.<br />
 
 To use the Basic authorizer, add an authorizer with type `basic` to the authorizers list.
 
-Users can list the permissions that they hold through their roles by querying the [`sys.grants`](../../querying/sql-metadata-tables.md#grants-table) table. Users with `WRITE` permission on the `CONFIG` resource `security` can change the permissions of roles with the SQL statements [`GRANT` and `REVOKE`](../../querying/sql.md#grant-and-revoke).
+Users can list the permissions that they hold through their roles by querying the [`sys.grants`](../../querying/sql-metadata-tables.md#grants-table) table. Users with `WRITE` permission on the `CONFIG` resource `security` can change the permissions of roles with the SQL statements [`GRANT` and `REVOKE`](../../querying/sql.md#grant-and-revoke), and create roles, delete them, and give them to users with the [role statements](../../querying/sql.md#create-role-drop-role-grant-role-and-revoke-role).
 
 Use the following syntax to configure a named authorizer:
 

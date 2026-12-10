@@ -105,7 +105,8 @@ SqlIdentifier GrantResourceType() :
   <EXTERNAL> { return new SqlIdentifier("EXTERNAL", getPos()); }
 }
 
-// A role name that is not a valid identifier, such as one with a dash, can be given as a string literal.
+// A name of a role or of a user. A name that is not a valid identifier, such as one with a dash, can be given as a
+// string literal.
 SqlNode GrantRole() :
 {
   final SqlNode role;
@@ -114,4 +115,63 @@ SqlNode GrantRole() :
   role = SimpleIdentifier() { return role; }
 |
   role = StringLiteral() { return role; }
+}
+
+// Statements about roles:
+//
+//   CREATE ROLE role
+//   DROP ROLE role
+//   GRANT ROLE role TO USER user
+//   REVOKE ROLE role FROM USER user
+//
+// GRANT ROLE and REVOKE ROLE are tried before GRANT and REVOKE of permissions, because ROLE is not a reserved word
+// and could otherwise be read as the name of an action.
+SqlNode DruidSqlCreateRole() :
+{
+  final Span s;
+  final SqlNode role;
+}
+{
+  <CREATE> { s = span(); } <ROLE> role = GrantRole()
+  {
+    return new DruidSqlSecurityDdl(s.end(this), DruidSqlSecurityDdl.Operation.CREATE_ROLE, role, null);
+  }
+}
+
+SqlNode DruidSqlDropRole() :
+{
+  final Span s;
+  final SqlNode role;
+}
+{
+  <DROP> { s = span(); } <ROLE> role = GrantRole()
+  {
+    return new DruidSqlSecurityDdl(s.end(this), DruidSqlSecurityDdl.Operation.DROP_ROLE, role, null);
+  }
+}
+
+SqlNode DruidSqlGrantRole() :
+{
+  final Span s;
+  final SqlNode role;
+  final SqlNode user;
+}
+{
+  <GRANT> { s = span(); } <ROLE> role = GrantRole() <TO> <USER> user = GrantRole()
+  {
+    return new DruidSqlSecurityDdl(s.end(this), DruidSqlSecurityDdl.Operation.GRANT_ROLE, role, user);
+  }
+}
+
+SqlNode DruidSqlRevokeRole() :
+{
+  final Span s;
+  final SqlNode role;
+  final SqlNode user;
+}
+{
+  <REVOKE> { s = span(); } <ROLE> role = GrantRole() <FROM> <USER> user = GrantRole()
+  {
+    return new DruidSqlSecurityDdl(s.end(this), DruidSqlSecurityDdl.Operation.REVOKE_ROLE, role, user);
+  }
 }

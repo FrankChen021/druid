@@ -101,8 +101,51 @@ public class TestAuthorizer
         }
         GRANT_CALLS.add(new GrantCall(true, grantor.getIdentity(), roleName, grants));
       }
+
+      @Override
+      public void createRole(AuthenticationResult grantor, String roleName)
+      {
+        recordRoleCall("createRole", grantor, roleName);
+      }
+
+      @Override
+      public void dropRole(AuthenticationResult grantor, String roleName)
+      {
+        recordRoleCall("dropRole", grantor, roleName);
+      }
+
+      @Override
+      public void grantRole(AuthenticationResult grantor, String roleName, String userName)
+      {
+        recordRoleCall("grantRole", grantor, roleName, userName);
+      }
+
+      @Override
+      public void revokeRole(AuthenticationResult grantor, String roleName, String userName)
+      {
+        recordRoleCall("revokeRole", grantor, roleName, userName);
+      }
     };
   }
+
+  /**
+   * Records a call in {@link #ROLE_CALLS}, unless it names {@link #UNSUPPORTED_ROLE}.
+   */
+  private static void recordRoleCall(String method, AuthenticationResult grantor, String... names)
+  {
+    if (List.of(names).contains(UNSUPPORTED_ROLE)) {
+      throw new UnsupportedOperationException(method);
+    }
+    ROLE_CALLS.add(method + "(" + String.join(", ", names) + ") by " + grantor.getIdentity());
+  }
+
+  /**
+   * The calls of the methods of {@link Authorizer} that create and delete roles and give them to users, on the
+   * authorizers made by {@link #simple}, for tests of the statements to check. A call is recorded as the name of the
+   * method, its names and the user, such as {@code grantRole(analyst, alice) by superuser}. Such tests clear it before
+   * each test.
+   */
+  public static final List<String> ROLE_CALLS = new CopyOnWriteArrayList<>();
 
   /**
    * A call of {@link Authorizer#grant} or {@link Authorizer#revoke} on an authorizer made by {@link #simple}.
@@ -119,7 +162,7 @@ public class TestAuthorizer
 
   /**
    * A role for which the authorizers made by {@link #simple} behave as an authorizer that does not support
-   * {@link Authorizer#grant} and {@link Authorizer#revoke}.
+   * changing roles.
    */
   public static final String UNSUPPORTED_ROLE = "unsupportedRole";
 

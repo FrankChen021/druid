@@ -103,4 +103,60 @@ public interface Authorizer
   {
     throw new UnsupportedOperationException("revoke");
   }
+
+  /**
+   * Creates a role of this authorizer that has no permissions, for the SQL {@code CREATE ROLE} statement. The caller
+   * has already checked that {@code grantor} may change the security configuration.
+   * <p>
+   * The default implementation, like those of the other methods that change roles, is for authorizers that have no
+   * roles or cannot change them.
+   *
+   * @param grantor  The authentication result of the user who creates the role, for auditing
+   * @param roleName The role to create
+   * @throws UnsupportedOperationException if this authorizer does not support creating roles
+   */
+  default void createRole(AuthenticationResult grantor, String roleName)
+  {
+    throw new UnsupportedOperationException("createRole");
+  }
+
+  /**
+   * Deletes a role of this authorizer, for the SQL {@code DROP ROLE} statement. The users who have the role lose it.
+   *
+   * @param grantor  The authentication result of the user who deletes the role, for auditing
+   * @param roleName The role to delete
+   * @throws UnsupportedOperationException if this authorizer does not support deleting roles
+   */
+  default void dropRole(AuthenticationResult grantor, String roleName)
+  {
+    throw new UnsupportedOperationException("dropRole");
+  }
+
+  /**
+   * Gives a role of this authorizer to a user, who then holds the permissions of the role, for the SQL
+   * {@code GRANT ROLE} statement.
+   *
+   * @param grantor  The authentication result of the user who gives the role, for auditing
+   * @param roleName The role to give
+   * @param userName The user who gets the role
+   * @throws UnsupportedOperationException if this authorizer does not support giving roles to users
+   */
+  default void grantRole(AuthenticationResult grantor, String roleName, String userName)
+  {
+    throw new UnsupportedOperationException("grantRole");
+  }
+
+  /**
+   * Takes a role of this authorizer from a user, for the SQL {@code REVOKE ROLE} statement. The counterpart of
+   * {@link #grantRole}.
+   *
+   * @param grantor  The authentication result of the user who takes the role, for auditing
+   * @param roleName The role to take
+   * @param userName The user who loses the role
+   * @throws UnsupportedOperationException if this authorizer does not support taking roles from users
+   */
+  default void revokeRole(AuthenticationResult grantor, String roleName, String userName)
+  {
+    throw new UnsupportedOperationException("revokeRole");
+  }
 }

@@ -99,7 +99,84 @@ public class BasicAuthorizerPermissionClientTest
   }
 
   @Test
-  public void testAuthorizerWithoutClientDoesNotSupportGrant()
+  public void testAuthorizerChangesRolesThroughTheClient()
+  {
+    final BasicRoleBasedAuthorizer authorizer =
+        new BasicRoleBasedAuthorizer(null, client, "my authorizer", null, null, null, null, null, null);
+    final AuthenticationResult alice = new AuthenticationResult("alice", "my authorizer", null, null);
+    final String base = "/druid-ext/basic-security/authorization/db/my%20authorizer";
+
+    // Names are encoded in the path
+    expectRoleRequest(HttpMethod.POST, base + "/roles/data%2Fteam");
+    authorizer.createRole(alice, "data/team");
+
+    expectRoleRequest(HttpMethod.DELETE, base + "/roles/data%2Fteam");
+    authorizer.dropRole(alice, "data/team");
+
+    expectRoleRequest(HttpMethod.POST, base + "/users/bob%20b/roles/data%2Fteam");
+    authorizer.grantRole(alice, "data/team", "bob b");
+
+    expectRoleRequest(HttpMethod.DELETE, base + "/users/bob%20b/roles/data%2Fteam");
+    authorizer.revokeRole(alice, "data/team", "bob b");
+  }
+
+  @Test
+  public void testBuiltInRolesAreKept()
+  {
+    final BasicRoleBasedAuthorizer authorizer =
+        new BasicRoleBasedAuthorizer(null, client, "basic", null, null, null, null, null, null);
+    final AuthenticationResult alice = new AuthenticationResult("alice", "basic", null, null);
+
+    // Nothing is sent to the Coordinator
+    for (final String builtIn : List.of("admin", "druid_system")) {
+      Assertions.assertEquals(
+          "The built-in role [" + builtIn + "] cannot be removed with a statement. Use the API of the authorizer",
+          Assertions.assertThrows(DruidException.class, () -> authorizer.dropRole(alice, builtIn)).getMessage()
+      );
+      Assertions.assertEquals(
+          DruidException.Category.INVALID_INPUT,
+          Assertions.assertThrows(DruidException.class, () -> authorizer.revokeRole(alice, builtIn, builtIn))
+                    .getCategory()
+      );
+    }
+
+    // Another user can lose a built-in role
+    expectRoleRequest(HttpMethod.DELETE, "/druid-ext/basic-security/authorization/db/basic/users/bob/roles/admin");
+    authorizer.revokeRole(alice, "admin", "bob");
+  }
+
+  @Test
+  public void testNamesThatWouldChangeThePathAreRejected()
+  {
+    // Nothing is sent to the Coordinator
+    for (final String name : List.of(".", "..")) {
+      Assertions.assertEquals(
+          "The name [" + name + "] cannot be used in a statement",
+          Assertions.assertThrows(DruidException.class, () -> client.createRole("basic", name, "alice")).getMessage()
+      );
+      Assertions.assertThrows(DruidException.class, () -> client.grantRole("basic", name, "bob", "alice"));
+      Assertions.assertThrows(DruidException.class, () -> client.revokeRole("basic", "analyst", name, "alice"));
+    }
+  }
+
+  @Test
+  public void testErrorOfTheCoordinatorForARoleIsAnErrorOfTheUser()
+  {
+    coordinatorClient.expectAndThrow(
+        roleRequest(HttpMethod.POST, "/druid-ext/basic-security/authorization/db/basic/roles/analyst"),
+        httpError(HttpResponseStatus.BAD_REQUEST, "{\"error\":\"Role [analyst] already exists.\"}")
+    );
+
+    final DruidException e = Assertions.assertThrows(
+        DruidException.class,
+        () -> client.createRole("basic", "analyst", "alice")
+    );
+    Assertions.assertEquals(DruidException.Category.INVALID_INPUT, e.getCategory());
+    Assertions.assertEquals("Role [analyst] already exists.", e.getMessage());
+  }
+
+  @Test
+  public void testAuthorizerWithoutClientDoesNotSupportChangingRoles()
   {
     final BasicRoleBasedAuthorizer authorizer =
         new BasicRoleBasedAuthorizer(null, "basic", null, null, null, null, null, null);
@@ -108,6 +185,16 @@ public class BasicAuthorizerPermissionClientTest
 
     Assertions.assertThrows(UnsupportedOperationException.class, () -> authorizer.grant(alice, "analyst", grants));
     Assertions.assertThrows(UnsupportedOperationException.class, () -> authorizer.revoke(alice, "analyst", grants));
+    Assertions.assertThrows(UnsupportedOperationException.class, () -> authorizer.createRole(alice, "analyst"));
+    Assertions.assertThrows(UnsupportedOperationException.class, () -> authorizer.dropRole(alice, "analyst"));
+    Assertions.assertThrows(
+        UnsupportedOperationException.class,
+        () -> authorizer.grantRole(alice, "analyst", "bob")
+    );
+    Assertions.assertThrows(
+        UnsupportedOperationException.class,
+        () -> authorizer.revokeRole(alice, "analyst", "bob")
+    );
   }
 
   @Test
@@ -181,6 +268,21 @@ public class BasicAuthorizerPermissionClientTest
     ).jsonContent(jsonMapper, PERMISSIONS)
      .header("X-Druid-Author", "alice")
      .header("X-Druid-Comment", "Changed with a SQL statement");
+  }
+
+  private void expectRoleRequest(final HttpMethod method, final String path)
+  {
+    coordinatorClient.expectAndRespond(roleRequest(method, path), HttpResponseStatus.OK, Map.of(), null);
+  }
+
+  /**
+   * A request that has no content, with the user as the author for the audit log.
+   */
+  private static RequestBuilder roleRequest(final HttpMethod method, final String path)
+  {
+    return new RequestBuilder(method, path)
+        .header("X-Druid-Author", "alice")
+        .header("X-Druid-Comment", "Changed with a SQL statement");
   }
 
   private static HttpResponseException httpError(final HttpResponseStatus status, final String content)
