@@ -44,22 +44,40 @@ import java.util.Set;
 public class ConfigurationTableDescriptor implements SystemTableDescriptor
 {
   public static final String TABLE_NAME = "configurations";
-  public static final RowSignature ROW_SIGNATURE = RowSignature.builder()
-      .add("server", ColumnType.STRING)
-      .add("service_name", ColumnType.STRING)
-      .add("node_roles", ColumnType.STRING)
-      .add("property", ColumnType.STRING)
-      .add("config_class", ColumnType.STRING)
-      .add("value_type", ColumnType.STRING)
-      .add("value_source", ColumnType.STRING)
-      .add("default_value", ColumnType.STRING)
-      .add("configured_value", ColumnType.STRING)
-      .add("effective_value", ColumnType.STRING)
-      .add("is_changed", ColumnType.LONG)
-      .add("is_redacted", ColumnType.LONG)
-      .add("status", ColumnType.STRING)
-      .add("error_message", ColumnType.STRING)
-      .build();
+  public static final SystemTableColumn COL_SERVER = new SystemTableColumn("server", ColumnType.STRING, 0);
+  public static final SystemTableColumn COL_SERVICE_NAME = new SystemTableColumn("service_name", ColumnType.STRING, 1);
+  public static final SystemTableColumn COL_NODE_ROLES = new SystemTableColumn("node_roles", ColumnType.STRING, 2);
+  public static final SystemTableColumn COL_PROPERTY = new SystemTableColumn("property", ColumnType.STRING, 3);
+  public static final SystemTableColumn COL_CONFIG_CLASS = new SystemTableColumn("config_class", ColumnType.STRING, 4);
+  public static final SystemTableColumn COL_VALUE_TYPE = new SystemTableColumn("value_type", ColumnType.STRING, 5);
+  public static final SystemTableColumn COL_VALUE_SOURCE = new SystemTableColumn("value_source", ColumnType.STRING, 6);
+  public static final SystemTableColumn COL_DEFAULT_VALUE =
+      new SystemTableColumn("default_value", ColumnType.STRING, 7);
+  public static final SystemTableColumn COL_CONFIGURED_VALUE =
+      new SystemTableColumn("configured_value", ColumnType.STRING, 8);
+  public static final SystemTableColumn COL_EFFECTIVE_VALUE =
+      new SystemTableColumn("effective_value", ColumnType.STRING, 9);
+  public static final SystemTableColumn COL_IS_CHANGED = new SystemTableColumn("is_changed", ColumnType.LONG, 10);
+  public static final SystemTableColumn COL_IS_REDACTED = new SystemTableColumn("is_redacted", ColumnType.LONG, 11);
+  public static final SystemTableColumn COL_STATUS = new SystemTableColumn("status", ColumnType.STRING, 12);
+  public static final SystemTableColumn COL_ERROR_MESSAGE =
+      new SystemTableColumn("error_message", ColumnType.STRING, 13);
+  public static final RowSignature ROW_SIGNATURE = SystemTableColumn.toRowSignature(
+      COL_SERVER,
+      COL_SERVICE_NAME,
+      COL_NODE_ROLES,
+      COL_PROPERTY,
+      COL_CONFIG_CLASS,
+      COL_VALUE_TYPE,
+      COL_VALUE_SOURCE,
+      COL_DEFAULT_VALUE,
+      COL_CONFIGURED_VALUE,
+      COL_EFFECTIVE_VALUE,
+      COL_IS_CHANGED,
+      COL_IS_REDACTED,
+      COL_STATUS,
+      COL_ERROR_MESSAGE
+  );
 
   @Override
   public String getTableName()
