@@ -24,6 +24,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.druid.collections.StupidPool;
 import org.apache.druid.jackson.DefaultObjectMapper;
 import org.apache.druid.java.util.common.FileUtils;
+import org.apache.druid.java.util.common.IAE;
+import org.apache.druid.java.util.common.Intervals;
 import org.apache.druid.java.util.common.concurrent.Execs;
 import org.apache.druid.java.util.common.granularity.Granularity;
 import org.apache.druid.java.util.common.guava.Sequence;
@@ -71,6 +73,7 @@ import org.apache.druid.segment.incremental.OnheapIncrementalIndex;
 import org.apache.druid.segment.serde.ComplexMetrics;
 import org.apache.druid.segment.writeout.OffHeapMemorySegmentWriteOutMediumFactory;
 import org.apache.druid.timeline.SegmentId;
+import org.joda.time.Interval;
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
 import org.openjdk.jmh.annotations.Fork;
@@ -112,6 +115,13 @@ public class TopNBenchmark
 
   @Param({"all", "hour"})
   private String queryGranularity;
+
+  /**
+   * Part of the data interval covered by the query: "full", or 5% of it at the start ("first5"), in the middle
+   * ("middle5"), or at the end ("last5").
+   */
+  @Param({"full"})
+  private String queryInterval;
 
   private static final Logger log = new Logger(TopNBenchmark.class);
   private static final int RNG_SEED = 9999;
@@ -220,6 +230,11 @@ public class TopNBenchmark
     schemaInfo = GeneratorBasicSchemas.SCHEMA_MAP.get(schemaName);
     queryBuilder = SCHEMA_QUERY_MAP.get(schemaName).get(queryName);
     queryBuilder.threshold(threshold);
+    queryBuilder.intervals(
+        new MultipleIntervalSegmentSpec(
+            Collections.singletonList(makeQueryInterval(schemaInfo.getDataInterval(), queryInterval))
+        )
+    );
     query = queryBuilder.build();
 
     generator = new DataGenerator(
@@ -321,6 +336,26 @@ public class TopNBenchmark
       if (qIndexesDir != null) {
         qIndexesDir.delete();
       }
+    }
+  }
+
+  private static Interval makeQueryInterval(final Interval dataInterval, final String name)
+  {
+    final long start = dataInterval.getStartMillis();
+    final long duration = dataInterval.toDurationMillis();
+    final long fivePercent = duration / 20;
+
+    switch (name) {
+      case "full":
+        return dataInterval;
+      case "first5":
+        return Intervals.utc(start, start + fivePercent);
+      case "middle5":
+        return Intervals.utc(start + duration / 2, start + duration / 2 + fivePercent);
+      case "last5":
+        return Intervals.utc(start + duration - fivePercent, start + duration);
+      default:
+        throw new IAE("Unknown queryInterval[%s]", name);
     }
   }
 
