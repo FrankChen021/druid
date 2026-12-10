@@ -32,12 +32,18 @@ import org.apache.druid.server.security.Access;
 import org.apache.druid.server.security.Action;
 import org.apache.druid.server.security.AuthenticationResult;
 import org.apache.druid.server.security.Authorizer;
+import org.apache.druid.server.security.Grant;
 import org.apache.druid.server.security.Resource;
+import org.apache.druid.server.security.ResourceAction;
 
 import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -108,6 +114,48 @@ public class BasicRoleBasedAuthorizer implements Authorizer
     }
 
     return new Access(false);
+  }
+
+  /**
+   * Lists the permissions of the roles of the identity, the same roles that {@link #authorize} checks. The resource
+   * name of a grant is the regular expression of the permission, which must match the whole name of a resource.
+   */
+  @Override
+  public Optional<List<Grant>> listGrants(AuthenticationResult authenticationResult)
+  {
+    if (authenticationResult == null) {
+      throw new IAE("authenticationResult is null where it should never be.");
+    }
+
+    // Sorted, so that the grants are listed in the same order every time
+    final Set<String> roleNames = new TreeSet<>(roleProvider.getRoles(name, authenticationResult));
+    if (roleNames.isEmpty()) {
+      return Optional.of(List.of());
+    }
+
+    final Map<String, BasicAuthorizerRole> roleMap = roleProvider.getRoleMap(name);
+    if (roleMap == null) {
+      throw new IAE("Could not load roleMap for authorizer [%s]", name);
+    }
+
+    // A set, because several roles can hold the same permission
+    final Set<Grant> grants = new LinkedHashSet<>();
+    for (final String roleName : roleNames) {
+      final BasicAuthorizerRole role = roleMap.get(roleName);
+      if (role != null) {
+        for (final BasicAuthorizerPermission permission : role.getPermissions()) {
+          final ResourceAction resourceAction = permission.getResourceAction();
+          grants.add(
+              new Grant(
+                  resourceAction.getResource().getType(),
+                  permission.getResourceNamePattern().pattern(),
+                  resourceAction.getAction()
+              )
+          );
+        }
+      }
+    }
+    return Optional.of(List.copyOf(grants));
   }
 
   private boolean permissionCheck(Resource resource, Action action, BasicAuthorizerPermission permission)

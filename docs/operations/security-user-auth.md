@@ -180,6 +180,7 @@ Queries on the [system schema tables](../querying/sql-metadata-tables.md#system-
 - `tasks`: Druid filters tasks according to DATASOURCE READ permissions.
 - `supervisors`: Druid filters supervisors according to DATASOURCE READ permissions.
 - `query_context_parameters`: No additional permissions are required. The `effective_value` and `effective_source` columns require CONFIG READ permissions; without them, they show null and `UNAUTHORIZED`.
+- `grants`: No additional permissions are required. The table lists only the permissions of the user who runs the query.
 
 When `druid.auth.authorizeSystemTablesDirectly` is true, users also require  `SYSTEM_TABLE` authorization on a system schema table to query it.
 

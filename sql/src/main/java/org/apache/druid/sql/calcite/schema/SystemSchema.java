@@ -380,6 +380,7 @@ public class SystemSchema extends AbstractTableSchema
           authorizerMapper,
           authenticationResult
       );
+      case SystemGrantsTable.TABLE_NAME -> new SystemGrantsTable(authorizerMapper, authenticationResult);
       case QUERIES_TABLE -> new QueriesTable(
           sqlEngineRegistryProvider,
           jsonMapper,

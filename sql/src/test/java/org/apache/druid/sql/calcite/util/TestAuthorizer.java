@@ -25,9 +25,11 @@ import org.apache.druid.server.security.Access;
 import org.apache.druid.server.security.Action;
 import org.apache.druid.server.security.AuthenticationResult;
 import org.apache.druid.server.security.Authorizer;
+import org.apache.druid.server.security.Grant;
 import org.apache.druid.server.security.Resource;
 import org.apache.druid.server.security.ResourceType;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
@@ -45,8 +47,12 @@ public class TestAuthorizer
    */
   public static Authorizer simple(String superuserName, Policy defaultPolicy)
   {
-    return (authenticationResult, resource, action) ->
-        new TestAuthorizer(authenticationResult, resource, action)
+    return new Authorizer()
+    {
+      @Override
+      public Access authorize(AuthenticationResult authenticationResult, Resource resource, Action action)
+      {
+        return new TestAuthorizer(authenticationResult, resource, action)
             .defaultPolicyOnReadTable(defaultPolicy)
             .allowIfSuperuser(superuserName)
             .denyIfResourceNameHasKeyword("forbidden")
@@ -60,6 +66,20 @@ public class TestAuthorizer
             ))
             .access()
             .orElse(Access.DENIED);
+      }
+
+      /**
+       * Lists the grants of the superuser, who has full access. The rules for other users are not patterns on
+       * resource names, so their grants cannot be listed.
+       */
+      @Override
+      public Optional<List<Grant>> listGrants(AuthenticationResult authenticationResult)
+      {
+        return superuserName.equals(authenticationResult.getIdentity())
+               ? Optional.of(Grant.onAllResources(Action.values()))
+               : Optional.empty();
+      }
+    };
   }
 
   AuthenticationResult authenticationResult;

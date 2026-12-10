@@ -776,6 +776,8 @@ last_compaction_state
 max_size
 native_query_types
 available_processors
+resource_name
+resource_type
 total_memory
 num_replicas
 num_rows

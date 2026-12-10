@@ -22,6 +22,9 @@ package org.apache.druid.server.security;
 import com.fasterxml.jackson.annotation.JsonSubTypes;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
 
+import java.util.List;
+import java.util.Optional;
+
 /**
  * An Authorizer is responsible for performing authorization checks for resource accesses.
  * <p>
@@ -51,4 +54,21 @@ public interface Authorizer
    * @return An {@link Access} object representing the result of the authorization check. Must not be null.
    */
   Access authorize(AuthenticationResult authenticationResult, Resource resource, Action action);
+
+  /**
+   * Lists the permissions held by the identity in {@code authenticationResult}, for users to inspect what they are
+   * allowed to do, such as through the {@code sys.grants} table. A listed grant means that {@link #authorize} allows
+   * the action on the matching resources; it does not tell whether a {@link org.apache.druid.query.policy.Policy}
+   * restriction applies. The same permission should be listed once, even if the identity holds it in several ways.
+   * <p>
+   * The default implementation is for authorizers that cannot enumerate permissions.
+   *
+   * @param authenticationResult The authentication result of the request
+   * @return the grants of the identity, which is an empty list if it holds no permission, or
+   * {@link Optional#empty()} if this authorizer cannot enumerate permissions. Must not be null.
+   */
+  default Optional<List<Grant>> listGrants(AuthenticationResult authenticationResult)
+  {
+    return Optional.empty();
+  }
 }

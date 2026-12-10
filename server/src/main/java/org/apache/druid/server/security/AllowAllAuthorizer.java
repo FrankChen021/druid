@@ -24,6 +24,8 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import org.apache.druid.query.policy.Policy;
 
 import javax.annotation.Nullable;
+import java.util.List;
+import java.util.Optional;
 
 public class AllowAllAuthorizer implements Authorizer
 {
@@ -45,6 +47,12 @@ public class AllowAllAuthorizer implements Authorizer
       return Access.allowWithRestriction(policy);
     }
     return Access.OK;
+  }
+
+  @Override
+  public Optional<List<Grant>> listGrants(AuthenticationResult authenticationResult)
+  {
+    return Optional.of(Grant.onAllResources(Action.values()));
   }
 
   private boolean shouldApplyPolicy(Resource resource, Action action)

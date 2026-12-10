@@ -249,6 +249,7 @@ public class DruidPlannerResourceAnalyzeTest extends BaseCalciteQueryTest
     testSysTable("SELECT * FROM sys.supervisors", null, PLANNER_CONFIG_DEFAULT);
     testSysTable("SELECT * FROM sys.server_properties", null, PLANNER_CONFIG_DEFAULT);
     testSysTable("SELECT * FROM sys.query_context_parameters", null, PLANNER_CONFIG_DEFAULT);
+    testSysTable("SELECT * FROM sys.grants", null, PLANNER_CONFIG_DEFAULT);
 
     testSysTable("SELECT * FROM sys.segments", "segments", PLANNER_CONFIG_AUTHORIZE_SYS_TABLES);
     testSysTable("SELECT * FROM sys.servers", "servers", PLANNER_CONFIG_AUTHORIZE_SYS_TABLES);
@@ -261,6 +262,7 @@ public class DruidPlannerResourceAnalyzeTest extends BaseCalciteQueryTest
         "query_context_parameters",
         PLANNER_CONFIG_AUTHORIZE_SYS_TABLES
     );
+    testSysTable("SELECT * FROM sys.grants", "grants", PLANNER_CONFIG_AUTHORIZE_SYS_TABLES);
   }
 
   private void testSysTable(String sql, String name, PlannerConfig plannerConfig)

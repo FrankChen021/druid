@@ -323,6 +323,8 @@ Authorizer that requests should be directed to.<br />
 
 To use the Basic authorizer, add an authorizer with type `basic` to the authorizers list.
 
+Users can list the permissions that they hold through their roles by querying the [`sys.grants`](../../querying/sql-metadata-tables.md#grants-table) table.
+
 Use the following syntax to configure a named authorizer:
 
 ```
