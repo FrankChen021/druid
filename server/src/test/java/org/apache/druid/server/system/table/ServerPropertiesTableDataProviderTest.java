@@ -23,6 +23,7 @@ import org.apache.druid.client.DruidServerConfig;
 import org.apache.druid.discovery.NodeRole;
 import org.apache.druid.query.filter.EqualityFilter;
 import org.apache.druid.query.filter.Filter;
+import org.apache.druid.query.filter.InDimFilter;
 import org.apache.druid.query.filter.SelectorDimFilter;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.server.DruidNode;
@@ -154,6 +155,51 @@ public class ServerPropertiesTableDataProviderTest
                 ALL_COLUMNS
             )
         ).isEmpty()
+    );
+  }
+
+  /**
+   * The provider uses {@code IN} filters, not only equalities, to skip its rows. Which filters it can read is covered by
+   * {@code SystemTableFiltersTest}.
+   */
+  @Test
+  public void testAppliesInFilters()
+  {
+    final ServerPropertiesTableDataProvider supplier = supplier(new Properties());
+
+    Assertions.assertTrue(rows(supplier, new InDimFilter("server", Set.of("a:1", "b:2")).toFilter()).isEmpty());
+    Assertions.assertFalse(
+        rows(supplier, new InDimFilter("server", Set.of("a:1", "localhost:8080")).toFilter()).isEmpty()
+    );
+  }
+
+  private static List<Object[]> rows(final ServerPropertiesTableDataProvider supplier, final Filter filter)
+  {
+    return toRows(rows(supplier, List.of(filter), ALL_COLUMNS));
+  }
+
+  /**
+   * A provider with TLS enabled reports, and is matched by, its TLS {@code host:port}, which differs from its plaintext
+   * one. This is the value that the Broker matches against discovery.
+   */
+  @Test
+  public void testTlsNodeIsMatchedByTlsHostAndPort()
+  {
+    final DruidNode tlsNode = new DruidNode("router", "localhost", false, 8888, 9088, true, true);
+    final ServerPropertiesTableDataProvider supplier = new ServerPropertiesTableDataProvider(
+        tlsNode,
+        Set.of(NodeRole.ROUTER),
+        new Properties(),
+        new SensitiveProperties(new DruidServerConfig(null, null), null)
+    );
+
+    final List<Object[]> rows =
+        rows(supplier, new EqualityFilter("server", ColumnType.STRING, "localhost:9088", null));
+    Assertions.assertEquals(1, rows.size());
+    Assertions.assertEquals("localhost:9088", rows.getFirst()[0]);
+    Assertions.assertEquals(NodeAttribute.HOST_AND_PORT.getValue(tlsNode), rows.getFirst()[0]);
+    Assertions.assertTrue(
+        rows(supplier, new EqualityFilter("server", ColumnType.STRING, "localhost:8888", null)).isEmpty()
     );
   }
 

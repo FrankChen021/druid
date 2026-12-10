@@ -22,12 +22,17 @@ package org.apache.druid.server.system.table;
 import org.apache.druid.discovery.NodeRole;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.java.util.common.CloseableIterators;
+import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.SystemTableAccess;
 import org.apache.druid.query.SystemTableDataSource;
+import org.apache.druid.query.context.QueryContextParameters;
+import org.apache.druid.query.filter.Filter;
+import org.apache.druid.query.filter.SelectorDimFilter;
 import org.apache.druid.query.rowsandcols.RowsAndColumns;
 import org.apache.druid.segment.CloseableShapeshifter;
 import org.apache.druid.segment.CursorBuildSpec;
 import org.apache.druid.segment.CursorFactory;
+import org.apache.druid.segment.FilteredSegment;
 import org.apache.druid.segment.Segment;
 import org.apache.druid.segment.column.RowSignature;
 import org.junit.jupiter.api.Assertions;
@@ -38,6 +43,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class SystemTableSegmentWranglerTest
 {
@@ -138,11 +144,95 @@ public class SystemTableSegmentWranglerTest
         maxRows
     );
     final SystemTableSegment segment =
-        new SystemTableSegment(provider, SystemTableCursorFactoryTest.SIGNATURE, Set.of(), SystemTableAccess.ALL_ROWS);
+        new SystemTableSegment(
+            provider,
+            SystemTableCursorFactoryTest.SIGNATURE,
+            Set.of(),
+            SystemTableAccess.ALL_ROWS,
+            QueryContext.empty()
+        );
 
     final RowsAndColumns rowsAndColumns = (RowsAndColumns) segment.as(CloseableShapeshifter.class);
     Assertions.assertThrows(IllegalStateException.class, rowsAndColumns::numRows);
     Assertions.assertTrue(closed.get());
+  }
+
+  /**
+   * Window queries read the segment without a cursor, whose build spec would carry the query's context, so the
+   * segment passes the provider the context it was made for.
+   */
+  @Test
+  public void testPassesQueryContextToProviderWithoutCursor() throws Exception
+  {
+    final QueryContext queryContext = QueryContext.of(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH, 10);
+    final AtomicReference<QueryContext> receivedContext = new AtomicReference<>();
+    final SystemTableDataProvider provider = new SystemTableCursorFactoryTest.RecordingProvider()
+    {
+      @Override
+      public Iterable<SystemTableRowGroup> getRowGroups(
+          final List<Filter> filters,
+          final SystemTableColumnSelection columns,
+          final int maxRows,
+          final QueryContext context
+      )
+      {
+        receivedContext.set(context);
+        return super.getRowGroups(filters, columns, maxRows);
+      }
+    };
+    final Segment segment = wrangler(provider, Set.of()).getSegmentsForIntervals(
+        new SystemTableDataSource("tasks").withAccess(SystemTableAccess.ALL_ROWS),
+        List.of(),
+        queryContext
+    ).iterator().next();
+
+    // The rows are read when they're first needed.
+    try (CloseableShapeshifter shapeshifter = segment.as(CloseableShapeshifter.class)) {
+      ((RowsAndColumns) shapeshifter).numRows();
+    }
+    Assertions.assertSame(queryContext, receivedContext.get());
+  }
+
+  /**
+   * A window query on a filtered table reads it through a {@link FilteredSegment}, whose rows are read through a
+   * cursor built with {@link CursorBuildSpec#FULL_SCAN}, which has no query context.
+   * The provider still gets the context the segment was made for.
+   */
+  @Test
+  public void testPassesQueryContextToProviderThroughFilteredSegment() throws Exception
+  {
+    final QueryContext queryContext = QueryContext.of(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH, 10);
+    final AtomicReference<QueryContext> receivedContext = new AtomicReference<>();
+    final SystemTableDataProvider provider = new SystemTableCursorFactoryTest.RecordingProvider()
+    {
+      @Override
+      public Iterable<SystemTableRowGroup> getRowGroups(
+          final List<Filter> filters,
+          final SystemTableColumnSelection columns,
+          final int maxRows,
+          final QueryContext context
+      )
+      {
+        receivedContext.set(context);
+        return super.getRowGroups(filters, columns, maxRows);
+      }
+    };
+    final Segment segment = new FilteredSegment(
+        wrangler(provider, Set.of()).getSegmentsForIntervals(
+            new SystemTableDataSource("tasks").withAccess(SystemTableAccess.ALL_ROWS),
+            List.of(),
+            queryContext
+        ).iterator().next(),
+        new SelectorDimFilter("task_id", "task1", null)
+    );
+
+    try (CloseableShapeshifter shapeshifter = segment.as(CloseableShapeshifter.class)) {
+      Assertions.assertEquals(1, ((RowsAndColumns) shapeshifter).numRows());
+    }
+    Assertions.assertEquals(
+        10,
+        receivedContext.get().get(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH)
+    );
   }
 
   private static SystemTableSegmentWrangler wrangler()

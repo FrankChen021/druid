@@ -74,6 +74,7 @@ import org.apache.druid.server.security.ResourceAction;
 import org.apache.druid.server.security.ResourceType;
 import org.apache.druid.server.system.module.SystemTableModule;
 import org.apache.druid.server.system.table.SegmentsTableDescriptor;
+import org.apache.druid.server.system.table.StackTraceTableDescriptor;
 import org.apache.druid.server.system.table.SystemTableAuthorization;
 import org.apache.druid.server.system.table.SystemTableRowAuthorizer;
 import org.apache.druid.sql.calcite.planner.PlannerConfig;
@@ -314,6 +315,7 @@ public class SystemSchema extends AbstractTableSchema
           authorizerMapper,
           authenticationResult
       );
+      case StackTraceTableDescriptor.TABLE_NAME -> new SystemStackTraceTable(SystemTableModule.isEnabled(properties));
       case QUERIES_TABLE -> new QueriesTable(
           sqlEngineRegistryProvider,
           jsonMapper,

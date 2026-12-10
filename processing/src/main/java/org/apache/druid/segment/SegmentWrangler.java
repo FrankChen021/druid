@@ -20,6 +20,7 @@
 package org.apache.druid.segment;
 
 import org.apache.druid.query.DataSource;
+import org.apache.druid.query.QueryContext;
 import org.joda.time.Interval;
 
 /**
@@ -43,4 +44,20 @@ public interface SegmentWrangler
    * {@link CursorFactory#makeCursorHolder(CursorBuildSpec)}
    */
   Iterable<Segment> getSegmentsForIntervals(DataSource dataSource, Iterable<Interval> intervals);
+
+  /**
+   * Like {@link #getSegmentsForIntervals(DataSource, Iterable)}, for a query with the given context.
+   * Wranglers whose segments depend on the query's context, such as system tables whose rows take options from it,
+   * override this.
+   * A segment can be read without a cursor, as window queries read it, so the context can't always come from the
+   * cursor's build spec.
+   */
+  default Iterable<Segment> getSegmentsForIntervals(
+      final DataSource dataSource,
+      final Iterable<Interval> intervals,
+      final QueryContext queryContext
+  )
+  {
+    return getSegmentsForIntervals(dataSource, intervals);
+  }
 }

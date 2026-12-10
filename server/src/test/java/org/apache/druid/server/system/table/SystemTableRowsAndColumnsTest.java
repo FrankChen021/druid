@@ -20,6 +20,7 @@
 package org.apache.druid.server.system.table;
 
 import org.apache.druid.math.expr.ExpressionProcessing;
+import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.SystemTableAccess;
 import org.apache.druid.query.expression.TestExprMacroTable;
 import org.apache.druid.query.filter.DimFilter;
@@ -103,7 +104,8 @@ public class SystemTableRowsAndColumnsTest
         provider,
         SystemTableCursorFactoryTest.SIGNATURE,
         Set.of(),
-        SystemTableAccess.ALL_ROWS
+        SystemTableAccess.ALL_ROWS,
+        QueryContext.empty()
     );
 
     final List<Object> taskIds = readTaskIds(segment, null);
@@ -283,7 +285,8 @@ public class SystemTableRowsAndColumnsTest
         provider,
         SystemTableCursorFactoryTest.SIGNATURE,
         Set.of("datasource"),
-        access
+        access,
+        QueryContext.empty()
     );
   }
 }

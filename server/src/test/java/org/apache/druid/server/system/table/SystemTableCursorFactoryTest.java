@@ -21,7 +21,9 @@ package org.apache.druid.server.system.table;
 
 import org.apache.druid.java.util.common.CloseableIterators;
 import org.apache.druid.math.expr.ExprMacroTable;
+import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.SystemTableAccess;
+import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.filter.EqualityFilter;
 import org.apache.druid.query.filter.Filter;
 import org.apache.druid.segment.ColumnValueSelector;
@@ -41,6 +43,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class SystemTableCursorFactoryTest
 {
@@ -138,6 +141,58 @@ public class SystemTableCursorFactoryTest
     }
 
     Assertions.assertTrue(closed.get());
+  }
+
+  /**
+   * A cursor built without the query's context, as a window query on a filtered table builds one, gets the context the
+   * cursor factory was made with. A build spec's own context overrides it.
+   */
+  @Test
+  public void testFallsBackToFactoryQueryContext()
+  {
+    final AtomicReference<QueryContext> receivedContext = new AtomicReference<>();
+    final SystemTableDataProvider provider = new SystemTableDataProvider()
+    {
+      @Override
+      public Iterable<SystemTableRowGroup> getRowGroups(
+          final List<Filter> filters,
+          final SystemTableColumnSelection columns,
+          final int maxRows
+      )
+      {
+        throw new AssertionError("The cursor factory must pass the query context");
+      }
+
+      @Override
+      public Iterable<SystemTableRowGroup> getRowGroups(
+          final List<Filter> filters,
+          final SystemTableColumnSelection columns,
+          final int maxRows,
+          final QueryContext context
+      )
+      {
+        receivedContext.set(context);
+        return SystemTableRowGroup.fromRows(ROWS, columns, maxRows);
+      }
+    };
+    final SystemTableCursorFactory cursorFactory = new SystemTableCursorFactory(
+        provider,
+        SIGNATURE,
+        Set.of(),
+        SystemTableAccess.ALL_ROWS,
+        QueryContext.of(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH, 20)
+    );
+
+    readTaskIds(cursorFactory, CursorBuildSpec.FULL_SCAN);
+    Assertions.assertEquals(20, receivedContext.get().get(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH));
+
+    readTaskIds(
+        cursorFactory,
+        CursorBuildSpec.builder()
+                       .setQueryContext(QueryContext.of(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH, 10))
+                       .build()
+    );
+    Assertions.assertEquals(10, receivedContext.get().get(QueryContextParameters.MAX_STACK_TRACE_FRAME_DEPTH));
   }
 
   private static ExpressionVirtualColumn spoofedDatasource()
