@@ -135,6 +135,13 @@ public class ScalarDoubleColumn implements NestedCommonFormatColumn
       private final double[] valueVector = new double[offset.getMaxVectorSize()];
       @Nullable
       private boolean[] nullVector = null;
+
+      /**
+       * Array that is reused for {@link #nullVector} whenever a vector has nulls. Null until the first such vector.
+       */
+      @Nullable
+      private boolean[] nullVectorBuffer = null;
+
       private int id = ReadableVectorInspector.NULL_ID;
 
       private PeekableIntIterator nullIterator = nullValueIndex.peekableIterator();
@@ -179,7 +186,10 @@ public class ScalarDoubleColumn implements NestedCommonFormatColumn
           valueColumn.get(valueVector, offsets, offset.getCurrentVectorSize());
         }
 
-        nullVector = VectorSelectorUtils.populateNullVector(nullVector, offset, nullIterator);
+        nullVector = VectorSelectorUtils.populateNullVector(nullVectorBuffer, offset, nullIterator);
+        if (nullVector != null) {
+          nullVectorBuffer = nullVector;
+        }
 
         id = offset.getId();
       }
