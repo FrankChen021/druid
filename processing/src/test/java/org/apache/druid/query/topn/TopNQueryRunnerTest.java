@@ -42,7 +42,9 @@ import org.apache.druid.math.expr.ExprMacroTable;
 import org.apache.druid.query.BySegmentResultValue;
 import org.apache.druid.query.BySegmentResultValueClass;
 import org.apache.druid.query.Order;
+import org.apache.druid.query.Query;
 import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.QueryContexts;
 import org.apache.druid.query.QueryPlus;
 import org.apache.druid.query.QueryRunner;
 import org.apache.druid.query.QueryRunnerTestHelper;
@@ -137,19 +139,24 @@ public class TopNQueryRunnerTest extends InitializedNullHandlingTest
   {
     List<QueryRunner<Result<TopNResultValue>>> retVal = queryRunners(true);
     List<Object[]> parameters = new ArrayList<>();
-    for (boolean enableSpecialization : new boolean[]{false, true}) {
+    // Specialization only matters to the non-vectorized engine, so it is not combined with vectorize = true.
+    for (final boolean[] specializationAndVectorize : new boolean[][]{{false, false}, {true, false}, {false, true}}) {
+      final boolean enableSpecialization = specializationAndVectorize[0];
+      final boolean vectorize = specializationAndVectorize[1];
+      final String suffix = (enableSpecialization ? " specialized" : " default") + (vectorize ? " vectorized" : "");
       for (QueryRunner<Result<TopNResultValue>> firstParameter : retVal) {
-        Object[] params = new Object[7];
+        Object[] params = new Object[8];
         params[0] = firstParameter;
         params[1] = enableSpecialization; // specializeGeneric1AggPooledTopN
         params[2] = enableSpecialization; // specializeGeneric2AggPooledTopN
         params[3] = enableSpecialization; // specializeHistorical1SimpleDoubleAggPooledTopN
         params[4] = enableSpecialization; // specializeHistoricalSingleValueDimSelector1SimpleDoubleAggPooledTopN
         params[5] = QueryRunnerTestHelper.COMMON_DOUBLE_AGGREGATORS;
-        params[6] = firstParameter + " double aggs" + (enableSpecialization ? " specialized" : " default");
-        Object[] params2 = Arrays.copyOf(params, 7);
+        params[6] = vectorize;
+        params[7] = firstParameter + " double aggs" + suffix;
+        Object[] params2 = Arrays.copyOf(params, 8);
         params2[5] = QueryRunnerTestHelper.COMMON_FLOAT_AGGREGATORS;
-        params2[6] = firstParameter + " float aggs" + (enableSpecialization ? " specialized" : " default");
+        params2[7] = firstParameter + " float aggs" + suffix;
         parameters.add(params);
         parameters.add(params2);
       }
@@ -206,7 +213,7 @@ public class TopNQueryRunnerTest extends InitializedNullHandlingTest
 
   private final TestQueryRunner<Result<TopNResultValue>> runner;
   private final List<AggregatorFactory> commonAggregators;
-
+  private final boolean vectorize;
 
   @SuppressWarnings("unused")
   public TopNQueryRunnerTest(
@@ -216,10 +223,12 @@ public class TopNQueryRunnerTest extends InitializedNullHandlingTest
       boolean specializeHistorical1SimpleDoubleAggPooledTopN,
       boolean specializeHistoricalSingleValueDimSelector1SimpleDoubleAggPooledTopN,
       List<AggregatorFactory> commonAggregators,
+      boolean vectorize,
       String testName
   )
   {
     this.runner = runner;
+    this.vectorize = vectorize;
     PooledTopNAlgorithm.setSpecializeGeneric1AggPooledTopN(specializeGeneric1AggPooledTopN);
     PooledTopNAlgorithm.setSpecializeGeneric2AggPooledTopN(specializeGeneric2AggPooledTopN);
     PooledTopNAlgorithm.setSpecializeHistorical1SimpleDoubleAggPooledTopN(
@@ -248,7 +257,12 @@ public class TopNQueryRunnerTest extends InitializedNullHandlingTest
 
   private Sequence<Result<TopNResultValue>> runWithMerge(TopNQuery query, ResponseContext context)
   {
-    return runner.run(QueryPlus.wrap(query), context);
+    // "true" rather than "force", since many of the queries in this suite cannot be vectorized. Tests that verify
+    // that the vectorized engine is actually used are in VectorTopNEngineTest.
+    final Query<Result<TopNResultValue>> queryToRun = query.withOverriddenContext(
+        ImmutableMap.of(QueryContexts.VECTORIZE_KEY, vectorize ? "true" : "false")
+    );
+    return runner.run(QueryPlus.wrap(queryToRun), context);
   }
 
   @Test
