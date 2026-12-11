@@ -27,6 +27,7 @@ import org.apache.druid.java.util.common.Pair;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.math.expr.Expr;
 import org.apache.druid.math.expr.ExprEval;
+import org.apache.druid.query.PerSegmentQueryOptimizationContext;
 import org.apache.druid.query.monomorphicprocessing.RuntimeShapeInspector;
 import org.apache.druid.segment.BaseLongColumnValueSelector;
 import org.apache.druid.segment.BaseObjectColumnValueSelector;
@@ -460,5 +461,32 @@ public class AggregatorUtil
       return Types.is(capabilities, ValueType.STRING) || Types.is(capabilities, ValueType.COMPLEX);
     }
     return false;
+  }
+
+  /**
+   * Applies {@link AggregatorFactory#optimizeForSegment} to each of the given aggregators.
+   *
+   * @return the given list itself (same instance) if no aggregator changed, so callers can cheaply tell that there
+   * is nothing to rebuild. Otherwise, a new list of the optimized aggregators, in the same order.
+   */
+  public static List<AggregatorFactory> optimizeForSegment(
+      final List<AggregatorFactory> aggregators,
+      final PerSegmentQueryOptimizationContext optimizationContext
+  )
+  {
+    List<AggregatorFactory> optimized = null;
+    final int size = aggregators.size();
+    for (int i = 0; i < size; i++) {
+      final AggregatorFactory aggregator = aggregators.get(i);
+      final AggregatorFactory optimizedAggregator = aggregator.optimizeForSegment(optimizationContext);
+      if (optimized == null && optimizedAggregator != aggregator) {
+        optimized = new ArrayList<>(size);
+        optimized.addAll(aggregators.subList(0, i));
+      }
+      if (optimized != null) {
+        optimized.add(optimizedAggregator);
+      }
+    }
+    return optimized == null ? aggregators : optimized;
   }
 }

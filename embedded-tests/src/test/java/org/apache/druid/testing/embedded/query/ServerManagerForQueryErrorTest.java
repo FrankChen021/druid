@@ -56,6 +56,7 @@ import org.apache.druid.segment.SegmentReference;
 import org.apache.druid.segment.loading.AcquireMode;
 import org.apache.druid.server.SegmentManager;
 import org.apache.druid.server.ServerManager;
+import org.apache.druid.server.SetAndVerifyContextQueryRunner;
 import org.apache.druid.server.initialization.ServerConfig;
 import org.apache.druid.timeline.DataSegment;
 import org.apache.druid.timeline.VersionedIntervalTimeline;
@@ -250,7 +251,8 @@ public class ServerManagerForQueryErrorTest extends ServerManager
       final QueryRunnerFactory<T, Query<T>> factory,
       final QueryToolChest<T, Query<T>> toolChest,
       final AtomicLong cpuTimeAccumulator,
-      final Optional<byte[]> cacheKeyPrefix
+      final Optional<byte[]> cacheKeyPrefix,
+      final SetAndVerifyContextQueryRunner.SharedState<T> contextState
   )
   {
     final QueryRunner<T> baseRunner = super.buildQueryRunnerForSegment(
@@ -259,7 +261,8 @@ public class ServerManagerForQueryErrorTest extends ServerManager
         factory,
         toolChest,
         cpuTimeAccumulator,
-        cacheKeyPrefix
+        cacheKeyPrefix,
+        contextState
     );
 
     return (queryPlus, responseContext) -> {

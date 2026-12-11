@@ -435,6 +435,11 @@ public class ServerManager implements QuerySegmentWalker
       referencesByDescriptor.put(reference.getSegmentDescriptor(), reference);
     }
 
+    // All segments are run with the same query, so its context only needs to be set and verified once rather than
+    // once per segment.
+    final SetAndVerifyContextQueryRunner.SharedState<T> contextState =
+        new SetAndVerifyContextQueryRunner.SharedState<>();
+
     return FunctionalIterable
         .create(specs)
         .transform(
@@ -453,7 +458,8 @@ public class ServerManager implements QuerySegmentWalker
                                      factory,
                                      toolChest,
                                      cpuTimeAccumulator,
-                                     cacheKeyPrefix
+                                     cacheKeyPrefix,
+                                     contextState
                                  )
                         ).orElseThrow(
                             () -> DruidException.defensive("Unexpected missing segment[%s]", ref.getSegmentDescriptor())
@@ -468,7 +474,8 @@ public class ServerManager implements QuerySegmentWalker
       final QueryRunnerFactory<T, Query<T>> factory,
       final QueryToolChest<T, Query<T>> toolChest,
       final AtomicLong cpuTimeAccumulator,
-      Optional<byte[]> cacheKeyPrefix
+      Optional<byte[]> cacheKeyPrefix,
+      final SetAndVerifyContextQueryRunner.SharedState<T> contextState
   )
   {
     if (segment.isTombstone()) {
@@ -537,7 +544,8 @@ public class ServerManager implements QuerySegmentWalker
             emitter,
             cpuTimeAccumulator,
             false
-        )
+        ),
+        contextState
     );
   }
 

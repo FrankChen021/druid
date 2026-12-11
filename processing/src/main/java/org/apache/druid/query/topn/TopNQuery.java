@@ -32,6 +32,7 @@ import org.apache.druid.query.Queries;
 import org.apache.druid.query.Query;
 import org.apache.druid.query.Result;
 import org.apache.druid.query.aggregation.AggregatorFactory;
+import org.apache.druid.query.aggregation.AggregatorUtil;
 import org.apache.druid.query.aggregation.PostAggregator;
 import org.apache.druid.query.dimension.DimensionSpec;
 import org.apache.druid.query.filter.DimFilter;
@@ -40,7 +41,6 @@ import org.apache.druid.segment.VirtualColumns;
 import org.apache.druid.segment.column.RowSignature;
 
 import javax.annotation.Nullable;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -229,7 +229,12 @@ public class TopNQuery extends BaseQuery<Result<TopNResultValue>>
     if (!context().isOptimizeAggregators()) {
       return this;
     }
-    return new TopNQueryBuilder(this).aggregators(optimizeAggs(optimizationContext)).build();
+    final List<AggregatorFactory> optimizedAggs = AggregatorUtil.optimizeForSegment(
+        aggregatorSpecs,
+        optimizationContext
+    );
+    // This is called once per segment, and most aggregators do not change: avoid rebuilding the query for those.
+    return optimizedAggs == aggregatorSpecs ? this : new TopNQueryBuilder(this).aggregators(optimizedAggs).build();
   }
 
   public TopNQuery withThreshold(int threshold)
@@ -295,14 +300,5 @@ public class TopNQuery extends BaseQuery<Result<TopNResultValue>>
         aggregatorSpecs,
         postAggregatorSpecs
     );
-  }
-
-  private List<AggregatorFactory> optimizeAggs(PerSegmentQueryOptimizationContext optimizationContext)
-  {
-    List<AggregatorFactory> optimizedAggs = new ArrayList<>();
-    for (AggregatorFactory aggregatorFactory : aggregatorSpecs) {
-      optimizedAggs.add(aggregatorFactory.optimizeForSegment(optimizationContext));
-    }
-    return optimizedAggs;
   }
 }
