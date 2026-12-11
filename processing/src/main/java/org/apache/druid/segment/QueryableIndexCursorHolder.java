@@ -51,6 +51,7 @@ import org.apache.druid.segment.data.Offset;
 import org.apache.druid.segment.data.ReadableOffset;
 import org.apache.druid.segment.filter.AndFilter;
 import org.apache.druid.segment.historical.HistoricalCursor;
+import org.apache.druid.segment.index.BitmapColumnIndex;
 import org.apache.druid.segment.vector.BitmapVectorOffset;
 import org.apache.druid.segment.vector.DescendingBitmapVectorOffset;
 import org.apache.druid.segment.vector.DescendingNoFilterVectorOffset;
@@ -71,6 +72,7 @@ import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.IntSupplier;
 
 public class QueryableIndexCursorHolder implements CursorHolder
 {
@@ -229,9 +231,12 @@ public class QueryableIndexCursorHolder implements CursorHolder
       } else {
         offset = BitmapOffset.of(filterBitmap, false, numRows);
       }
-    } else if (filterBitmap != null && filterBitmap.size() <= maxBitmapSizeForTimestampChecks(numRows)) {
+    } else if (filterBitmap != null
+               && filterBitmap.size() <= maxBitmapSizeForTimestampChecks(numRows)
+               && !resources.hasIntervalOffsets()) {
       // The filter matches so few rows that reading the timestamp of each of them is cheaper than searching the time
-      // column for the rows at the start and end of the interval.
+      // column for the rows at the start and end of the interval, unless that search was already done to plan the
+      // filter.
       final BitmapOffset baseOffset = BitmapOffset.of(filterBitmap, descending, numRows);
       final long timeStart = Math.max(interval.getStartMillis(), minDataTimestamp);
       final long timeEnd = interval.getEndMillis();
@@ -264,8 +269,8 @@ public class QueryableIndexCursorHolder implements CursorHolder
     } else {
       // Rows are ordered by time, so the rows of the interval are a contiguous range of offsets. Find the range once,
       // then iterate it without reading the time column again.
-      final int startOffset = findStartOffset(resources, minDataTimestamp);
-      final int endOffset = findEndOffset(resources, maxDataTimestamp, startOffset);
+      final int startOffset = resources.getIntervalStartOffset();
+      final int endOffset = resources.getIntervalEndOffset();
 
       if (filterBitmap == null) {
         offset = descending
@@ -307,8 +312,6 @@ public class QueryableIndexCursorHolder implements CursorHolder
   {
     final CursorResources resources = resourcesSupplier.get();
     final FilterBundle filterBundle = resources.filterBundle;
-    final long minDataTimestamp = resources.timeBoundaryInspector.getMinTime().getMillis();
-    final long maxDataTimestamp = resources.timeBoundaryInspector.getMaxTime().getMillis();
     final ColumnCache columnCache = resources.columnCache;
     final Order timeOrder = resources.timeOrder;
 
@@ -327,8 +330,8 @@ public class QueryableIndexCursorHolder implements CursorHolder
     final int endOffset;
 
     if (timeOrder != Order.NONE) {
-      startOffset = findStartOffset(resources, minDataTimestamp);
-      endOffset = findEndOffset(resources, maxDataTimestamp, startOffset);
+      startOffset = resources.getIntervalStartOffset();
+      endOffset = resources.getIntervalEndOffset();
     } else {
       startOffset = 0;
       endOffset = index.getNumRows();
@@ -436,29 +439,23 @@ public class QueryableIndexCursorHolder implements CursorHolder
   }
 
   /**
-   * For a time-ordered segment, returns the offset of the first row whose timestamp is at or after the start of the
-   * query interval.
+   * Whether the filter of the builder, or any of the filters that it is made of, has an index whose
+   * {@link BitmapColumnIndex#estimatedComputeCost()} is more than "cost". A filter that is made of other filters adds
+   * no cost of its own.
    */
-  private int findStartOffset(final CursorResources resources, final long minDataTimestamp)
+  private static boolean hasCostlyIndex(final FilterBundle.Builder filterBundleBuilder, final int cost)
   {
-    if (interval.getStartMillis() > minDataTimestamp) {
-      return timeSearch(resources.getTimestampsColumn(), interval.getStartMillis(), 0, resources.numRows);
-    } else {
-      return 0;
+    final List<FilterBundle.Builder> childBuilders = filterBundleBuilder.getChildBuilders();
+    if (childBuilders.isEmpty()) {
+      final BitmapColumnIndex bitmapColumnIndex = filterBundleBuilder.getBitmapColumnIndex();
+      return bitmapColumnIndex != null && bitmapColumnIndex.estimatedComputeCost() > cost;
     }
-  }
-
-  /**
-   * For a time-ordered segment, returns the offset of the first row, at or after "startOffset", whose timestamp is at
-   * or after the end of the query interval; or the number of rows of the segment if there is no such row.
-   */
-  private int findEndOffset(final CursorResources resources, final long maxDataTimestamp, final int startOffset)
-  {
-    if (interval.getEndMillis() <= maxDataTimestamp) {
-      return timeSearch(resources.getTimestampsColumn(), interval.getEndMillis(), startOffset, resources.numRows);
-    } else {
-      return resources.numRows;
+    for (final FilterBundle.Builder childBuilder : childBuilders) {
+      if (hasCostlyIndex(childBuilder, cost)) {
+        return true;
+      }
     }
+    return false;
   }
 
   /**
@@ -466,6 +463,10 @@ public class QueryableIndexCursorHolder implements CursorHolder
    * applies the query interval by reading the timestamp of every row of the bitmap, rather than by searching the time
    * column for the offsets of the start and end of the interval. Each of the two searches reads up to about
    * log2(numRows) timestamps, scattered over the column.
+   * <p>
+   * Also the estimated cost of computing an index up to which {@link #makeFilterBundle} does not search the time
+   * column to plan the filter, on the rough assumption that a unit of that cost is worth about one read of a
+   * timestamp, so that skipping such an index would save no more than the search costs.
    */
   @VisibleForTesting
   static int maxBitmapSizeForTimestampChecks(final int numRows)
@@ -774,9 +775,14 @@ public class QueryableIndexCursorHolder implements CursorHolder
     @Nullable
     private final FilterBundle filterBundle;
     private final Order timeOrder;
+    private final Interval interval;
     private final ColumnCache columnCache;
     @MonotonicNonNull
     private NumericColumn timestamps;
+    // Offsets of the rows of the query interval, for a time-ordered segment. Both are computed by
+    // computeIntervalOffsets() when first needed, and are -1 until then. Not thread-safe, like the rest of this class.
+    private int intervalStartOffset = -1;
+    private int intervalEndOffset = -1;
 
     private CursorResources(
         QueryableIndex index,
@@ -792,21 +798,26 @@ public class QueryableIndexCursorHolder implements CursorHolder
       this.closer = Closer.create();
       this.columnCache = new ColumnCache(index, virtualColumns, closer);
       this.timeBoundaryInspector = timeBoundaryInspector;
+      this.timeOrder = timeOrder;
+      this.interval = interval;
       try {
         this.numRows = index.getNumRows();
+        final Filter filterWithInterval = computeFilterWithIntervalIfNeeded(
+            timeBoundaryInspector,
+            timeOrder,
+            interval,
+            filter
+        );
         this.filterBundle = makeFilterBundle(
-            computeFilterWithIntervalIfNeeded(
-                timeBoundaryInspector,
-                timeOrder,
-                interval,
-                filter
-            ),
+            filterWithInterval,
             cursorAutoArrangeFilters,
             columnCache,
             numRows,
+            filterWithInterval == null || timeOrder == Order.NONE
+            ? null
+            : () -> computeFilterApplyRowCount(filterWithInterval),
             metrics
         );
-        this.timeOrder = timeOrder;
       }
       catch (Throwable t) {
         throw CloseableUtils.closeAndWrapInCatch(t, closer);
@@ -824,6 +835,84 @@ public class QueryableIndexCursorHolder implements CursorHolder
       return timestamps;
     }
 
+    /**
+     * For a time-ordered segment, returns the offset of the first row whose timestamp is at or after the start of the
+     * query interval.
+     */
+    public int getIntervalStartOffset()
+    {
+      computeIntervalOffsets();
+      return intervalStartOffset;
+    }
+
+    /**
+     * For a time-ordered segment, returns the offset of the first row, at or after {@link #getIntervalStartOffset()},
+     * whose timestamp is at or after the end of the query interval; or the number of rows of the segment if there is
+     * no such row.
+     */
+    public int getIntervalEndOffset()
+    {
+      computeIntervalOffsets();
+      return intervalEndOffset;
+    }
+
+    /**
+     * Whether the offsets of the rows of the query interval were computed already.
+     */
+    public boolean hasIntervalOffsets()
+    {
+      // The end offset is the one that is set last.
+      return intervalEndOffset >= 0;
+    }
+
+    /**
+     * Searches the time column for the offsets of the rows of the query interval, unless that was done already. The
+     * time column is not read for a bound of the interval that is outside the time range of the segment.
+     */
+    private void computeIntervalOffsets()
+    {
+      if (hasIntervalOffsets()) {
+        return;
+      }
+
+      final int startOffset;
+      final int endOffset;
+
+      if (interval.getStartMillis() > timeBoundaryInspector.getMinTime().getMillis()) {
+        startOffset = timeSearch(getTimestampsColumn(), interval.getStartMillis(), 0, numRows);
+      } else {
+        startOffset = 0;
+      }
+
+      if (interval.getEndMillis() <= timeBoundaryInspector.getMaxTime().getMillis()) {
+        endOffset = timeSearch(getTimestampsColumn(), interval.getEndMillis(), startOffset, numRows);
+      } else {
+        endOffset = numRows;
+      }
+
+      intervalStartOffset = startOffset;
+      intervalEndOffset = endOffset;
+    }
+
+    /**
+     * For a time-ordered segment, returns the number of rows that the filter of the cursor is to be planned for; see
+     * {@link #makeFilterBundle}. This is the number of rows of the query interval, which are the only rows that the
+     * cursor reads.
+     * <p>
+     * The number of rows of the segment is returned instead if the filter has a part whose matcher cannot be
+     * vectorized, which keeps {@link QueryableIndexCursorHolder#canVectorize()} from changing its answer: a filter
+     * whose indexes are all computed needs no matcher, so it does not prevent vectorization, however its matchers are
+     * implemented.
+     */
+    private int computeFilterApplyRowCount(final Filter filterWithInterval)
+    {
+      if (filterWithInterval.canVectorizeMatcher(columnCache)) {
+        return getIntervalEndOffset() - getIntervalStartOffset();
+      } else {
+        return numRows;
+      }
+    }
+
     @Override
     public void close() throws IOException
     {
@@ -836,6 +925,14 @@ public class QueryableIndexCursorHolder implements CursorHolder
    * <p>
    * The provided filter must include the query-level interface if needed. To compute this properly, use
    * {@link #computeFilterWithIntervalIfNeeded}.
+   * <p>
+   * "filterApplyRowCount" supplies the number of rows that the filter is to be planned for, when that can be fewer
+   * than the rows of the segment: for a time-ordered segment, it is the number of rows of the query interval, since
+   * the cursor reads no other rows. It is null otherwise. That number is passed to {@link FilterBundle.Builder#build}
+   * as "applyRowCount", so that a filter can skip computing an index that costs more than matching the rows of the
+   * interval one by one, such as an index that is computed by scanning the dictionary of a column that has more
+   * values than the interval has rows. The supplier searches the time column, so it is only called if
+   * {@link #hasCostlyIndex} finds an index that could be worth skipping.
    */
   @Nullable
   private static FilterBundle makeFilterBundle(
@@ -843,6 +940,7 @@ public class QueryableIndexCursorHolder implements CursorHolder
       boolean cursorAutoArrangeFilters,
       final ColumnIndexSelector bitmapIndexSelector,
       final int numRows,
+      @Nullable final IntSupplier filterApplyRowCount,
       @Nullable final QueryMetrics<?> metrics
   )
   {
@@ -858,13 +956,21 @@ public class QueryableIndexCursorHolder implements CursorHolder
       return null;
     }
     final long bitmapConstructionStartNs = System.nanoTime();
-    final FilterBundle filterBundle = new FilterBundle.Builder(
+    final FilterBundle.Builder filterBundleBuilder = new FilterBundle.Builder(
         filter,
         bitmapIndexSelector,
         cursorAutoArrangeFilters
-    ).build(
+    );
+    final int applyRowCount;
+    if (filterApplyRowCount != null
+        && hasCostlyIndex(filterBundleBuilder, maxBitmapSizeForTimestampChecks(numRows))) {
+      applyRowCount = filterApplyRowCount.getAsInt();
+    } else {
+      applyRowCount = numRows;
+    }
+    final FilterBundle filterBundle = filterBundleBuilder.build(
         bitmapResultFactory,
-        numRows,
+        applyRowCount,
         numRows,
         false
     );

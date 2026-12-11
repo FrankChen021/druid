@@ -19,6 +19,7 @@
 
 package org.apache.druid.segment;
 
+import com.google.common.annotations.VisibleForTesting;
 import org.apache.druid.query.BaseQuery;
 import org.apache.druid.query.filter.Filter;
 import org.apache.druid.query.filter.ValueMatcher;
@@ -74,6 +75,12 @@ public final class FilteredOffset extends Offset
         BaseQuery.checkInterrupted();
       }
     }
+  }
+
+  @VisibleForTesting
+  Offset getBaseOffset()
+  {
+    return baseOffset;
   }
 
   @Override
