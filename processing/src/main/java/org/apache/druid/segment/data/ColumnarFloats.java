@@ -165,6 +165,12 @@ public interface ColumnarFloats extends Closeable
       @Nullable
       private boolean[] nullVector = null;
 
+      /**
+       * Array that is reused for {@link #nullVector} whenever a vector has nulls. Null until the first such vector.
+       */
+      @Nullable
+      private boolean[] nullVectorBuffer = null;
+
       private ColumnarFloatsVectorValueSelector()
       {
         super(theOffset);
@@ -207,7 +213,10 @@ public interface ColumnarFloats extends Closeable
           ColumnarFloats.this.get(floatVector, offsets, offset.getCurrentVectorSize());
         }
 
-        nullVector = VectorSelectorUtils.populateNullVector(nullVector, offset, nullIterator);
+        nullVector = VectorSelectorUtils.populateNullVector(nullVectorBuffer, offset, nullIterator);
+        if (nullVector != null) {
+          nullVectorBuffer = nullVector;
+        }
 
         id = offset.getId();
       }
