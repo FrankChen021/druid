@@ -113,6 +113,7 @@ public class TimeseriesBenchmark
 
   @Param({
       "basic.A",
+      "basic.longSum",
       "basic.timeFilterNumeric",
       "basic.timeFilterAlphanumeric",
       "basic.timeFilterByInterval",
@@ -164,6 +165,28 @@ public class TimeseriesBenchmark
                 .build();
 
       basicQueries.put("A", queryA);
+    }
+    { // basic.longSum
+      // A single cheap aggregator, so that the time is dominated by the per-bucket work of the engine, such as finding
+      // the rows of each bucket, rather than by the aggregators. This is most visible with a queryGranularity that is
+      // finer than the default ones, such as "-p queryGranularity=second" or "-p queryGranularity=minute".
+      final QuerySegmentSpec intervalSpec =
+          new MultipleIntervalSegmentSpec(Collections.singletonList(basicSchema.getDataInterval()));
+
+      final List<AggregatorFactory> queryAggs = new ArrayList<>();
+      queryAggs.add(new LongSumAggregatorFactory("sumLongSequential", "sumLongSequential"));
+
+      final TimeseriesQuery longSumQuery =
+          Druids.newTimeseriesQueryBuilder()
+                .dataSource("blah")
+                .granularity(Granularity.fromString(queryGranularity))
+                .intervals(intervalSpec)
+                .aggregators(queryAggs)
+                .descending(descending)
+                .context(Map.of("vectorize", vectorize))
+                .build();
+
+      basicQueries.put("longSum", longSumQuery);
     }
     {
       QuerySegmentSpec intervalSpec = new MultipleIntervalSegmentSpec(Collections.singletonList(basicSchema.getDataInterval()));
