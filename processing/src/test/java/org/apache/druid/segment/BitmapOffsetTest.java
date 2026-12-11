@@ -35,6 +35,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedClass;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -102,5 +104,140 @@ public class BitmapOffsetTest
       offset.increment();
     }
     Assertions.assertEquals(count, expected.length);
+  }
+
+  @Test
+  public void testRange()
+  {
+    final MutableBitmap mutable = factory.makeEmptyMutableBitmap();
+    for (int val : TEST_VALS) {
+      mutable.add(val);
+    }
+    final ImmutableBitmap bitmap = factory.makeImmutableBitmap(mutable);
+
+    final int[][] ranges = {
+        {0, Integer.MAX_VALUE},
+        {0, 2412102},
+        {1, 2412101},
+        {2, 4},
+        {2, 5},
+        {3, 4},
+        {3, 291},
+        {5, 290},
+        {292, 212312},
+        {27412, 27413},
+        {2412101, 2412102},
+        {2412102, Integer.MAX_VALUE},
+        {0, 1},
+        {0, 0},
+        {4, 4},
+        {291, 4}
+    };
+
+    for (int[] range : ranges) {
+      final int startOffset = range[0];
+      final int endOffset = range[1];
+      final String message = "startOffset[" + startOffset + "], endOffset[" + endOffset + "]";
+      final List<Integer> expected = new ArrayList<>();
+      for (int val : descending ? TEST_VALS_FLIP : TEST_VALS) {
+        if (val >= startOffset && val < endOffset) {
+          expected.add(val);
+        }
+      }
+
+      final BitmapOffset offset = BitmapOffset.of(bitmap, descending, bitmap.size(), startOffset, endOffset);
+      Assertions.assertEquals(expected, readAll(offset), message);
+
+      // Going past the end of the range does not bring the offset back within bounds.
+      offset.increment();
+      Assertions.assertFalse(offset.withinBounds(), message);
+
+      offset.reset();
+      Assertions.assertEquals(expected, readAll(offset), message);
+
+      // A clone starts at the current position of the original, keeps the range, and resets to where it started.
+      offset.reset();
+      if (!expected.isEmpty()) {
+        offset.increment();
+        final Offset clone = offset.clone();
+        Assertions.assertEquals(expected.subList(1, expected.size()), readAll(clone), message);
+        clone.reset();
+        Assertions.assertEquals(expected.subList(1, expected.size()), readAll(clone), message);
+        Assertions.assertEquals(expected.subList(1, expected.size()), readAll(offset), message);
+      } else {
+        Assertions.assertFalse(offset.clone().withinBounds(), message);
+      }
+    }
+  }
+
+  /**
+   * Ranges over a bitmap that, when it is a Roaring bitmap, has array, bitmap and run containers, with the bounds of
+   * the ranges on and around the container boundaries and the first and last set bits.
+   */
+  @Test
+  public void testRangeOfDenseBitmap()
+  {
+    final int containerSize = 1 << 16;
+    final List<Integer> values = new ArrayList<>();
+    // Every third bit of the first two containers, starting at 3.
+    for (int i = 3; i < 2 * containerSize; i += 3) {
+      values.add(i);
+    }
+    // A long run that spans a container boundary.
+    for (int i = 3 * containerSize - 1000; i < 3 * containerSize + 1000; i++) {
+      values.add(i);
+    }
+    // A few bits in a container further on.
+    for (int i = 0; i < 10; i++) {
+      values.add(5 * containerSize + 100 * i);
+    }
+    final int first = values.get(0);
+    final int last = values.get(values.size() - 1);
+
+    final MutableBitmap mutable = factory.makeEmptyMutableBitmap();
+    for (int value : values) {
+      mutable.add(value);
+    }
+    final ImmutableBitmap bitmap = factory.makeImmutableBitmap(mutable);
+
+    final int[] bounds = {
+        0, first - 1, first, first + 1,
+        containerSize - 1, containerSize, containerSize + 1,
+        2 * containerSize - 1, 2 * containerSize, 2 * containerSize + 1,
+        3 * containerSize - 1001, 3 * containerSize - 1000, 3 * containerSize - 1, 3 * containerSize,
+        3 * containerSize + 999, 3 * containerSize + 1000, 3 * containerSize + 1001,
+        4 * containerSize, 5 * containerSize, 5 * containerSize + 1,
+        last - 1, last, last + 1, Integer.MAX_VALUE
+    };
+
+    for (int startOffset : bounds) {
+      for (int endOffset : bounds) {
+        final List<Integer> expected = new ArrayList<>();
+        for (int value : values) {
+          if (value >= startOffset && value < endOffset) {
+            expected.add(value);
+          }
+        }
+        if (descending) {
+          Collections.reverse(expected);
+        }
+
+        final String message = "startOffset[" + startOffset + "], endOffset[" + endOffset + "]";
+        final BitmapOffset offset = BitmapOffset.of(bitmap, descending, last + 1, startOffset, endOffset);
+        Assertions.assertEquals(expected, readAll(offset), message);
+        offset.reset();
+        Assertions.assertEquals(expected, readAll(offset), message);
+      }
+    }
+  }
+
+  private static List<Integer> readAll(final Offset offset)
+  {
+    final List<Integer> values = new ArrayList<>();
+    while (offset.withinBounds()) {
+      values.add(offset.getOffset());
+      offset.increment();
+    }
+    return values;
   }
 }

@@ -54,6 +54,7 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class QueryableIndexCursorHolderTest
 {
@@ -143,6 +144,69 @@ public class QueryableIndexCursorHolderTest
         11,
         QueryableIndexCursorHolder.timeSearch(column, 15, 0, values.length)
     );
+  }
+
+  @Test
+  public void testTimeSearchWithManyDuplicates()
+  {
+    // Three timestamps, each shared by a third of the rows.
+    final int numRows = 3_000_000;
+    final AtomicInteger numReads = new AtomicInteger();
+    final NumericColumn column = new NumericColumn()
+    {
+      @Override
+      public int length()
+      {
+        return numRows;
+      }
+
+      @Override
+      public long getLongSingleValueRow(int rowNum)
+      {
+        numReads.incrementAndGet();
+        return 10L * (rowNum / (numRows / 3));
+      }
+
+      @Override
+      public void close()
+      {
+        throw new UnsupportedOperationException();
+      }
+
+      @Override
+      public void inspectRuntimeShape(RuntimeShapeInspector inspector)
+      {
+        throw new UnsupportedOperationException();
+      }
+
+      @Override
+      public ColumnValueSelector<?> makeColumnValueSelector(ReadableOffset offset)
+      {
+        throw new UnsupportedOperationException();
+      }
+    };
+
+    final long[] timestamps = {Long.MIN_VALUE, -1, 0, 1, 9, 10, 11, 19, 20, 21, Long.MAX_VALUE};
+    final int[] expected = {
+        0, 0, 0, 1_000_000, 1_000_000, 1_000_000, 2_000_000, 2_000_000, 2_000_000, 3_000_000, 3_000_000
+    };
+
+    for (int i = 0; i < timestamps.length; i++) {
+      numReads.set(0);
+      Assertions.assertEquals(
+          expected[i],
+          QueryableIndexCursorHolder.timeSearch(column, timestamps[i], 0, numRows),
+          "timestamp[" + timestamps[i] + "]"
+      );
+      // The search reads about log2(numRows) timestamps, even when the timestamp before the one searched for is
+      // shared by many rows.
+      Assertions.assertTrue(numReads.get() <= 32, "timestamp[" + timestamps[i] + "], reads[" + numReads.get() + "]");
+    }
+
+    // Searches of part of the column, and of an empty range.
+    Assertions.assertEquals(1_500_000, QueryableIndexCursorHolder.timeSearch(column, 10, 1_500_000, numRows));
+    Assertions.assertEquals(1_500_000, QueryableIndexCursorHolder.timeSearch(column, 11, 0, 1_500_000));
+    Assertions.assertEquals(2_000_000, QueryableIndexCursorHolder.timeSearch(column, 11, 2_000_000, 2_000_000));
   }
 
   @Test
