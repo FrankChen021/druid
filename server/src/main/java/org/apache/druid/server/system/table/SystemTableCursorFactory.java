@@ -67,7 +67,7 @@ public class SystemTableCursorFactory implements ResidentCursorFactory
   /**
    * The number of rows that a row group holds at most when the rows are read one at a time.
    */
-  static final int ROW_GROUP_SIZE = 512;
+  public static final int ROW_GROUP_SIZE = 512;
 
   private final SystemTableDataProvider dataProvider;
   private final RowSignature rowSignature;
@@ -129,7 +129,9 @@ public class SystemTableCursorFactory implements ResidentCursorFactory
       @Override
       public boolean canVectorize()
       {
-        return SystemTableVectorCursor.canVectorize(spec, rowSignature);
+        // Values the caller may not read are replaced in rows, so a table whose access does that is read row by row.
+        // On such a table, a query that forces vectorization fails for callers whose values are masked.
+        return access.rowMask() == null && SystemTableVectorCursor.canVectorize(spec, rowSignature);
       }
 
       @Override
@@ -167,8 +169,9 @@ public class SystemTableCursorFactory implements ResidentCursorFactory
   }
 
   /**
-   * Returns the provider's rows that the caller may read, as a sequence that closes the rows' iterator, if it's
-   * {@link Closeable}, once the sequence is closed or fully read, even if reading stopped early or failed.
+   * Returns the provider's rows that the caller may read, with the values it may not read replaced.
+   * The sequence closes the rows' iterator, if it's {@link Closeable}, once the sequence is closed or fully read, even
+   * if reading stopped early or failed.
    */
   static Sequence<Object[]> makeAuthorizedRowSequence(final Iterable<Object[]> rows, final SystemTableAccess access)
   {
@@ -190,7 +193,9 @@ public class SystemTableCursorFactory implements ResidentCursorFactory
           }
         }
     );
-    return access.rowPredicate() == null ? rowSequence : rowSequence.filter(access.rowPredicate()::test);
+    final Sequence<Object[]> readableRows =
+        access.rowPredicate() == null ? rowSequence : rowSequence.filter(access.rowPredicate()::test);
+    return access.rowMask() == null ? readableRows : readableRows.map(access.rowMask());
   }
 
   /**
@@ -224,21 +229,24 @@ public class SystemTableCursorFactory implements ResidentCursorFactory
    */
   private List<Filter> getPushdownFilters(final CursorBuildSpec spec)
   {
-    return getPushdownFilters(dataProvider, spec.getFilter(), spec.getVirtualColumns());
+    return getPushdownFilters(dataProvider, access, spec.getFilter(), spec.getVirtualColumns());
   }
 
   /**
    * Returns the conjuncts of a filter that read only the provider's pushdown columns. A column that a virtual column
    * of the query replaces isn't the provider's column, so filters on it aren't pushed down.
+   * Nothing is pushed down when the access masks values: the provider would filter on values before they're masked,
+   * and the rows it returns would reveal them.
    */
   static List<Filter> getPushdownFilters(
       final SystemTableDataProvider provider,
+      final SystemTableAccess access,
       @Nullable final Filter filter,
       final VirtualColumns virtualColumns
   )
   {
     final Set<String> pushdownColumns = provider.getPushdownColumns();
-    if (pushdownColumns.isEmpty() || filter == null) {
+    if (pushdownColumns.isEmpty() || filter == null || access.rowMask() != null) {
       return List.of();
     }
 
