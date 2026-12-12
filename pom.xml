@@ -140,7 +140,7 @@
         <httpcore5.version>5.5</httpcore5.version>
         <okhttp.version>5.5.1</okhttp.version>
         <kubernetes.client.version>25.0.0-legacy</kubernetes.client.version>
-        <zookeeper.version>3.9.7</zookeeper.version>
+        <zookeeper.version>3.10.0</zookeeper.version>
         <checkerframework.version>4.4.0</checkerframework.version>
         <com.google.apis.compute.version>v1-rev20230606-2.0.0</com.google.apis.compute.version>
         <com.google.cloud.libraries-bom.version>26.94.0</com.google.cloud.libraries-bom.version>
@@ -752,7 +752,7 @@
             <dependency>
                 <groupId>com.github.luben</groupId>
                 <artifactId>zstd-jni</artifactId>
-                <version>1.5.7-17</version>
+                <version>1.6.0-1</version>
             </dependency>
             <dependency>
                 <groupId>com.fasterxml.jackson</groupId>
@@ -1072,7 +1072,7 @@
             <dependency>
                 <groupId>at.yawk.lz4</groupId>
                 <artifactId>lz4-java</artifactId>
-                <version>1.14.1</version>
+                <version>1.15.0</version>
             </dependency>
             <dependency>
                 <groupId>org.xerial.snappy</groupId>
