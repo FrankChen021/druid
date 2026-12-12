@@ -122,12 +122,15 @@ public class TimeExtractionTopNAlgorithm extends BaseTopNAlgorithm<int[], Map<Ob
       TopNResultBuilder resultBuilder
   )
   {
+    final int[] precheckPositions = resultBuilder.getMetricPositionsForPrecheck();
+
     for (Map.Entry<Object, Aggregator[]> entry : aggregatesStore.entrySet()) {
       Aggregator[] aggs = entry.getValue();
       if (aggs != null) {
-        Object[] vals = new Object[aggs.length];
-        for (int i = 0; i < aggs.length; i++) {
-          vals[i] = aggs[i].get();
+        final Object[] vals = BaseTopNAlgorithm.getMetricValuesIfNeeded(resultBuilder, precheckPositions, aggs);
+        if (vals == null) {
+          // The result builder would not retain this entry.
+          continue;
         }
 
         resultBuilder.addEntry(

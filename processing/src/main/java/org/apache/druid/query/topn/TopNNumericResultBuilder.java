@@ -29,12 +29,17 @@ import org.apache.druid.query.aggregation.PostAggregator;
 import org.apache.druid.query.dimension.DimensionSpec;
 import org.joda.time.DateTime;
 
+import javax.annotation.Nullable;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
+import java.util.Set;
 
 
 /**
@@ -50,6 +55,26 @@ public class TopNNumericResultBuilder implements TopNResultBuilder
   private final String[] aggFactoryNames;
   private final int threshold;
   private final Comparator metricComparator;
+
+  /**
+   * Whether {@link #precheckPositions} and {@link #precheckPostAggInput} have been computed. They are computed on
+   * first use, because builders that merge results never use them.
+   */
+  private boolean precheckInitialized;
+
+  /**
+   * Positions of the aggregators that the topN metric is computed from, or null if the metric cannot be computed
+   * from aggregator values alone. See {@link #getMetricPositionsForPrecheck()}.
+   */
+  @Nullable
+  private int[] precheckPositions;
+
+  /**
+   * Reusable input for computing {@link #postAggs} in {@link #wouldAddEntry(Object[])}. Null if the topN metric is
+   * not a post-aggregator, or if {@link #precheckPositions} is null.
+   */
+  @Nullable
+  private Map<String, Object> precheckPostAggInput;
 
   public TopNNumericResultBuilder(
       DateTime timestamp,
@@ -83,6 +108,54 @@ public class TopNNumericResultBuilder implements TopNResultBuilder
 
     // The logic in addEntry first adds, then removes if needed. So it can at any point have up to threshold + 1 entries.
     pQueue = new PriorityQueue<>(this.threshold + 1, dimValHolderComparator);
+  }
+
+  /**
+   * Determines which aggregators the topN metric, as computed by {@link #addEntry(Object, Object, Object[])}, depends
+   * on. Returns null if the metric also depends on something else, or cannot be found.
+   */
+  @Nullable
+  private int[] computePrecheckPositions()
+  {
+    final List<String> aggNames = Arrays.asList(aggFactoryNames);
+    if (new HashSet<>(aggNames).size() != aggNames.size()) {
+      // Not expected, since queries cannot have two aggregators with the same name. Don't try to reason about which
+      // of them addEntry would use.
+      return null;
+    }
+
+    if (postAggs.isEmpty()) {
+      // The metric is not a post-aggregator. If it is not an aggregator either, there is no pre-check.
+      final int position = aggNames.indexOf(metricName);
+      return position < 0 ? null : new int[]{position};
+    }
+
+    // The metric is the post-aggregator named metricName. "postAggs" has that post-aggregator and the other
+    // post-aggregators it depends on, in the order in which they must be computed.
+    final List<Integer> positions = new ArrayList<>();
+    final Set<String> computedPostAggNames = new HashSet<>();
+    for (final PostAggregator postAgg : postAggs) {
+      for (final String field : postAgg.getDependentFields()) {
+        if (computedPostAggNames.contains(field)) {
+          continue;
+        }
+        final int position = aggNames.indexOf(field);
+        if (position < 0) {
+          // Depends on the dimension value, which is not available to wouldAddEntry, or on something unexpected.
+          return null;
+        }
+        if (!positions.contains(position)) {
+          positions.add(position);
+        }
+      }
+      computedPostAggNames.add(postAgg.getName());
+    }
+
+    final int[] retVal = new int[positions.size()];
+    for (int i = 0; i < retVal.length; i++) {
+      retVal[i] = positions.get(i);
+    }
+    return retVal;
   }
 
   private static final int LOOP_UNROLL_COUNT = 8;
@@ -161,6 +234,46 @@ public class TopNNumericResultBuilder implements TopNResultBuilder
     }
 
     return this;
+  }
+
+  @Nullable
+  @Override
+  public int[] getMetricPositionsForPrecheck()
+  {
+    if (!precheckInitialized) {
+      precheckPositions = computePrecheckPositions();
+      precheckPostAggInput = precheckPositions != null && !postAggs.isEmpty() ? new HashMap<>() : null;
+      precheckInitialized = true;
+    }
+    return precheckPositions;
+  }
+
+  @Override
+  public boolean wouldAddEntry(final Object[] metricVals)
+  {
+    final int[] positions = getMetricPositionsForPrecheck();
+
+    if (positions == null || pQueue.size() < threshold) {
+      return true;
+    }
+
+    final Object topNMetricVal;
+
+    if (precheckPostAggInput == null) {
+      topNMetricVal = metricVals[positions[0]];
+    } else {
+      // Every key is overwritten on each call, so there is no need to clear the map.
+      for (final int position : positions) {
+        precheckPostAggInput.put(aggFactoryNames[position], metricVals[position]);
+      }
+      // Order matters here, as in addEntry. If the entry is then added, addEntry computes the post-aggregators again.
+      for (final PostAggregator postAgg : postAggs) {
+        precheckPostAggInput.put(postAgg.getName(), postAgg.compute(precheckPostAggInput));
+      }
+      topNMetricVal = precheckPostAggInput.get(metricName);
+    }
+
+    return shouldAdd(topNMetricVal);
   }
 
   private boolean shouldAdd(Object topNMetricVal)
