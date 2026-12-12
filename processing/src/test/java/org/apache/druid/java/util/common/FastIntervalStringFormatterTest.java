@@ -19,7 +19,11 @@
 
 package org.apache.druid.java.util.common;
 
+import org.joda.time.DateTimeZone;
 import org.joda.time.Interval;
+import org.joda.time.chrono.BuddhistChronology;
+import org.joda.time.chrono.GJChronology;
+import org.joda.time.chrono.GregorianChronology;
 import org.joda.time.chrono.ISOChronology;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -27,6 +31,9 @@ import org.mockito.Mockito;
 
 public class FastIntervalStringFormatterTest
 {
+  private static final long MIN_PRINTABLE_MILLIS = DateTimes.COMPARE_DATE_AS_STRING_MIN.getMillis();
+  private static final long MAX_PRINTABLE_MILLIS = DateTimes.COMPARE_DATE_AS_STRING_MAX.getMillis();
+
   @Test
   public void testStringFormatterFormat()
   {
@@ -81,7 +88,37 @@ public class FastIntervalStringFormatterTest
 
     Assertions.assertEquals(dummyString, out);
 
+    // Intervals that are outside of what the fast path supports.
     final Interval[] fallbackIntervals = new Interval[]{
+        Intervals.utc(MIN_PRINTABLE_MILLIS - 1, 0),
+        Intervals.utc(0, MAX_PRINTABLE_MILLIS + 1),
+        Intervals.utc(MIN_PRINTABLE_MILLIS - 86_400_000L, MAX_PRINTABLE_MILLIS + 86_400_000L),
+        Intervals.utc(Long.MIN_VALUE / 2, 0),
+        Intervals.utc(0, Long.MAX_VALUE / 2),
+
+        // Not the ISO chronology in UTC. Most of these print differently from what the fast path would print.
+        new Interval(0, 951_868_820_000L, ISOChronology.getInstance(DateTimes.inferTzFromString("Asia/Shanghai"))),
+        new Interval(0, 951_868_820_000L, ISOChronology.getInstance(DateTimeZone.forOffsetMillis(-34_200_000))),
+        new Interval(0, 951_868_820_000L, ISOChronology.getInstance(DateTimes.inferTzFromString("Etc/GMT"))),
+        new Interval(0, 951_868_820_000L, GregorianChronology.getInstanceUTC()),
+        new Interval(-12_219_292_800_000L - 86_400_000L, 0, GJChronology.getInstanceUTC()),
+        new Interval(0, 951_868_820_000L, BuddhistChronology.getInstanceUTC())
+    };
+
+    for (Interval interval : fallbackIntervals) {
+      Assertions.assertEquals(interval.toString(), FastIntervalStringFormatter.format(interval));
+    }
+  }
+
+  @Test
+  public void testStringFormatterFormat_WholeSupportedRange()
+  {
+    final Interval[] intervals = new Interval[]{
+        // Limits of the fast path
+        Intervals.utc(MIN_PRINTABLE_MILLIS, MAX_PRINTABLE_MILLIS),
+        Intervals.utc(MIN_PRINTABLE_MILLIS, MIN_PRINTABLE_MILLIS),
+        Intervals.utc(MAX_PRINTABLE_MILLIS, MAX_PRINTABLE_MILLIS),
+
         // Boundary values
         Intervals.of("2000-02-28T00:00:00.000Z/2000-02-29T00:00:00.000Z"),
         Intervals.of("2000-02-29T00:00:00.000Z/2000-03-01T00:00:00.000Z"),
@@ -89,6 +126,9 @@ public class FastIntervalStringFormatterTest
         Intervals.of("2400-03-01T00:00:00.000Z/2400-03-02T00:00:00.000Z"),
 
         // Random values
+        Intervals.of("0000-02-29T01:02:03.004Z/0999-12-31T23:59:59.999Z"),
+        Intervals.of("1582-10-04T14:29:42.757Z/1582-10-15T16:59:47.466Z"),
+        Intervals.of("3000-01-01T00:00:00.001Z/9999-06-30T12:00:00.000Z"),
         Intervals.of("1966-09-21T14:29:42.757Z/1999-09-18T16:59:47.466Z"),
         Intervals.of("1985-04-16T03:03:37.833Z/2000-01-21T04:12:01.011Z"),
         Intervals.of("1982-02-02T07:20:40.659Z/1990-06-01T09:58:13.053Z"),
@@ -98,7 +138,7 @@ public class FastIntervalStringFormatterTest
         Intervals.of("2447-07-10T12:48:18.234Z/2489-08-24T01:22:00.056Z")
     };
 
-    for (Interval interval : fallbackIntervals) {
+    for (Interval interval : intervals) {
       Assertions.assertEquals(interval.toString(), FastIntervalStringFormatter.format(interval));
     }
   }

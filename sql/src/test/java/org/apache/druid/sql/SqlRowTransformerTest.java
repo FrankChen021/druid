@@ -119,6 +119,41 @@ public class SqlRowTransformerTest extends CalciteTestBase
   }
 
   @Test
+  public void testTransformLiteralOutput()
+  {
+    final DateTimeZone timeZone = DateTimes.inferTzFromString("America/Los_Angeles");
+    final Object[] row = new Object[]{
+        DateTimes.of("2021-08-01T12:34:56.789").getMillis(),
+        (int) (DateTimes.of("2021-01-01").getMillis() / 86_400_000L),
+        "string",
+        null
+    };
+
+    final SqlRowTransformer utcTransformer = new SqlRowTransformer(DateTimeZone.UTC, rowType);
+    Assertions.assertArrayEquals(
+        new Object[]{"2021-08-01T12:34:56.789Z", "2021-01-01T00:00:00.000Z", "string", null},
+        IntStream.range(0, row.length).mapToObj(i -> utcTransformer.transform(row, i)).toArray()
+    );
+
+    final SqlRowTransformer zonedTransformer = new SqlRowTransformer(timeZone, rowType);
+    Assertions.assertArrayEquals(
+        new Object[]{"2021-08-01T12:34:56.789-07:00", "2021-01-01T00:00:00.000-08:00", "string", null},
+        IntStream.range(0, row.length).mapToObj(i -> zonedTransformer.transform(row, i)).toArray()
+    );
+  }
+
+  @Test
+  public void testTransformNullTimeAndDate()
+  {
+    final SqlRowTransformer transformer = new SqlRowTransformer(DateTimeZone.UTC, rowType);
+    final Object[] row = new Object[]{null, null, null, null};
+    Assertions.assertArrayEquals(
+        row,
+        IntStream.range(0, row.length).mapToObj(i -> transformer.transform(row, i)).toArray()
+    );
+  }
+
+  @Test
   public void testGetFieldList()
   {
     SqlRowTransformer transformer = new SqlRowTransformer(
