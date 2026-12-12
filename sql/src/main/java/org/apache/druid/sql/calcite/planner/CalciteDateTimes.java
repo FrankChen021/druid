@@ -19,13 +19,12 @@
 
 package org.apache.druid.sql.calcite.planner;
 
-import com.google.common.annotations.VisibleForTesting;
 import org.apache.druid.java.util.common.DateTimes;
+import org.apache.druid.java.util.common.IsoDateTimeCodec;
 import org.joda.time.DateTimeZone;
 import org.joda.time.format.ISODateTimeFormat;
 
 import javax.annotation.Nullable;
-import java.nio.charset.StandardCharsets;
 
 /**
  * Equivalents of the Joda-based conversions in {@link Calcites} that avoid intermediate Joda objects, for use on
@@ -37,7 +36,6 @@ public final class CalciteDateTimes
 {
   private static final long MILLIS_PER_DAY = 86_400_000L;
   private static final int MILLIS_PER_MINUTE = 60_000;
-  private static final int MILLIS_PER_HOUR = 3_600_000;
 
   /**
    * 0001-01-01T00:00:00.000Z. Lower limit of the fast paths.
@@ -47,16 +45,9 @@ public final class CalciteDateTimes
   /**
    * 9999-01-01T00:00:00.000Z. Upper limit of the fast paths. Together with {@link #MIN_FAST_MILLIS}, this keeps a
    * margin of about one year from the years -1 and 10000, which is far more than any time zone offset. Therefore
-   * the fast paths cannot overflow, and always print a year between 0 and 9999.
+   * the fast paths cannot overflow, and local times always stay within what {@link IsoDateTimeCodec} supports.
    */
   static final long MAX_FAST_MILLIS = 253_370_764_800_000L;
-
-  // Shifts the day number so day zero is 0000-03-01.
-  private static final long DAYS_FROM_0000_03_01_TO_EPOCH = 719_468L;
-  private static final int DAYS_PER_ERA = 146_097;
-  private static final int YEARS_PER_ERA = 400;
-
-  private static final int LENGTH_WITHOUT_ZONE = "yyyy-MM-ddTHH:mm:ss.SSS".length();
 
   private CalciteDateTimes()
   {
@@ -125,7 +116,7 @@ public final class CalciteDateTimes
     }
 
     if (timeZone == DateTimeZone.UTC) {
-      return print(timestamp, 0);
+      return IsoDateTimeCodec.format(timestamp);
     }
 
     // The Calcite style timestamp is a local time. Convert it to an instant in the same way as
@@ -146,7 +137,7 @@ public final class CalciteDateTimes
 
     // The printed fields are those of the instant in the session time zone. These are not always the same as the
     // fields of the Calcite style timestamp: a local time in a gap is moved forward.
-    return print(instant + offset, offset);
+    return IsoDateTimeCodec.format(instant + offset, offset);
   }
 
   /**
@@ -167,74 +158,5 @@ public final class CalciteDateTimes
   private static String printWithJoda(final long timestamp, @Nullable final DateTimeZone timeZone)
   {
     return ISODateTimeFormat.dateTime().print(Calcites.calciteTimestampToJoda(timestamp, timeZone));
-  }
-
-  /**
-   * Prints local time fields and a zone offset like {@link ISODateTimeFormat#dateTime()} does.
-   *
-   * @param localMillis  milliseconds since 1970-01-01T00:00:00.000 local time. The year must be between 0 and 9999.
-   * @param offsetMillis zone offset, which must be a whole number of minutes
-   *
-   * @return ISO8601 string with millisecond precision, like "2000-01-01T00:00:00.000Z" or
-   * "2000-01-01T00:00:00.000-08:00"
-   */
-  @VisibleForTesting
-  static String print(final long localMillis, final int offsetMillis)
-  {
-    final long daysSinceEpoch = Math.floorDiv(localMillis, MILLIS_PER_DAY);
-    final int millisOfDay = (int) (localMillis - daysSinceEpoch * MILLIS_PER_DAY);
-
-    // Days to year, month and day of the proleptic Gregorian calendar, using Howard Hinnant's civil_from_days
-    // algorithm: https://howardhinnant.github.io/date_algorithms.html#civil_from_days. An era is a 400-year cycle.
-    // Years start in March inside the algorithm, so the leap day is the last day of a year.
-    final long daysSinceMarchOfYearZero = daysSinceEpoch + DAYS_FROM_0000_03_01_TO_EPOCH;
-    final long era = Math.floorDiv(daysSinceMarchOfYearZero, DAYS_PER_ERA);
-    final int dayOfEra = (int) (daysSinceMarchOfYearZero - era * DAYS_PER_ERA);
-    final int yearOfEra = (dayOfEra - dayOfEra / 1460 + dayOfEra / 36524 - dayOfEra / 146096) / 365;
-    final int dayOfYear = dayOfEra - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100);
-    final int monthFromMarch = (5 * dayOfYear + 2) / 153;
-    final int day = dayOfYear - (153 * monthFromMarch + 2) / 5 + 1;
-    final int month = monthFromMarch < 10 ? monthFromMarch + 3 : monthFromMarch - 9;
-    final int year = (int) (yearOfEra + era * YEARS_PER_ERA) + (month <= 2 ? 1 : 0);
-
-    final int hour = millisOfDay / MILLIS_PER_HOUR;
-    final int minute = (millisOfDay / MILLIS_PER_MINUTE) % 60;
-    final int second = (millisOfDay / 1000) % 60;
-    final int millis = millisOfDay % 1000;
-
-    final byte[] buf = new byte[LENGTH_WITHOUT_ZONE + (offsetMillis == 0 ? 1 : 6)];
-    putTwoDigits(buf, 0, year / 100);
-    putTwoDigits(buf, 2, year % 100);
-    buf[4] = '-';
-    putTwoDigits(buf, 5, month);
-    buf[7] = '-';
-    putTwoDigits(buf, 8, day);
-    buf[10] = 'T';
-    putTwoDigits(buf, 11, hour);
-    buf[13] = ':';
-    putTwoDigits(buf, 14, minute);
-    buf[16] = ':';
-    putTwoDigits(buf, 17, second);
-    buf[19] = '.';
-    buf[20] = (byte) ('0' + millis / 100);
-    putTwoDigits(buf, 21, millis % 100);
-
-    if (offsetMillis == 0) {
-      buf[23] = 'Z';
-    } else {
-      final int absOffsetMinutes = Math.abs(offsetMillis) / MILLIS_PER_MINUTE;
-      buf[23] = (byte) (offsetMillis < 0 ? '-' : '+');
-      putTwoDigits(buf, 24, absOffsetMinutes / 60);
-      buf[26] = ':';
-      putTwoDigits(buf, 27, absOffsetMinutes % 60);
-    }
-
-    return new String(buf, StandardCharsets.ISO_8859_1);
-  }
-
-  private static void putTwoDigits(final byte[] buf, final int position, final int value)
-  {
-    buf[position] = (byte) ('0' + value / 10);
-    buf[position + 1] = (byte) ('0' + value % 10);
   }
 }

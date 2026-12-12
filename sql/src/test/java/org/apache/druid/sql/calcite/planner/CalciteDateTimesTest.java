@@ -20,6 +20,7 @@
 package org.apache.druid.sql.calcite.planner;
 
 import org.apache.druid.java.util.common.DateTimes;
+import org.apache.druid.java.util.common.IsoDateTimeCodec;
 import org.apache.druid.java.util.common.StringUtils;
 import org.joda.time.DateTime;
 import org.joda.time.DateTimeZone;
@@ -272,10 +273,10 @@ public class CalciteDateTimesTest
 
   /**
    * The methods of {@link CalciteDateTimes} fall back to Joda for some inputs, so comparing their results with Joda
-   * does not prove that the fast printer is correct, or used at all. This test calls it directly.
+   * does not prove that {@link IsoDateTimeCodec} is correct, or used at all. This test also calls it directly.
    */
   @Test
-  public void testPrint()
+  public void testFixedOffsets()
   {
     final Random random = new Random(9999);
     final int[] offsets = {0, 60_000, -60_000, 3_600_000, -3_600_000, 19_800_000, -34_200_000, 50_400_000, -43_200_000};
@@ -298,7 +299,7 @@ public class CalciteDateTimesTest
         }
 
         final String expected = ISODateTimeFormat.dateTime().print(new DateTime(instant, timeZone));
-        Assertions.assertEquals(expected, CalciteDateTimes.print(instant + offset, offset));
+        Assertions.assertEquals(expected, IsoDateTimeCodec.format(instant + offset, offset));
 
         // The public method must give the same string for the Calcite style timestamp of this instant. Fixed offsets
         // have no gaps or overlaps, so the conversion is unambiguous.
