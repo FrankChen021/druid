@@ -27,49 +27,64 @@ import org.easymock.EasyMock;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 public class SystemSchemaDataSourceTableTest
 {
   /**
-   * A system table is read through its native datasource only when the flag is on, the engine is the native engine,
-   * and the table has a native datasource.
-   * Each case turns off one of these conditions.
-   * The mocks are stubs, so the test doesn't depend on the order in which the conditions are checked.
+   * The native engine plans a system table as a datasource when {@code useDruidEngineForSystemTables} is set;
+   * other engines opt in per table.
+   * A table without a datasource representation, including one whose representation is disabled by
+   * {@code druid.query.enableDruidEngineForSystemTables}, always stays on the Bindable path.
    */
   @Test
-  public void testSystemSchemaSelectsNativeTablesOnlyWhenEnabledForNativeEngine()
+  public void testSystemSchemaSelectsSystemTableDataSource()
   {
-    final RelOptTable nativeTable = EasyMock.createMock(RelOptTable.class);
-    final RelOptTable bindableOnlyTable = EasyMock.createMock(RelOptTable.class);
-    final SqlEngine nativeEngine = EasyMock.createMock(SqlEngine.class);
-    final SqlEngine bindableEngine = EasyMock.createMock(SqlEngine.class);
-    final PlannerContext disabledContext = EasyMock.createMock(PlannerContext.class);
-    final PlannerContext bindableContext = EasyMock.createMock(PlannerContext.class);
-    final PlannerContext enabledContext = EasyMock.createMock(PlannerContext.class);
-    EasyMock.expect(nativeEngine.name()).andReturn(NativeSqlEngine.NAME).anyTimes();
-    EasyMock.expect(bindableEngine.name()).andReturn("bindable").anyTimes();
-    EasyMock.expect(disabledContext.useDruidEngineForSystemTables()).andReturn(false).anyTimes();
-    EasyMock.expect(disabledContext.getEngine()).andReturn(nativeEngine).anyTimes();
-    EasyMock.expect(bindableContext.useDruidEngineForSystemTables()).andReturn(true).anyTimes();
-    EasyMock.expect(bindableContext.getEngine()).andReturn(bindableEngine).anyTimes();
-    EasyMock.expect(enabledContext.useDruidEngineForSystemTables()).andReturn(true).anyTimes();
-    EasyMock.expect(enabledContext.getEngine()).andReturn(nativeEngine).anyTimes();
-    EasyMock.expect(nativeTable.unwrap(SystemTableDataSourceTable.class))
-            .andReturn(ServerPropertiesDataSourceTable::new)
+    final RelOptTable table = EasyMock.createMock(RelOptTable.class);
+    EasyMock.expect(table.unwrap(SystemTableDataSourceTable.class)).andReturn(ServerPropertiesDataSourceTable::new)
             .anyTimes();
+    EasyMock.expect(table.getQualifiedName()).andReturn(List.of("sys", "server_properties")).anyTimes();
+    final RelOptTable bindableOnlyTable = EasyMock.createMock(RelOptTable.class);
     EasyMock.expect(bindableOnlyTable.unwrap(SystemTableDataSourceTable.class)).andReturn(null).anyTimes();
-    EasyMock.replay(
-        nativeTable,
-        bindableOnlyTable,
-        nativeEngine,
-        bindableEngine,
-        disabledContext,
-        bindableContext,
-        enabledContext
-    );
+    // With druid.query.enableDruidEngineForSystemTables off, the table offers no datasource representation.
+    final RelOptTable disabledTable = EasyMock.createMock(RelOptTable.class);
+    EasyMock.expect(disabledTable.unwrap(SystemTableDataSourceTable.class)).andReturn(() -> null).anyTimes();
+    EasyMock.expect(disabledTable.getQualifiedName()).andReturn(List.of("sys", "server_properties")).anyTimes();
 
-    Assertions.assertFalse(SystemSchema.canUseSystemTableDataSource(nativeTable, disabledContext));
-    Assertions.assertFalse(SystemSchema.canUseSystemTableDataSource(nativeTable, bindableContext));
-    Assertions.assertFalse(SystemSchema.canUseSystemTableDataSource(bindableOnlyTable, enabledContext));
-    Assertions.assertTrue(SystemSchema.canUseSystemTableDataSource(nativeTable, enabledContext));
+    final SqlEngine nativeEngine = engine(NativeSqlEngine.NAME, false);
+    final SqlEngine supportingEngine = engine("supporting", true);
+    final SqlEngine otherEngine = engine("other", false);
+    EasyMock.replay(table, bindableOnlyTable, disabledTable, nativeEngine, supportingEngine, otherEngine);
+
+    Assertions.assertFalse(SystemSchema.canUseSystemTableDataSource(table, plannerContext(nativeEngine, false)));
+    Assertions.assertTrue(SystemSchema.canUseSystemTableDataSource(table, plannerContext(nativeEngine, true)));
+    Assertions.assertTrue(SystemSchema.canUseSystemTableDataSource(table, plannerContext(supportingEngine, false)));
+    Assertions.assertFalse(SystemSchema.canUseSystemTableDataSource(table, plannerContext(otherEngine, true)));
+    Assertions.assertFalse(
+        SystemSchema.canUseSystemTableDataSource(bindableOnlyTable, plannerContext(nativeEngine, true))
+    );
+    Assertions.assertFalse(SystemSchema.canUseSystemTableDataSource(disabledTable, plannerContext(nativeEngine, true)));
+    Assertions.assertFalse(
+        SystemSchema.canUseSystemTableDataSource(disabledTable, plannerContext(supportingEngine, false))
+    );
+  }
+
+  private static SqlEngine engine(final String name, final boolean supportsServerProperties)
+  {
+    final SqlEngine engine = EasyMock.createMock(SqlEngine.class);
+    EasyMock.expect(engine.name()).andReturn(name).anyTimes();
+    EasyMock.expect(engine.supportsSystemTableDataSource(EasyMock.anyObject(), EasyMock.eq("server_properties")))
+            .andReturn(supportsServerProperties)
+            .anyTimes();
+    return engine;
+  }
+
+  private static PlannerContext plannerContext(final SqlEngine engine, final boolean useDruidEngine)
+  {
+    final PlannerContext plannerContext = EasyMock.createMock(PlannerContext.class);
+    EasyMock.expect(plannerContext.getEngine()).andReturn(engine).anyTimes();
+    EasyMock.expect(plannerContext.useDruidEngineForSystemTables()).andReturn(useDruidEngine).anyTimes();
+    EasyMock.replay(plannerContext);
+    return plannerContext;
   }
 }
