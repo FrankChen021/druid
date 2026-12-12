@@ -17,13 +17,11 @@
  * under the License.
  */
 
-package org.apache.druid.sql.calcite.planner;
+package org.apache.druid.java.util.common;
 
-import org.apache.druid.java.util.common.DateTimes;
-import org.apache.druid.java.util.common.IsoDateTimeCodec;
-import org.apache.druid.java.util.common.StringUtils;
 import org.joda.time.DateTime;
 import org.joda.time.DateTimeZone;
+import org.joda.time.Days;
 import org.joda.time.format.ISODateTimeFormat;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -35,9 +33,10 @@ import java.util.Random;
 import java.util.function.Supplier;
 
 /**
- * Verifies that the methods of {@link CalciteDateTimes} behave exactly like the Joda-based code they replace.
+ * Verifies that the methods of {@link IsoDateTimeCodec} that take a time zone behave exactly like the Joda-based
+ * code they replace. In SQL terms, local millis are a Calcite style timestamp, and local days a Calcite style date.
  */
-public class CalciteDateTimesTest
+public class IsoDateTimeCodecTimeZoneTest
 {
   private static final long MILLIS_PER_DAY = 86_400_000L;
   private static final long MILLIS_PER_HOUR = 3_600_000L;
@@ -54,103 +53,103 @@ public class CalciteDateTimesTest
   @Test
   public void testFastPathLimits()
   {
-    Assertions.assertEquals(DateTimes.of("0001-01-01").getMillis(), CalciteDateTimes.MIN_FAST_MILLIS);
-    Assertions.assertEquals(DateTimes.of("9999-01-01").getMillis(), CalciteDateTimes.MAX_FAST_MILLIS);
+    Assertions.assertEquals(DateTimes.of("0001-01-01").getMillis(), IsoDateTimeCodec.MIN_ZONED_MILLIS);
+    Assertions.assertEquals(DateTimes.of("9999-01-01").getMillis(), IsoDateTimeCodec.MAX_ZONED_MILLIS);
   }
 
   @Test
-  public void testTimestampToIsoStringExamples()
+  public void testFormatLocalMillisExamples()
   {
     final DateTimeZone losAngeles = DateTimes.inferTzFromString("America/Los_Angeles");
     final DateTimeZone kolkata = DateTimes.inferTzFromString("Asia/Kolkata");
 
     Assertions.assertEquals(
         "2000-01-02T03:04:05.006Z",
-        CalciteDateTimes.calciteTimestampToIsoString(
+        IsoDateTimeCodec.formatLocalMillis(
             DateTimes.of("2000-01-02T03:04:05.006").getMillis(),
             DateTimeZone.UTC
         )
     );
     Assertions.assertEquals(
         "2021-08-01T12:00:00.000-07:00",
-        CalciteDateTimes.calciteTimestampToIsoString(DateTimes.of("2021-08-01T12:00:00").getMillis(), losAngeles)
+        IsoDateTimeCodec.formatLocalMillis(DateTimes.of("2021-08-01T12:00:00").getMillis(), losAngeles)
     );
     Assertions.assertEquals(
         "2021-12-01T23:59:59.999-08:00",
-        CalciteDateTimes.calciteTimestampToIsoString(DateTimes.of("2021-12-01T23:59:59.999").getMillis(), losAngeles)
+        IsoDateTimeCodec.formatLocalMillis(DateTimes.of("2021-12-01T23:59:59.999").getMillis(), losAngeles)
     );
     Assertions.assertEquals(
         "1969-12-31T23:59:59.999+05:30",
-        CalciteDateTimes.calciteTimestampToIsoString(-1, kolkata)
+        IsoDateTimeCodec.formatLocalMillis(-1, kolkata)
     );
     Assertions.assertEquals(
         "0001-01-01T00:00:00.000Z",
-        CalciteDateTimes.calciteTimestampToIsoString(CalciteDateTimes.MIN_FAST_MILLIS, DateTimeZone.UTC)
+        IsoDateTimeCodec.formatLocalMillis(IsoDateTimeCodec.MIN_ZONED_MILLIS, DateTimeZone.UTC)
     );
     Assertions.assertEquals(
         "9999-01-01T00:00:00.000Z",
-        CalciteDateTimes.calciteTimestampToIsoString(CalciteDateTimes.MAX_FAST_MILLIS, DateTimeZone.UTC)
+        IsoDateTimeCodec.formatLocalMillis(IsoDateTimeCodec.MAX_ZONED_MILLIS, DateTimeZone.UTC)
     );
 
     // Local time in a gap: 02:30 does not exist on this day in Los Angeles, and is moved forward.
     Assertions.assertEquals(
         "2021-03-14T03:30:00.000-07:00",
-        CalciteDateTimes.calciteTimestampToIsoString(DateTimes.of("2021-03-14T02:30:00").getMillis(), losAngeles)
+        IsoDateTimeCodec.formatLocalMillis(DateTimes.of("2021-03-14T02:30:00").getMillis(), losAngeles)
     );
 
     // Local time in an overlap: 01:30 happens twice on this day in Los Angeles.
     Assertions.assertEquals(
         "2021-11-07T01:30:00.000-07:00",
-        CalciteDateTimes.calciteTimestampToIsoString(DateTimes.of("2021-11-07T01:30:00").getMillis(), losAngeles)
+        IsoDateTimeCodec.formatLocalMillis(DateTimes.of("2021-11-07T01:30:00").getMillis(), losAngeles)
     );
 
     // Outside the range of the fast path.
     Assertions.assertEquals(
         "-0001-06-01T00:00:00.000Z",
-        CalciteDateTimes.calciteTimestampToIsoString(DateTimes.of("-0001-06-01").getMillis(), DateTimeZone.UTC)
+        IsoDateTimeCodec.formatLocalMillis(DateTimes.of("-0001-06-01").getMillis(), DateTimeZone.UTC)
     );
     Assertions.assertEquals(
         "12345-06-01T00:00:00.000Z",
-        CalciteDateTimes.calciteTimestampToIsoString(DateTimes.of("12345-06-01").getMillis(), DateTimeZone.UTC)
+        IsoDateTimeCodec.formatLocalMillis(DateTimes.of("12345-06-01").getMillis(), DateTimeZone.UTC)
     );
   }
 
   @Test
-  public void testDateToIsoStringExamples()
+  public void testFormatLocalDaysExamples()
   {
     Assertions.assertEquals(
         "2021-01-01T00:00:00.000Z",
-        CalciteDateTimes.calciteDateToIsoString(
+        IsoDateTimeCodec.formatLocalDays(
             (int) (DateTimes.of("2021-01-01").getMillis() / MILLIS_PER_DAY),
             DateTimeZone.UTC
         )
     );
     Assertions.assertEquals(
         "1969-12-31T00:00:00.000+09:00",
-        CalciteDateTimes.calciteDateToIsoString(-1, DateTimes.inferTzFromString("Asia/Seoul"))
+        IsoDateTimeCodec.formatLocalDays(-1, DateTimes.inferTzFromString("Asia/Seoul"))
     );
   }
 
   @Test
-  public void testMillisToCalciteExamples()
+  public void testUtcMillisToLocalExamples()
   {
     final DateTimeZone losAngeles = DateTimes.inferTzFromString("America/Los_Angeles");
     final long millis = DateTimes.of("2021-08-01T03:00:00").getMillis();
 
-    Assertions.assertEquals(millis, CalciteDateTimes.millisToCalciteTimestamp(millis, DateTimeZone.UTC));
+    Assertions.assertEquals(millis, IsoDateTimeCodec.utcMillisToLocalMillis(millis, DateTimeZone.UTC));
     Assertions.assertEquals(
         DateTimes.of("2021-07-31T20:00:00").getMillis(),
-        CalciteDateTimes.millisToCalciteTimestamp(millis, losAngeles)
+        IsoDateTimeCodec.utcMillisToLocalMillis(millis, losAngeles)
     );
     Assertions.assertEquals(
         DateTimes.of("2021-08-01").getMillis() / MILLIS_PER_DAY,
-        CalciteDateTimes.millisToCalciteDate(millis, DateTimeZone.UTC)
+        IsoDateTimeCodec.utcMillisToLocalDays(millis, DateTimeZone.UTC)
     );
     Assertions.assertEquals(
         DateTimes.of("2021-07-31").getMillis() / MILLIS_PER_DAY,
-        CalciteDateTimes.millisToCalciteDate(millis, losAngeles)
+        IsoDateTimeCodec.utcMillisToLocalDays(millis, losAngeles)
     );
-    Assertions.assertEquals(-1, CalciteDateTimes.millisToCalciteDate(-1, DateTimeZone.UTC));
+    Assertions.assertEquals(-1, IsoDateTimeCodec.utcMillisToLocalDays(-1, DateTimeZone.UTC));
   }
 
   @Test
@@ -175,7 +174,7 @@ public class CalciteDateTimesTest
       }
       for (int i = 0; i < 50; i++) {
         assertSameAsJoda(
-            randomBetween(random, CalciteDateTimes.MIN_FAST_MILLIS, CalciteDateTimes.MAX_FAST_MILLIS),
+            randomBetween(random, IsoDateTimeCodec.MIN_ZONED_MILLIS, IsoDateTimeCodec.MAX_ZONED_MILLIS),
             timeZone
         );
         assertSameAsJoda(random.nextLong(), timeZone);
@@ -272,8 +271,8 @@ public class CalciteDateTimesTest
   }
 
   /**
-   * The methods of {@link CalciteDateTimes} fall back to Joda for some inputs, so comparing their results with Joda
-   * does not prove that {@link IsoDateTimeCodec} is correct, or used at all. This test also calls it directly.
+   * The methods that take a time zone fall back to Joda for some inputs, so comparing their results with Joda does
+   * not prove that the fast formatter is correct, or used at all. This test also calls it directly.
    */
   @Test
   public void testFixedOffsets()
@@ -291,19 +290,19 @@ public class CalciteDateTimesTest
         } else if (i % 2 == 0) {
           instant = randomBetween(random, YEAR_1800, YEAR_2100);
         } else {
-          instant = randomBetween(random, CalciteDateTimes.MIN_FAST_MILLIS, CalciteDateTimes.MAX_FAST_MILLIS);
+          instant = randomBetween(random, IsoDateTimeCodec.MIN_ZONED_MILLIS, IsoDateTimeCodec.MAX_ZONED_MILLIS);
         }
 
-        if (instant < CalciteDateTimes.MIN_FAST_MILLIS || instant > CalciteDateTimes.MAX_FAST_MILLIS) {
+        if (instant < IsoDateTimeCodec.MIN_ZONED_MILLIS || instant > IsoDateTimeCodec.MAX_ZONED_MILLIS) {
           continue;
         }
 
         final String expected = ISODateTimeFormat.dateTime().print(new DateTime(instant, timeZone));
         Assertions.assertEquals(expected, IsoDateTimeCodec.format(instant + offset, offset));
 
-        // The public method must give the same string for the Calcite style timestamp of this instant. Fixed offsets
+        // The public method must give the same string for the local millis of this instant. Fixed offsets
         // have no gaps or overlaps, so the conversion is unambiguous.
-        Assertions.assertEquals(expected, CalciteDateTimes.calciteTimestampToIsoString(instant + offset, timeZone));
+        Assertions.assertEquals(expected, IsoDateTimeCodec.formatLocalMillis(instant + offset, timeZone));
       }
     }
   }
@@ -315,67 +314,70 @@ public class CalciteDateTimesTest
     final int[] edgeDates = {
         Integer.MIN_VALUE,
         Integer.MIN_VALUE + 1,
-        (int) (CalciteDateTimes.MIN_FAST_MILLIS / MILLIS_PER_DAY) - 1,
-        (int) (CalciteDateTimes.MIN_FAST_MILLIS / MILLIS_PER_DAY),
-        (int) (CalciteDateTimes.MIN_FAST_MILLIS / MILLIS_PER_DAY) + 1,
+        (int) (IsoDateTimeCodec.MIN_ZONED_MILLIS / MILLIS_PER_DAY) - 1,
+        (int) (IsoDateTimeCodec.MIN_ZONED_MILLIS / MILLIS_PER_DAY),
+        (int) (IsoDateTimeCodec.MIN_ZONED_MILLIS / MILLIS_PER_DAY) + 1,
         -1,
         0,
         1,
-        (int) (CalciteDateTimes.MAX_FAST_MILLIS / MILLIS_PER_DAY) - 1,
-        (int) (CalciteDateTimes.MAX_FAST_MILLIS / MILLIS_PER_DAY),
-        (int) (CalciteDateTimes.MAX_FAST_MILLIS / MILLIS_PER_DAY) + 1,
+        (int) (IsoDateTimeCodec.MAX_ZONED_MILLIS / MILLIS_PER_DAY) - 1,
+        (int) (IsoDateTimeCodec.MAX_ZONED_MILLIS / MILLIS_PER_DAY),
+        (int) (IsoDateTimeCodec.MAX_ZONED_MILLIS / MILLIS_PER_DAY) + 1,
         Integer.MAX_VALUE - 1,
         Integer.MAX_VALUE
     };
 
     for (final DateTimeZone timeZone : allTimeZones()) {
       for (final int date : edgeDates) {
-        assertDateToIsoStringSameAsJoda(date, timeZone);
+        assertFormatLocalDaysSameAsJoda(date, timeZone);
       }
       for (int i = 0; i < 100; i++) {
-        assertDateToIsoStringSameAsJoda(
+        assertFormatLocalDaysSameAsJoda(
             (int) (randomBetween(random, YEAR_1800, YEAR_2100) / MILLIS_PER_DAY),
             timeZone
         );
-        assertDateToIsoStringSameAsJoda(random.nextInt(), timeZone);
+        assertFormatLocalDaysSameAsJoda(random.nextInt(), timeZone);
       }
     }
   }
 
   /**
-   * Uses "value" as input of all methods, once as milliseconds since the epoch and once as Calcite style timestamp.
+   * Uses "value" as input of all methods, once as milliseconds since the epoch and once as local millis.
    */
   private static void assertSameAsJoda(final long value, @Nullable final DateTimeZone timeZone)
   {
     assertSameResult(
-        () -> Calcites.jodaToCalciteTimestamp(DateTimes.utc(value), timeZone),
-        () -> CalciteDateTimes.millisToCalciteTimestamp(value, timeZone),
-        "millisToCalciteTimestamp",
+        () -> DateTimes.utc(value).withZone(timeZone).withZoneRetainFields(DateTimeZone.UTC).getMillis(),
+        () -> IsoDateTimeCodec.utcMillisToLocalMillis(value, timeZone),
+        "utcMillisToLocalMillis",
         value,
         timeZone
     );
     assertSameResult(
-        () -> Calcites.jodaToCalciteDate(DateTimes.utc(value), timeZone),
-        () -> CalciteDateTimes.millisToCalciteDate(value, timeZone),
-        "millisToCalciteDate",
+        () -> {
+          final DateTime date = DateTimes.utc(value).withZone(timeZone).dayOfMonth().roundFloorCopy();
+          return Days.daysBetween(DateTimes.EPOCH, date.withZoneRetainFields(DateTimeZone.UTC)).getDays();
+        },
+        () -> IsoDateTimeCodec.utcMillisToLocalDays(value, timeZone),
+        "utcMillisToLocalDays",
         value,
         timeZone
     );
     assertSameResult(
-        () -> ISODateTimeFormat.dateTime().print(Calcites.calciteTimestampToJoda(value, timeZone)),
-        () -> CalciteDateTimes.calciteTimestampToIsoString(value, timeZone),
-        "calciteTimestampToIsoString",
+        () -> ISODateTimeFormat.dateTime().print(new DateTime(value, DateTimeZone.UTC).withZoneRetainFields(timeZone)),
+        () -> IsoDateTimeCodec.formatLocalMillis(value, timeZone),
+        "formatLocalMillis",
         value,
         timeZone
     );
   }
 
-  private static void assertDateToIsoStringSameAsJoda(final int date, @Nullable final DateTimeZone timeZone)
+  private static void assertFormatLocalDaysSameAsJoda(final int date, @Nullable final DateTimeZone timeZone)
   {
     assertSameResult(
-        () -> ISODateTimeFormat.dateTime().print(Calcites.calciteDateToJoda(date, timeZone)),
-        () -> CalciteDateTimes.calciteDateToIsoString(date, timeZone),
-        "calciteDateToIsoString",
+        () -> ISODateTimeFormat.dateTime().print(DateTimes.EPOCH.plusDays(date).withZoneRetainFields(timeZone)),
+        () -> IsoDateTimeCodec.formatLocalDays(date, timeZone),
+        "formatLocalDays",
         date,
         timeZone
     );
@@ -477,8 +479,8 @@ public class CalciteDateTimesTest
         Long.MIN_VALUE,
         Long.MAX_VALUE,
         0,
-        CalciteDateTimes.MIN_FAST_MILLIS,
-        CalciteDateTimes.MAX_FAST_MILLIS,
+        IsoDateTimeCodec.MIN_ZONED_MILLIS,
+        IsoDateTimeCodec.MAX_ZONED_MILLIS,
         DateTimes.of("-10000-01-01").getMillis(),
         DateTimes.of("-0001-01-01").getMillis(),
         DateTimes.of("0000-01-01").getMillis(),

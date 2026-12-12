@@ -21,7 +21,7 @@ package org.apache.druid.sql;
 
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.sql.type.SqlTypeName;
-import org.apache.druid.sql.calcite.planner.CalciteDateTimes;
+import org.apache.druid.java.util.common.IsoDateTimeCodec;
 import org.joda.time.DateTimeZone;
 
 import javax.annotation.Nullable;
@@ -73,9 +73,9 @@ public class SqlRowTransformer
     if (row[i] == null) {
       return null;
     } else if (timeColumns[i]) {
-      return CalciteDateTimes.calciteTimestampToIsoString((long) row[i], timeZone);
+      return IsoDateTimeCodec.formatLocalMillis((long) row[i], timeZone);
     } else if (dateColumns[i]) {
-      return CalciteDateTimes.calciteDateToIsoString((int) row[i], timeZone);
+      return IsoDateTimeCodec.formatLocalDays((int) row[i], timeZone);
     } else {
       return row[i];
     }
