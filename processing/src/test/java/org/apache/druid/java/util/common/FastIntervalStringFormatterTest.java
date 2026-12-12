@@ -31,6 +31,9 @@ import org.mockito.Mockito;
 
 public class FastIntervalStringFormatterTest
 {
+  private static final long MIN_PRINTABLE_MILLIS = DateTimes.COMPARE_DATE_AS_STRING_MIN.getMillis();
+  private static final long MAX_PRINTABLE_MILLIS = DateTimes.COMPARE_DATE_AS_STRING_MAX.getMillis();
+
   @Test
   public void testStringFormatterFormat()
   {
@@ -87,9 +90,9 @@ public class FastIntervalStringFormatterTest
 
     // Intervals that are outside of what the fast path supports.
     final Interval[] fallbackIntervals = new Interval[]{
-        Intervals.utc(IsoDateTimeCodec.MIN_MILLIS - 1, 0),
-        Intervals.utc(0, IsoDateTimeCodec.MAX_MILLIS + 1),
-        Intervals.utc(IsoDateTimeCodec.MIN_MILLIS - 86_400_000L, IsoDateTimeCodec.MAX_MILLIS + 86_400_000L),
+        Intervals.utc(MIN_PRINTABLE_MILLIS - 1, 0),
+        Intervals.utc(0, MAX_PRINTABLE_MILLIS + 1),
+        Intervals.utc(MIN_PRINTABLE_MILLIS - 86_400_000L, MAX_PRINTABLE_MILLIS + 86_400_000L),
         Intervals.utc(Long.MIN_VALUE / 2, 0),
         Intervals.utc(0, Long.MAX_VALUE / 2),
 
@@ -112,9 +115,9 @@ public class FastIntervalStringFormatterTest
   {
     final Interval[] intervals = new Interval[]{
         // Limits of the fast path
-        Intervals.utc(IsoDateTimeCodec.MIN_MILLIS, IsoDateTimeCodec.MAX_MILLIS),
-        Intervals.utc(IsoDateTimeCodec.MIN_MILLIS, IsoDateTimeCodec.MIN_MILLIS),
-        Intervals.utc(IsoDateTimeCodec.MAX_MILLIS, IsoDateTimeCodec.MAX_MILLIS),
+        Intervals.utc(MIN_PRINTABLE_MILLIS, MAX_PRINTABLE_MILLIS),
+        Intervals.utc(MIN_PRINTABLE_MILLIS, MIN_PRINTABLE_MILLIS),
+        Intervals.utc(MAX_PRINTABLE_MILLIS, MAX_PRINTABLE_MILLIS),
 
         // Boundary values
         Intervals.of("2000-02-28T00:00:00.000Z/2000-02-29T00:00:00.000Z"),

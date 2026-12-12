@@ -28,7 +28,7 @@ import com.google.common.primitives.Ints;
 import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.calcite.util.NlsString;
 import org.apache.druid.error.DruidException;
-import org.apache.druid.java.util.common.IsoDateTimeCodec;
+import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.math.expr.Evals;
 import org.apache.druid.segment.DimensionHandlerUtils;
 import org.apache.druid.sql.calcite.planner.Calcites;
@@ -93,7 +93,7 @@ public class SqlResults
       if (value instanceof DateTime) {
         return Calcites.jodaToCalciteDate((DateTime) value, context.getTimeZone());
       } else {
-        return IsoDateTimeCodec.utcMillisToLocalDays(
+        return DateTimes.utcMillisToLocalDays(
             coerceMillis(value, sqlTypeName, fieldName),
             context.getTimeZone()
         );
@@ -105,7 +105,7 @@ public class SqlResults
         // Calcite style millis are the same as the native millis when the session time zone is UTC.
         return value;
       } else {
-        return IsoDateTimeCodec.utcMillisToLocalMillis(
+        return DateTimes.utcMillisToLocalMillis(
             coerceMillis(value, sqlTypeName, fieldName),
             context.getTimeZone()
         );

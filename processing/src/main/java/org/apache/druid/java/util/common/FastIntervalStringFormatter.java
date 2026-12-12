@@ -29,9 +29,10 @@ public final class FastIntervalStringFormatter
   private static final String ETERNITY_STRING = Intervals.ETERNITY.toString();
 
   /**
-   * Uses {@link IsoDateTimeCodec} if the interval has the ISO chronology in {@link org.joda.time.DateTimeZone#UTC}
-   * and is within the range that the codec supports, which is years 0000 through 9999. Falls back to
-   * {@link Interval#toString()} otherwise. The result is the same as that of {@link Interval#toString()}.
+   * Uses {@link DateTimes#printUtcInterval} if the interval has the ISO chronology in
+   * {@link org.joda.time.DateTimeZone#UTC} and is within the range that it supports, years 0000 through 9999.
+   * Falls back to {@link Interval#toString()} otherwise. The result is the same as that of
+   * {@link Interval#toString()}.
    *
    * @param interval The interval to convert to a string.
    * @return A string representation of the interval.
@@ -44,11 +45,11 @@ public final class FastIntervalStringFormatter
     final long startMillis = interval.getStartMillis();
     final long endMillis = interval.getEndMillis();
     if (!Objects.equals(interval.getChronology(), ISOChronology.getInstanceUTC())
-        || !IsoDateTimeCodec.isSupported(startMillis)
-        || !IsoDateTimeCodec.isSupported(endMillis)) {
+        || !DateTimes.canPrint(startMillis)
+        || !DateTimes.canPrint(endMillis)) {
       return interval.toString();
     }
-    return IsoDateTimeCodec.formatInterval(startMillis, endMillis);
+    return DateTimes.printUtcInterval(startMillis, endMillis);
   }
 
   private FastIntervalStringFormatter()
