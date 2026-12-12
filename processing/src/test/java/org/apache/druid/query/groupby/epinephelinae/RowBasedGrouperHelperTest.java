@@ -291,7 +291,9 @@ public class RowBasedGrouperHelperTest extends InitializedNullHandlingTest
   {
     final Pair<Grouper<RowBasedKey>, Supplier<BufferingAccumulator>> pair = makePair(query, concurrencyHint);
     try (final Grouper<RowBasedKey> grouper = pair.lhs) {
-      Assertions.assertEquals(expected, pair.rhs.get() != pair.rhs.get());
+      final BufferingAccumulator accumulator = pair.rhs.get();
+      final BufferingAccumulator otherAccumulator = pair.rhs.get();
+      Assertions.assertEquals(expected, accumulator != otherAccumulator);
     }
   }
 

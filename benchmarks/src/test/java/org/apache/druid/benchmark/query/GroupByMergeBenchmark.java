@@ -41,6 +41,7 @@ import org.apache.druid.math.expr.ExpressionProcessing;
 import org.apache.druid.offheap.OffheapBufferGenerator;
 import org.apache.druid.query.DruidProcessingConfig;
 import org.apache.druid.query.FinalizeResultsQueryRunner;
+import org.apache.druid.query.ForwardingQueryProcessingPool;
 import org.apache.druid.query.QueryPlus;
 import org.apache.druid.query.QueryRunner;
 import org.apache.druid.query.QueryToolChest;
@@ -353,7 +354,7 @@ public class GroupByMergeBenchmark
     final QueryToolChest<ResultRow, GroupByQuery> toolChest = factory.getToolchest();
     //noinspection unchecked,rawtypes
     final QueryRunner<ResultRow> theRunner = new FinalizeResultsQueryRunner<>(
-        toolChest.mergeResults(factory.mergeRunners(executorService, runners)),
+        toolChest.mergeResults(factory.mergeRunners(new ForwardingQueryProcessingPool(executorService), runners)),
         (QueryToolChest) toolChest
     );
 
