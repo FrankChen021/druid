@@ -30,9 +30,12 @@ import org.apache.druid.server.security.Action;
 import org.apache.druid.server.security.AuthenticationResult;
 import org.apache.druid.server.security.AuthorizationUtils;
 import org.apache.druid.server.security.Authorizer;
+import org.apache.druid.server.security.Grant;
 import org.apache.druid.server.security.Resource;
 
 import javax.annotation.Nullable;
+import java.util.List;
+import java.util.Optional;
 
 /**
  * An authorizer that allows all READ operations and denies all other operations (WRITE, DELETE, etc.).
@@ -67,6 +70,12 @@ public class ReadOnlyAuthorizer implements Authorizer
     }
     LOG.info("Authorization failed for user=%s on action=%s, %s", authenticationResult.getIdentity(), action, resource);
     return Access.deny(null);
+  }
+
+  @Override
+  public Optional<List<Grant>> listGrants(AuthenticationResult authenticationResult)
+  {
+    return Optional.of(Grant.onAllResources(Action.READ));
   }
 
   private boolean shouldApplyPolicy(Resource resource, Action action)

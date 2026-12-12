@@ -90,7 +90,7 @@ public abstract class CatalogDdlHandler extends SqlStatementHandler.BaseStatemen
    * DDL produces no rows. A single-column type still has to be declared, because JDBC clients ask for a result set
    * signature when preparing the statement.
    */
-  private static final RelDataType RESULT_TYPE = resultType();
+  static final RelDataType RESULT_TYPE = resultType();
 
   /**
    * The runtime property that gates these statements. Read from {@link PlannerConfig} rather than the query context

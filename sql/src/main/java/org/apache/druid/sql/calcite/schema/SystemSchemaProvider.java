@@ -130,6 +130,7 @@ public class SystemSchemaProvider implements SchemaProvider
     allTableNames.add(SystemSchema.SUPERVISOR_TABLE);
     allTableNames.add(SystemServerPropertiesTable.TABLE_NAME);
     allTableNames.add(SystemQueryContextParametersTable.TABLE_NAME);
+    allTableNames.add(SystemGrantsTable.TABLE_NAME);
 
     if (plannerConfig.isEnableSysQueriesTable()) {
       allTableNames.add(SystemSchema.QUERIES_TABLE);

@@ -146,6 +146,11 @@ public class PlannerToolbox
     return catalogTableWriter;
   }
 
+  public AuthorizerMapper authorizerMapper()
+  {
+    return authorizerMapper;
+  }
+
   public String druidSchemaName()
   {
     return druidSchemaName;

@@ -427,6 +427,137 @@ SET priority = '-2K';
 
 For other approaches to set the query context, see [Set query context](./query-context.md).
 
+## SHOW GRANTS
+
+The `SHOW GRANTS` statement lists the permissions that you hold. It takes no clauses and returns the same rows and columns as `SELECT * FROM sys.grants`. To filter or sort the permissions, or to select specific columns, query the [`sys.grants`](sql-metadata-tables.md#grants-table) table. That section also describes the columns, the permissions required to run the statement, and the Authorizers that support it.
+
+```sql
+SHOW GRANTS
+```
+
+You can't use `SHOW GRANTS` with `EXPLAIN PLAN FOR`, in a subquery, in a view definition, or with the [MSQ task engine](../multi-stage-query/index.md).
+
+## GRANT and REVOKE
+
+The `GRANT` statement adds permissions to a role, and the `REVOKE` statement removes permissions from a role. They change the roles of the Authorizer that authorizes you, and return no rows.
+
+```sql
+GRANT action [, action ...] ON resource_type 'resource_name' TO ROLE role
+REVOKE action [, action ...] ON resource_type 'resource_name' FROM ROLE role
+```
+
+- `action` is `READ` or `WRITE`.
+- `resource_type` is a [resource type](../operations/security-user-auth.md#resource-types), such as `DATASOURCE` or `EXTERNAL`. Actions and resource types are not case-sensitive.
+- `resource_name` is a string literal with the name or name pattern of the resources, in the syntax of the Authorizer. For the `basic` Authorizer, it is a Java regular expression that must match the whole resource name.
+- `role` is the name of an existing role. Write a name that isn't a valid identifier, such as a name with a dash, as a string literal: `TO ROLE 'data-team'`.
+
+For example, to let the members of the role `analyst` read the datasources whose names start with `wiki`, and to stop them from writing to those datasources:
+
+```sql
+GRANT READ ON DATASOURCE 'wiki.*' TO ROLE analyst
+```
+
+```sql
+REVOKE WRITE ON DATASOURCE 'wiki.*' FROM ROLE analyst
+```
+
+`REVOKE` removes the permissions whose resource type, resource name, and action are the same as in the statement. It doesn't match the resource name as a pattern: revoking `READ` on `'.*'` doesn't remove a permission on `'wiki.*'`, and revoking `READ` on `'wikipedia'` doesn't narrow a permission on `'wiki.*'`. Granting a permission that the role already has, or revoking one that it doesn't have, is not an error. The members of the role can check the result with [`SHOW GRANTS`](#show-grants).
+
+These statements have the following requirements and limitations:
+
+- You need `WRITE` permission on the `CONFIG` resource `security`, which is the permission required to change permissions through the API of the Authorizer.
+- Only the `basic` Authorizer of the [`druid-basic-security`](../development/extensions-core/druid-basic-security.md) extension supports them. With any other Authorizer, the statements fail. The Coordinator applies the change and propagates it to the other services, so it can take a few seconds to be in effect. The change is recorded in the audit log with you as the author.
+- You can grant permissions to roles only, not to users. To give users the permissions, give them the role with [`GRANT ROLE`](#create-role-drop-role-grant-role-and-revoke-role).
+- You can't use these statements with `EXPLAIN PLAN FOR`, with dynamic parameters, or with the [MSQ task engine](../multi-stage-query/index.md).
+
+## CREATE ROLE, DROP ROLE, GRANT ROLE, and REVOKE ROLE
+
+These statements create and delete the roles of the Authorizer that authorizes you, and give roles to users. They return no rows.
+
+```sql
+CREATE ROLE role
+DROP ROLE role
+GRANT ROLE role TO USER user_name
+REVOKE ROLE role FROM USER user_name
+```
+
+- `CREATE ROLE` creates a role that has no permissions. Add permissions to it with [`GRANT`](#grant-and-revoke).
+- `DROP ROLE` deletes a role. The users and LDAP group mappings that have the role lose its permissions.
+- `GRANT ROLE` gives a role to a user, who then holds the permissions of the role. `REVOKE ROLE` takes the role from the user.
+- Write a role name or user name that isn't a valid identifier, such as a name with a dash, as a string literal: `GRANT ROLE 'data-team' TO USER 'alice@example.com'`.
+
+For example, to let the user `alice` read the datasources whose names start with `wiki`, where [`CREATE USER`](#create-user-and-drop-user) is needed only if the Authorizer doesn't know `alice` yet:
+
+```sql
+CREATE USER alice
+```
+
+```sql
+CREATE ROLE analyst
+```
+
+```sql
+GRANT READ ON DATASOURCE 'wiki.*' TO ROLE analyst
+```
+
+```sql
+GRANT ROLE analyst TO USER alice
+```
+
+The statements fail if what they ask for is already in place or can't be done: creating a role that exists, deleting a role that doesn't exist, giving a user a role that the user already has, or naming a role or user that doesn't exist.
+
+These statements have the same requirements and limitations as [`GRANT` and `REVOKE`](#grant-and-revoke): you need `WRITE` permission on the `CONFIG` resource `security`, only the `basic` Authorizer supports them, the change can take a few seconds to be in effect, and you can't use them with `EXPLAIN PLAN FOR`, with dynamic parameters, or with the MSQ task engine. In addition:
+
+- The user must be known to the Authorizer. To add users, use [`CREATE USER`](#create-user-and-drop-user).
+- You can give roles to users only. To give a role to the members of an LDAP group, use the group mapping API of the Authorizer.
+- You can't delete the built-in roles `admin` and `druid_system` or take them from the users of the same names, because Druid services depend on them. The API of the Authorizer has no such restriction.
+
+## CREATE USER and DROP USER
+
+These statements add users to the Authorizer that authorizes you, and remove them from it. They return no rows.
+
+```sql
+CREATE USER user_name
+DROP USER user_name
+```
+
+- `CREATE USER` makes a user known to the Authorizer, with no roles, so that you can give roles to the user with [`GRANT ROLE`](#create-role-drop-role-grant-role-and-revoke-role).
+- `DROP USER` removes a user from the Authorizer, together with the roles that the user was given. You can't remove the built-in users `admin` and `druid_system`, because Druid services depend on them.
+- Write a user name that isn't a valid identifier as a string literal: `CREATE USER 'alice@example.com'`.
+
+These statements are about authorization only. They don't create or delete the account that a user logs in with, and they don't set a password: that is the task of the Authenticator, so use its API or the system that it reads users from. For example, a user who logs in through Kerberos or LDAP needs `CREATE USER` to be given roles with `GRANT ROLE`, and with the `basic` Authenticator you create the user and set the password with its API as well. Users who log in through LDAP can also get roles through group mappings, which need no `CREATE USER`.
+
+The statements fail when you create a user who exists or delete a user who doesn't exist. They have the same requirements and limitations as [`GRANT` and `REVOKE`](#grant-and-revoke).
+
+## SHOW ROLES, SHOW USERS, and SHOW GRANTS FOR
+
+These statements list the roles and users of the Authorizer that authorizes you, and the permissions of a role or of a user.
+
+```sql
+SHOW ROLES
+SHOW USERS
+SHOW GRANTS FOR ROLE role
+SHOW GRANTS FOR USER user_name
+```
+
+- `SHOW ROLES` returns one row for each role, with the column `role_name`.
+- `SHOW USERS` returns one row for each user that the Authorizer knows, with the column `user_name`.
+- `SHOW GRANTS FOR ROLE` returns the permissions of a role, and `SHOW GRANTS FOR USER` the permissions that a user holds through the roles that the user was given. They return the columns of the [`sys.grants`](sql-metadata-tables.md#grants-table) table, with the role or the user as the `grantee`.
+
+For example, to check the result of a [`GRANT`](#grant-and-revoke) statement:
+
+```sql
+SHOW GRANTS FOR ROLE analyst
+```
+
+These statements have the following requirements and limitations:
+
+- You need `READ` permission on the `CONFIG` resource `security`, which is the permission required to read roles and users through the API of the Authorizer. [`SHOW GRANTS`](#show-grants) without `FOR` lists your own permissions and needs no permission.
+- Only the `basic` Authorizer of the [`druid-basic-security`](../development/extensions-core/druid-basic-security.md) extension supports them. With any other Authorizer, the statements fail.
+- The rows are what the service that runs the statement enforces, so a change can take a few seconds to show.
+- `SHOW GRANTS FOR USER` doesn't include the permissions that a user gets through the mapping of an LDAP group, because the groups of a user are known only when the user logs in. The user can list them with `SHOW GRANTS`. For a user who has roles only through such mappings, the statement fails, because the Authorizer doesn't know the user, and `SHOW USERS` doesn't list the user.
+- The statements take no clauses, so you can't filter or sort the rows. You can't use them with `EXPLAIN PLAN FOR`, in a subquery, with dynamic parameters, or with the [MSQ task engine](../multi-stage-query/index.md).
+
 ## Identifiers and literals
 
 Identifiers like datasource and column names can optionally be quoted using double quotes. To escape a double quote

@@ -431,6 +431,49 @@ FROM sys.query_context_parameters
 WHERE deprecation IS NOT NULL
 ```
 
+### GRANTS table
+
+The `grants` table lists the permissions that you hold. Each row represents one permission of the user who runs the query, as reported by the [Authorizer](../operations/auth.md#authorizers) that authorizes that user. You can't use this table to see the permissions of another user.
+
+Reading this table requires no permissions other than those required to query `sys` tables. When `druid.auth.authorizeSystemTablesDirectly` is true, that means `READ` permission on the `SYSTEM_TABLE` resource `grants`.
+
+|Column|Type|Notes|
+|------|-----|-----|
+|authorizer|VARCHAR|Name of the Authorizer that authorizes you|
+|grantee|VARCHAR|Your identity, which is the one that holds the permission. The same in every row.|
+|resource_type|VARCHAR|Type of the resources that the permission applies to, such as `DATASOURCE` or `EXTERNAL`. See [resource types](../operations/security-user-auth.md#resource-types).|
+|resource_name|VARCHAR|Name or name pattern of the resources that the permission applies to, as the Authorizer stores it. For the Authorizers that support this table, it is a Java regular expression that must match the whole resource name.|
+|action|VARCHAR|Action that the permission allows: `READ` or `WRITE`|
+
+A permission that you hold in several ways, such as through two roles, is listed once. The table doesn't show which role a permission comes from. A row means that the action is allowed; it doesn't show whether a policy restricts the rows that you can read.
+
+The following Authorizers support this table. With any other Authorizer, the query fails with an error instead of returning no rows.
+
+|Authorizer|Rows|
+|----------|-----|
+|`basic` in the [`druid-basic-security`](../development/extensions-core/druid-basic-security.md) extension|One row for each permission of your roles, including the roles that come from LDAP group mappings|
+|`readOnly` in the `druid-basic-security` extension|One row for the `READ` action on each [resource type](../operations/security-user-auth.md#resource-types), with `resource_name` `.*`. A resource type that an extension uses without registering it with Druid is allowed but not listed.|
+|`allowAll`|One row for each action on each resource type, with `resource_name` `.*`. A resource type that an extension uses without registering it with Druid is allowed but not listed.|
+
+To list all your permissions, you can also use the [`SHOW GRANTS`](sql.md#show-grants) statement, which is a shortcut for `SELECT * FROM sys.grants`.
+
+For example, to list your permissions on external data, use the query
+
+```sql
+SELECT resource_type, resource_name, action
+FROM sys.grants
+WHERE resource_type = 'EXTERNAL'
+```
+
+Because `resource_name` holds patterns, a filter such as `resource_name = 'wikipedia'` doesn't find a permission on `.*`. Druid SQL can't match a value against a pattern that comes from a column, because functions such as `REGEXP_LIKE` require the pattern to be a literal. To check whether you can write to the datasource `wikipedia`, list your `WRITE` permissions on datasources and compare the patterns with the name:
+
+```sql
+SELECT resource_name
+FROM sys.grants
+WHERE resource_type = 'DATASOURCE'
+  AND action = 'WRITE'
+```
+
 ### QUERIES table
 
 :::info

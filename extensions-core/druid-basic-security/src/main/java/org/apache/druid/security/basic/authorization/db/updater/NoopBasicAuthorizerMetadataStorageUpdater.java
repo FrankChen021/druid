@@ -90,6 +90,16 @@ public class NoopBasicAuthorizerMetadataStorageUpdater implements BasicAuthorize
   }
 
   @Override
+  public void grantPermissions(String prefix, String roleName, List<ResourceAction> permissions)
+  {
+  }
+
+  @Override
+  public void revokePermissions(String prefix, String roleName, List<ResourceAction> permissions)
+  {
+  }
+
+  @Override
   public Map<String, BasicAuthorizerUser> getCachedUserMap(String prefix)
   {
     return Collections.emptyMap();

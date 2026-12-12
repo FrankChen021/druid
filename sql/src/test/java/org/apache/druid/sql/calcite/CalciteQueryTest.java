@@ -126,6 +126,8 @@ import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.segment.join.JoinType;
 import org.apache.druid.segment.virtual.ExpressionVirtualColumn;
+import org.apache.druid.server.security.Action;
+import org.apache.druid.server.security.Grant;
 import org.apache.druid.sql.calcite.DecoupledTestConfig.IgnoreQueriesReason;
 import org.apache.druid.sql.calcite.DecoupledTestConfig.QuidemTestCaseReason;
 import org.apache.druid.sql.calcite.NotYetSupported.Modes;
@@ -220,6 +222,7 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
                      .add(new Object[]{"lookup", "lookyloo", "TABLE", "YES", "YES"})
                      .add(new Object[]{"lookup", "lookyloo-chain", "TABLE", "YES", "YES"})
                      .add(new Object[]{"lookup", "lookyloo121", "TABLE", "YES", "YES"})
+                     .add(new Object[]{"sys", "grants", "SYSTEM_TABLE", "NO", "NO"})
                      .add(new Object[]{"sys", "query_context_parameters", "SYSTEM_TABLE", "NO", "NO"})
                      .add(new Object[]{"sys", "segments", "SYSTEM_TABLE", "NO", "NO"})
                      .add(new Object[]{"sys", "server_properties", "SYSTEM_TABLE", "NO", "NO"})
@@ -274,6 +277,7 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
                      .add(new Object[]{"lookup", "lookyloo", "TABLE", "YES", "YES"})
                      .add(new Object[]{"lookup", "lookyloo-chain", "TABLE", "YES", "YES"})
                      .add(new Object[]{"lookup", "lookyloo121", "TABLE", "YES", "YES"})
+                     .add(new Object[]{"sys", "grants", "SYSTEM_TABLE", "NO", "NO"})
                      .add(new Object[]{"sys", "query_context_parameters", "SYSTEM_TABLE", "NO", "NO"})
                      .add(new Object[]{"sys", "segments", "SYSTEM_TABLE", "NO", "NO"})
                      .add(new Object[]{"sys", "server_properties", "SYSTEM_TABLE", "NO", "NO"})
@@ -329,6 +333,7 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
                      .add(new Object[]{"lookup", "lookyloo", "TABLE", "YES", "YES"})
                      .add(new Object[]{"lookup", "lookyloo-chain", "TABLE", "YES", "YES"})
                      .add(new Object[]{"lookup", "lookyloo121", "TABLE", "YES", "YES"})
+                     .add(new Object[]{"sys", "grants", "SYSTEM_TABLE", "NO", "NO"})
                      .add(new Object[]{"sys", "query_context_parameters", "SYSTEM_TABLE", "NO", "NO"})
                      .add(new Object[]{"sys", "segments", "SYSTEM_TABLE", "NO", "NO"})
                      .add(new Object[]{"sys", "server_properties", "SYSTEM_TABLE", "NO", "NO"})
@@ -383,6 +388,90 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
         CalciteTests.REGULAR_USER_AUTH_RESULT,
         ImmutableList.of(),
         ImmutableList.of()
+    );
+  }
+
+  @Test
+  public void testSysGrants()
+  {
+    msqIncompatible();
+    // The authorizer of the tests lists the grants of the superuser only
+    testQuery(
+        PLANNER_CONFIG_DEFAULT,
+        """
+            SELECT authorizer, grantee, resource_type, resource_name, action
+            FROM sys.grants
+            WHERE resource_type IN ('DATASOURCE', 'EXTERNAL') AND action <> 'READ'
+            ORDER BY resource_type DESC""",
+        CalciteTests.SUPER_USER_AUTH_RESULT,
+        ImmutableList.of(),
+        ImmutableList.of(
+            new Object[]{
+                CalciteTests.SUPER_USER_AUTH_RESULT.getAuthorizerName(),
+                CalciteTests.TEST_SUPERUSER_NAME,
+                "EXTERNAL",
+                ".*",
+                "WRITE"
+            },
+            new Object[]{
+                CalciteTests.SUPER_USER_AUTH_RESULT.getAuthorizerName(),
+                CalciteTests.TEST_SUPERUSER_NAME,
+                "DATASOURCE",
+                ".*",
+                "WRITE"
+            }
+        )
+    );
+  }
+
+  @Test
+  public void testShowGrants()
+  {
+    msqIncompatible();
+    // The same rows as SELECT * FROM sys.grants. The authorizer of the tests lists the grants of the superuser only.
+    final ImmutableList.Builder<Object[]> expected = ImmutableList.builder();
+    for (final Grant grant : Grant.onAllResources(Action.values())) {
+      expected.add(
+          new Object[]{
+              CalciteTests.SUPER_USER_AUTH_RESULT.getAuthorizerName(),
+              CalciteTests.TEST_SUPERUSER_NAME,
+              grant.resourceType(),
+              grant.resourceName(),
+              grant.action().name()
+          }
+      );
+    }
+    testQuery(
+        PLANNER_CONFIG_DEFAULT,
+        "SHOW GRANTS",
+        CalciteTests.SUPER_USER_AUTH_RESULT,
+        ImmutableList.of(),
+        expected.build()
+    );
+  }
+
+  @Test
+  public void testSysGrantsFailsIfAuthorizerCannotListGrants()
+  {
+    msqIncompatible();
+    // The authorizer of the tests cannot list the grants of a regular user
+    final DruidException e = Assertions.assertThrows(
+        DruidException.class,
+        () -> testQuery(
+            PLANNER_CONFIG_DEFAULT,
+            "SELECT resource_type, resource_name, action FROM sys.grants",
+            CalciteTests.REGULAR_USER_AUTH_RESULT,
+            ImmutableList.of(),
+            ImmutableList.of()
+        )
+    );
+    Assertions.assertEquals(DruidException.Category.UNSUPPORTED, e.getCategory());
+    Assertions.assertEquals(
+        StringUtils.format(
+            "Authorizer[%s] does not support listing grants",
+            CalciteTests.REGULAR_USER_AUTH_RESULT.getAuthorizerName()
+        ),
+        e.getMessage()
     );
   }
 
