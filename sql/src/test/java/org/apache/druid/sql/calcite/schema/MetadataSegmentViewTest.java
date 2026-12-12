@@ -32,6 +32,7 @@ import org.apache.druid.segment.TestDataSource;
 import org.apache.druid.server.coordinator.CreateDataSegments;
 import org.apache.druid.server.metrics.LatchableEmitter;
 import org.apache.druid.server.metrics.LatchableEmitterConfig;
+import org.apache.druid.timeline.ExcludableSegmentField;
 import org.apache.druid.timeline.SegmentStatusInCluster;
 import org.apache.druid.utils.CloseableUtils;
 import org.junit.jupiter.api.Assertions;
@@ -43,6 +44,7 @@ import org.mockito.Mockito;
 import java.io.Closeable;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.NoSuchElementException;
@@ -56,6 +58,12 @@ public class MetadataSegmentViewTest
   private MetadataSegmentView segmentView;
   private LatchableEmitter emitter;
   private CoordinatorClient coordinatorClient;
+
+  /**
+   * Fields that a Broker leaves out by default.
+   */
+  private static final Set<ExcludableSegmentField> BROKER_EXCLUDED_FIELDS =
+      EnumSet.of(ExcludableSegmentField.LOAD_SPEC, ExcludableSegmentField.IDENTIFIER);
 
   @BeforeEach
   public void setup()
@@ -92,7 +100,8 @@ public class MetadataSegmentViewTest
     Mockito.when(
         coordinatorClient.fetchAllUsedSegmentsWithOvershadowedStatus(
             ArgumentMatchers.eq(null),
-            ArgumentMatchers.eq(true)
+            ArgumentMatchers.eq(true),
+            ArgumentMatchers.eq(BROKER_EXCLUDED_FIELDS)
         )
     ).thenReturn(
         Futures.immediateFuture(StupidResourceHolder.create(expectedSegments.iterator()))
@@ -116,7 +125,8 @@ public class MetadataSegmentViewTest
     Mockito.when(
         coordinatorClient.fetchAllUsedSegmentsWithOvershadowedStatus(
             ArgumentMatchers.eq(null),
-            ArgumentMatchers.eq(true)
+            ArgumentMatchers.eq(true),
+            ArgumentMatchers.eq(BROKER_EXCLUDED_FIELDS)
         )
     ).thenAnswer(
         invocation -> Futures.immediateFuture(
@@ -153,7 +163,8 @@ public class MetadataSegmentViewTest
     Mockito.when(
         coordinatorClient.fetchAllUsedSegmentsWithOvershadowedStatus(
             ArgumentMatchers.eq(null),
-            ArgumentMatchers.eq(true)
+            ArgumentMatchers.eq(true),
+            ArgumentMatchers.eq(BROKER_EXCLUDED_FIELDS)
         )
     ).thenAnswer(
         invocation -> Futures.immediateFuture(holder(failsMidStream, closed::countDown))
@@ -180,7 +191,8 @@ public class MetadataSegmentViewTest
     Mockito.when(
         coordinatorClient.fetchAllUsedSegmentsWithOvershadowedStatus(
             ArgumentMatchers.eq(null),
-            ArgumentMatchers.eq(true)
+            ArgumentMatchers.eq(true),
+            ArgumentMatchers.eq(BROKER_EXCLUDED_FIELDS)
         )
     ).thenReturn(
         Futures.immediateFuture(

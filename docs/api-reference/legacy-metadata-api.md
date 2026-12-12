@@ -136,6 +136,10 @@ Returns a list of all segments for one or more specific datasources with the ful
 
 Returns a list of all published and realtime segments for the specified datasources with the full segment metadata and extra fields `overshadowed`, `realtime`, `published` & `numRows`. Realtime segments are returned only when `druid.centralizedDatasourceSchema.enabled` is set on the Coordinator. In that case the list also includes segments that are no longer used but that a Historical still serves. `published` is false for these and for realtime segments.
 
+`GET /druid/coordinator/v1/metadata/segments?includeOvershadowedStatus&excludeFields={field1},{field2}`
+
+Returns the same list as the requests above, without the named fields of each segment. Only `loadSpec` and `identifier` can be left out; other names are ignored. Brokers use this parameter to reduce the cost of polling segments.
+
 `GET /druid/coordinator/v1/metadata/datasources`
 
 Returns a list of the names of datasources with at least one used segment in the cluster, retrieved from the metadata database. Users should call this API to get the eventual state that the system will be in.

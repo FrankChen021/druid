@@ -24,6 +24,7 @@ import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
 import com.google.common.collect.ImmutableSortedSet;
 import com.google.common.collect.Iterators;
+import com.google.common.collect.Sets;
 import com.google.common.util.concurrent.Uninterruptibles;
 import com.google.inject.Inject;
 import org.apache.druid.client.BrokerSegmentWatcherConfig;
@@ -47,6 +48,7 @@ import org.apache.druid.java.util.emitter.service.ServiceMetricEvent;
 import org.apache.druid.metadata.SegmentsMetadataManager;
 import org.apache.druid.metadata.segment.cache.Metric;
 import org.apache.druid.timeline.DataSegment;
+import org.apache.druid.timeline.ExcludableSegmentField;
 import org.apache.druid.timeline.SegmentId;
 import org.apache.druid.timeline.SegmentStatusInCluster;
 import org.apache.druid.utils.CloseableUtils;
@@ -70,6 +72,12 @@ import java.util.concurrent.TimeUnit;
 public class MetadataSegmentView
 {
   private static final EmittingLogger log = new EmittingLogger(MetadataSegmentView.class);
+  /**
+   * Fields that the Broker does not read, left out of the Coordinator's response to save its CPU: the Broker prunes
+   * the load spec, and rebuilds the segment ID from the other fields.
+   */
+  private static final Set<ExcludableSegmentField> EXCLUDED_FIELDS =
+      Sets.immutableEnumSet(ExcludableSegmentField.LOAD_SPEC, ExcludableSegmentField.IDENTIFIER);
 
   private final CoordinatorClient coordinatorClient;
   private final BrokerSegmentWatcherConfig segmentWatcherConfig;
@@ -259,7 +267,8 @@ public class MetadataSegmentView
     return FutureUtils.getUnchecked(
         coordinatorClient.fetchAllUsedSegmentsWithOvershadowedStatus(
             segmentWatcherConfig.getWatchedDataSources(),
-            true
+            true,
+            EXCLUDED_FIELDS
         ),
         true
     );

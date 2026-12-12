@@ -19,6 +19,8 @@
 
 package org.apache.druid.testing.embedded.server;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import io.netty.handler.codec.http.HttpMethod;
 import org.apache.druid.client.ImmutableSegmentLoadInfo;
 import org.apache.druid.client.coordinator.CoordinatorClient;
 import org.apache.druid.collections.ResourceHolder;
@@ -27,6 +29,7 @@ import org.apache.druid.indexing.common.task.Task;
 import org.apache.druid.indexing.common.task.TaskBuilder;
 import org.apache.druid.java.util.common.Intervals;
 import org.apache.druid.query.SegmentDescriptor;
+import org.apache.druid.rpc.RequestBuilder;
 import org.apache.druid.server.coordinator.rules.ForeverBroadcastDistributionRule;
 import org.apache.druid.server.coordinator.rules.Rule;
 import org.apache.druid.testing.embedded.EmbeddedBroker;
@@ -38,6 +41,7 @@ import org.apache.druid.testing.embedded.EmbeddedOverlord;
 import org.apache.druid.testing.embedded.indexing.Resources;
 import org.apache.druid.testing.embedded.junit5.EmbeddedClusterTestBase;
 import org.apache.druid.timeline.DataSegment;
+import org.apache.druid.timeline.ExcludableSegmentField;
 import org.apache.druid.timeline.SegmentStatusInCluster;
 import org.joda.time.Interval;
 import org.junit.jupiter.api.Assertions;
@@ -46,6 +50,8 @@ import org.junit.jupiter.api.Timeout;
 
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -165,6 +171,51 @@ public class CoordinatorClientTest extends EmbeddedClusterTestBase
       Assertions.assertTrue(iterator.hasNext());
       SegmentStatusInCluster segmentStatus = iterator.next();
       Assertions.assertEquals(dataSource, segmentStatus.getDataSegment().getDataSource());
+    }
+  }
+
+  @Test
+  @Timeout(20)
+  public void test_fetchAllUsedSegmentsWithOvershadowedStatus_excludeFields()
+  {
+    runIndexTask();
+
+    try (ResourceHolder<Iterator<SegmentStatusInCluster>> segments = cluster.callApi().onLeaderCoordinator(
+        c -> c.fetchAllUsedSegmentsWithOvershadowedStatus(
+            Set.of(dataSource),
+            true,
+            EnumSet.allOf(ExcludableSegmentField.class)
+        ))
+    ) {
+      final Iterator<SegmentStatusInCluster> iterator = segments.get();
+      Assertions.assertTrue(iterator.hasNext());
+      SegmentStatusInCluster segmentStatus = iterator.next();
+      Assertions.assertEquals(dataSource, segmentStatus.getDataSegment().getDataSource());
+    }
+
+    // the raw response has every field except the excluded ones
+    final String path = "/druid/coordinator/v1/metadata/segments?includeOvershadowedStatus&datasources=" + dataSource;
+    final List<Map<String, Object>> full = cluster.callApi().serviceClient().onLeaderCoordinator(
+        mapper -> new RequestBuilder(HttpMethod.GET, path),
+        new TypeReference<>() {}
+    );
+    final List<Map<String, Object>> trimmed = cluster.callApi().serviceClient().onLeaderCoordinator(
+        mapper -> new RequestBuilder(HttpMethod.GET, path + "&excludeFields=loadSpec,identifier,shardSpec"),
+        new TypeReference<>() {}
+    );
+    Assertions.assertFalse(full.isEmpty());
+    Assertions.assertEquals(full.size(), trimmed.size());
+    for (int i = 0; i < full.size(); i++) {
+      Assertions.assertTrue(full.get(i).containsKey("loadSpec"));
+      Assertions.assertTrue(full.get(i).containsKey("identifier"));
+      final Map<String, Object> expected = new HashMap<>(full.get(i));
+      expected.remove("loadSpec");
+      expected.remove("identifier");
+      // the Coordinator may update replication factors between the two requests
+      expected.remove("replicationFactor");
+      final Map<String, Object> actual = new HashMap<>(trimmed.get(i));
+      actual.remove("replicationFactor");
+      Assertions.assertEquals(expected, actual);
     }
   }
 
