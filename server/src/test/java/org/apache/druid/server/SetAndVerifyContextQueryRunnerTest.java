@@ -21,17 +21,31 @@ package org.apache.druid.server;
 
 import com.google.common.collect.ImmutableList;
 import org.apache.druid.java.util.common.Intervals;
+import org.apache.druid.java.util.common.concurrent.Execs;
+import org.apache.druid.java.util.common.guava.Sequence;
+import org.apache.druid.java.util.common.guava.Sequences;
+import org.apache.druid.query.BadQueryContextException;
 import org.apache.druid.query.Druids;
 import org.apache.druid.query.Query;
 import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.QueryPlus;
 import org.apache.druid.query.QueryRunner;
 import org.apache.druid.query.context.QueryContextParameters;
+import org.apache.druid.query.context.ResponseContext;
 import org.apache.druid.query.scan.ScanResultValue;
 import org.apache.druid.query.spec.MultipleIntervalSegmentSpec;
 import org.apache.druid.server.initialization.ServerConfig;
 import org.easymock.EasyMock;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 public class SetAndVerifyContextQueryRunnerTest
 {
@@ -227,5 +241,246 @@ public class SetAndVerifyContextQueryRunnerTest
     Query<ScanResultValue> transformed = queryRunner.withTimeoutAndMaxScatterGatherBytes(query, defaultConfig);
 
     Assertions.assertEquals(existingFailTime, (long) transformed.context().get(QueryContextParameters.QUERY_FAIL_TIME));
+  }
+
+  @Test
+  public void testRunWithoutSharedStateSetsContextOnEveryRun()
+  {
+    final Query<ScanResultValue> query = makeQuery(QueryContext.ofMap(QueryContextParameters.TIMEOUT, 5_000L));
+    final CapturingRunner captor = new CapturingRunner();
+    final SetAndVerifyContextQueryRunner<ScanResultValue> runner =
+        new SetAndVerifyContextQueryRunner<>(new ServerConfig(), captor);
+
+    runner.run(QueryPlus.wrap(query), ResponseContext.createEmpty());
+    runner.run(QueryPlus.wrap(query), ResponseContext.createEmpty());
+
+    Assertions.assertEquals(2, captor.queries.size());
+    Assertions.assertNotSame(captor.queries.get(0), captor.queries.get(1));
+    Assertions.assertEquals(captor.queries.get(0), captor.queries.get(1));
+    Assertions.assertEquals(
+        runner.withTimeoutAndMaxScatterGatherBytes(query, new ServerConfig()),
+        captor.queries.get(0)
+    );
+  }
+
+  @Test
+  public void testRunnersWithSharedStateSetContextOnceForTheSameQuery() throws InterruptedException
+  {
+    final ServerConfig serverConfig = new ServerConfig()
+    {
+      @Override
+      public long getDefaultQueryTimeout()
+      {
+        return 60_000L;
+      }
+
+      @Override
+      public long getMaxQueryTimeout()
+      {
+        return 120_000L;
+      }
+
+      @Override
+      public long getMaxScatterGatherBytes()
+      {
+        return 1_000_000L;
+      }
+    };
+    final Query<ScanResultValue> query = makeQuery(QueryContext.ofMap(QueryContextParameters.TIMEOUT, 5_000L));
+    final CapturingRunner captor = new CapturingRunner();
+
+    final long before = System.currentTimeMillis();
+    final SetAndVerifyContextQueryRunner.SharedState<ScanResultValue> sharedState =
+        new SetAndVerifyContextQueryRunner.SharedState<>();
+    final long after = System.currentTimeMillis();
+    final SetAndVerifyContextQueryRunner<ScanResultValue> runner1 =
+        new SetAndVerifyContextQueryRunner<>(serverConfig, captor, sharedState);
+    // Runners created later still measure the timeout from the creation of the shared state.
+    Thread.sleep(20);
+    final SetAndVerifyContextQueryRunner<ScanResultValue> runner2 =
+        new SetAndVerifyContextQueryRunner<>(serverConfig, captor, sharedState);
+
+    runner1.run(QueryPlus.wrap(query), ResponseContext.createEmpty());
+    runner2.run(QueryPlus.wrap(query), ResponseContext.createEmpty());
+    runner1.run(QueryPlus.wrap(query), ResponseContext.createEmpty());
+
+    Assertions.assertEquals(3, captor.queries.size());
+    final Query<ScanResultValue> transformed = captor.queries.get(0);
+    Assertions.assertSame(transformed, captor.queries.get(1));
+    Assertions.assertSame(transformed, captor.queries.get(2));
+
+    // Same context as a runner without shared state would set.
+    Assertions.assertEquals(runner2.withTimeoutAndMaxScatterGatherBytes(query, serverConfig), transformed);
+    final QueryContext context = transformed.context();
+    Assertions.assertEquals(5_000L, context.getTimeout());
+    Assertions.assertEquals(60_000L, context.getDefaultTimeout());
+    Assertions.assertEquals(1_000_000L, context.getMaxScatterGatherBytes());
+    final long failTime = context.get(QueryContextParameters.QUERY_FAIL_TIME);
+    Assertions.assertTrue(failTime >= before + 5_000L && failTime <= after + 5_000L, "failTime: " + failTime);
+  }
+
+  @Test
+  public void testRunnersWithSharedStateSetContextOfEachDistinctQuery()
+  {
+    final Query<ScanResultValue> query1 = makeQuery(QueryContext.ofMap(QueryContextParameters.TIMEOUT, 5_000L));
+    final Query<ScanResultValue> query2 = makeQuery(QueryContext.ofMap(QueryContextParameters.TIMEOUT, 7_000L));
+    // Equal to query1, but not the same instance.
+    final Query<ScanResultValue> query3 = makeQuery(QueryContext.ofMap(QueryContextParameters.TIMEOUT, 5_000L));
+    final CapturingRunner captor = new CapturingRunner();
+    final ServerConfig serverConfig = new ServerConfig();
+    final SetAndVerifyContextQueryRunner<ScanResultValue> runner = new SetAndVerifyContextQueryRunner<>(
+        serverConfig,
+        captor,
+        new SetAndVerifyContextQueryRunner.SharedState<>()
+    );
+
+    for (final Query<ScanResultValue> query : List.of(query1, query2, query1, query3)) {
+      runner.run(QueryPlus.wrap(query), ResponseContext.createEmpty());
+    }
+
+    Assertions.assertEquals(4, captor.queries.size());
+    Assertions.assertEquals(5_000L, captor.queries.get(0).context().getTimeout());
+    Assertions.assertEquals(7_000L, captor.queries.get(1).context().getTimeout());
+    Assertions.assertEquals(5_000L, captor.queries.get(2).context().getTimeout());
+    Assertions.assertEquals(5_000L, captor.queries.get(3).context().getTimeout());
+    Assertions.assertEquals(
+        runner.withTimeoutAndMaxScatterGatherBytes(query1, serverConfig),
+        captor.queries.get(0)
+    );
+    Assertions.assertEquals(
+        runner.withTimeoutAndMaxScatterGatherBytes(query2, serverConfig),
+        captor.queries.get(1)
+    );
+    Assertions.assertEquals(captor.queries.get(0), captor.queries.get(2));
+    Assertions.assertEquals(captor.queries.get(0), captor.queries.get(3));
+  }
+
+  @Test
+  public void testRunnersWithSharedStateVerifyContextOnEveryRun()
+  {
+    final ServerConfig serverConfig = new ServerConfig()
+    {
+      @Override
+      public long getMaxQueryTimeout()
+      {
+        return 10_000L;
+      }
+
+      @Override
+      public long getMaxScatterGatherBytes()
+      {
+        return 1_000L;
+      }
+    };
+    final CapturingRunner captor = new CapturingRunner();
+    final SetAndVerifyContextQueryRunner.SharedState<ScanResultValue> sharedState =
+        new SetAndVerifyContextQueryRunner.SharedState<>();
+    final SetAndVerifyContextQueryRunner<ScanResultValue> runner1 =
+        new SetAndVerifyContextQueryRunner<>(serverConfig, captor, sharedState);
+    final SetAndVerifyContextQueryRunner<ScanResultValue> runner2 =
+        new SetAndVerifyContextQueryRunner<>(serverConfig, captor, sharedState);
+
+    final Query<ScanResultValue> timeoutTooLong =
+        makeQuery(QueryContext.ofMap(QueryContextParameters.TIMEOUT, 20_000L));
+    final Query<ScanResultValue> tooManyBytes =
+        makeQuery(QueryContext.ofMap(QueryContextParameters.MAX_SCATTER_GATHER_BYTES, 2_000L));
+
+    for (final Query<ScanResultValue> badQuery : List.of(timeoutTooLong, tooManyBytes)) {
+      // Fails for every runner, not only for the first one.
+      for (final SetAndVerifyContextQueryRunner<ScanResultValue> runner : List.of(runner1, runner2, runner1)) {
+        Assertions.assertThrows(
+            BadQueryContextException.class,
+            () -> runner.run(QueryPlus.wrap(badQuery), ResponseContext.createEmpty())
+        );
+      }
+    }
+    Assertions.assertTrue(captor.queries.isEmpty());
+
+    // A failure does not prevent later queries from running.
+    runner1.run(QueryPlus.wrap(makeQuery(Map.of())), ResponseContext.createEmpty());
+    Assertions.assertEquals(1, captor.queries.size());
+  }
+
+  @Test
+  public void testRunnersWithSharedStateRunConcurrentlyWithDifferentQueries() throws Exception
+  {
+    final int numThreads = 8;
+    final int numRunsPerThread = 500;
+    final ServerConfig serverConfig = new ServerConfig();
+    final ExecutorService exec = Execs.multiThreaded(numThreads, "SetAndVerifyContextQueryRunnerTest-%d");
+    try {
+      for (int round = 0; round < 20; round++) {
+        // Threads alternate between two queries, so they keep replacing each other's remembered query. Whatever
+        // the interleaving, each run must get the context of the query that it was run with.
+        final List<Query<ScanResultValue>> queries = List.of(
+            makeQuery(QueryContext.ofMap(QueryContextParameters.TIMEOUT, 5_000L)),
+            makeQuery(QueryContext.ofMap(QueryContextParameters.TIMEOUT, 7_000L))
+        );
+        final SetAndVerifyContextQueryRunner.SharedState<ScanResultValue> sharedState =
+            new SetAndVerifyContextQueryRunner.SharedState<>();
+        final List<Query<ScanResultValue>> expected = new ArrayList<>();
+        for (final Query<ScanResultValue> query : queries) {
+          expected.add(
+              new SetAndVerifyContextQueryRunner<>(serverConfig, new CapturingRunner(), sharedState)
+                  .withTimeoutAndMaxScatterGatherBytes(query, serverConfig)
+          );
+        }
+        Assertions.assertNotEquals(expected.get(0), expected.get(1));
+
+        final CountDownLatch start = new CountDownLatch(1);
+        final List<Future<Integer>> futures = new ArrayList<>();
+        for (int i = 0; i < numThreads; i++) {
+          final int threadNum = i;
+          futures.add(
+              exec.submit(() -> {
+                final CapturingRunner captor = new CapturingRunner();
+                final SetAndVerifyContextQueryRunner<ScanResultValue> runner =
+                    new SetAndVerifyContextQueryRunner<>(serverConfig, captor, sharedState);
+                start.await();
+                int numWrong = 0;
+                for (int j = 0; j < numRunsPerThread; j++) {
+                  final int queryNum = (threadNum + j) % 2;
+                  runner.run(QueryPlus.wrap(queries.get(queryNum)), ResponseContext.createEmpty());
+                  if (!expected.get(queryNum).equals(captor.queries.get(j))) {
+                    numWrong++;
+                  }
+                }
+                return numWrong;
+              })
+          );
+        }
+        start.countDown();
+        for (final Future<Integer> future : futures) {
+          Assertions.assertEquals(0, future.get(1, TimeUnit.MINUTES));
+        }
+      }
+    }
+    finally {
+      exec.shutdownNow();
+    }
+  }
+
+  private static Query<ScanResultValue> makeQuery(final Map<String, Object> context)
+  {
+    return new Druids.ScanQueryBuilder()
+        .dataSource("foo")
+        .intervals(new MultipleIntervalSegmentSpec(ImmutableList.of(Intervals.ETERNITY)))
+        .context(context)
+        .build();
+  }
+
+  private static class CapturingRunner implements QueryRunner<ScanResultValue>
+  {
+    private final List<Query<ScanResultValue>> queries = new ArrayList<>();
+
+    @Override
+    public Sequence<ScanResultValue> run(
+        final QueryPlus<ScanResultValue> queryPlus,
+        final ResponseContext responseContext
+    )
+    {
+      queries.add(queryPlus.getQuery());
+      return Sequences.empty();
+    }
   }
 }
