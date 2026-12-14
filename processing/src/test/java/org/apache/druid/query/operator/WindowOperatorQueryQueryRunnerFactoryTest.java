@@ -19,7 +19,15 @@
 
 package org.apache.druid.query.operator;
 
+import com.fasterxml.jackson.core.StreamReadConstraints;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.exc.MismatchedInputException;
+import com.fasterxml.jackson.dataformat.smile.SmileFactory;
+import org.apache.druid.frame.wire.FrameWireTransferable;
+import org.apache.druid.guice.DruidSecondaryModule;
+import org.apache.druid.jackson.DefaultObjectMapper;
 import org.apache.druid.java.util.common.Intervals;
+import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.java.util.common.guava.Sequences;
 import org.apache.druid.query.DefaultGenericQueryMetricsFactory;
 import org.apache.druid.query.Druids;
@@ -36,6 +44,9 @@ import org.apache.druid.query.rowsandcols.LazilyDecoratedRowsAndColumns;
 import org.apache.druid.query.rowsandcols.MapOfColumnsRowsAndColumns;
 import org.apache.druid.query.rowsandcols.RowsAndColumns;
 import org.apache.druid.query.rowsandcols.column.ColumnAccessor;
+import org.apache.druid.query.rowsandcols.concrete.ColumnBasedFrameRowsAndColumns;
+import org.apache.druid.query.rowsandcols.concrete.MultiFrameRowsAndColumns;
+import org.apache.druid.query.rowsandcols.semantic.DefaultRowsAndColumnsDecorator;
 import org.apache.druid.query.scan.ScanQuery;
 import org.apache.druid.query.spec.LegacySegmentSpec;
 import org.apache.druid.segment.ArrayListSegment;
@@ -47,9 +58,12 @@ import org.joda.time.Interval;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 public class WindowOperatorQueryQueryRunnerFactoryTest
 {
@@ -124,6 +138,119 @@ public class WindowOperatorQueryQueryRunnerFactoryTest
         () -> toolChest.mergeResults(runner).run(QueryPlus.wrap(query)).toList()
     );
     Assertions.assertTrue(e.getMessage().contains("maxBytesMaterializedInWindow"), e.getMessage());
+  }
+
+  @Test
+  public void testIntermediateFramesRemainOneLeafAfterTransfer() throws IOException
+  {
+    final RowsAndColumns rows = MapOfColumnsRowsAndColumns.builder()
+        .add("value", ColumnType.STRING, "a".repeat(300), "b".repeat(300), "c".repeat(300))
+        .build();
+    final LazilyDecoratedRowsAndColumns batch =
+        new LazilyDecoratedRowsAndColumns(rows, null, null, null, OffsetLimit.limit(3), null, null, 768L);
+    final MultiFrameRowsAndColumns leaf = Assertions.assertInstanceOf(
+        MultiFrameRowsAndColumns.class,
+        intermediateResults(batch).getFirst()
+    );
+    Assertions.assertEquals(2, leaf.getFrames().size());
+    final RowsAndColumns single = leaf.getFrames().getFirst();
+
+    for (final boolean legacy : List.of(true, false)) {
+      final List<ObjectMapper> mappers = List.of(
+          new DefaultObjectMapper(),
+          new DefaultObjectMapper(new SmileFactory(), null)
+      );
+      for (final ObjectMapper mapper : mappers) {
+        DruidSecondaryModule.attachWireTransferables(
+            mapper,
+            Map.of(StringUtils.toUtf8ByteBuffer(FrameWireTransferable.TYPE), new FrameWireTransferable.Deserializer()),
+            legacy
+        );
+        final byte[] encoded = mapper.writeValueAsBytes(List.of(single, leaf, single));
+        final RowsAndColumns[] decoded = mapper.readValue(encoded, RowsAndColumns[].class);
+        Assertions.assertEquals(3, decoded.length);
+        Assertions.assertEquals(single.numRows(), decoded[0].numRows());
+        Assertions.assertEquals(single.numRows(), decoded[2].numRows());
+        Assertions.assertEquals(3, decoded[1].numRows());
+        Assertions.assertEquals("c".repeat(300), decoded[1].findColumn("value").toAccessor().getObject(2));
+        final Operator window = new WindowOperatorFactory(new WindowRowNumberProcessor("rn")).wrap(
+            new NaivePartitioningOperatorFactory(List.of()).wrap(InlineScanOperator.make(decoded[1]))
+        );
+        final RowsAndColumns ranked = new OperatorSequence(() -> window).toList().getFirst();
+        Assertions.assertEquals(3, ranked.findColumn("rn").toAccessor().getInt(2));
+      }
+    }
+  }
+
+  @Test
+  public void testFramesLargerThanJsonStringLimit() throws IOException
+  {
+    final String value = "x".repeat(16_384);
+    final RowsAndColumns rows = MapOfColumnsRowsAndColumns.builder()
+        .add("value", ColumnType.STRING, value, value)
+        .build();
+    final LazilyDecoratedRowsAndColumns batch =
+        new LazilyDecoratedRowsAndColumns(rows, null, null, null, OffsetLimit.limit(2), null, null, 24_576L);
+    final ObjectMapper mapper = new DefaultObjectMapper();
+    mapper.getFactory().setStreamReadConstraints(StreamReadConstraints.builder().maxStringLength(8_192).build());
+    DruidSecondaryModule.attachWireTransferables(mapper, Map.of(), true);
+    final byte[] encoded = mapper.writeValueAsBytes(intermediateResults(batch));
+    final RowsAndColumns[] decoded = mapper.readValue(new ByteArrayInputStream(encoded), RowsAndColumns[].class);
+    Assertions.assertEquals(1, decoded.length);
+    Assertions.assertEquals(value, decoded[0].findColumn("value").toAccessor().getObject(1));
+  }
+
+  @Test
+  public void testMalformedFrameGroup() throws IOException
+  {
+    final ObjectMapper mapper = new DefaultObjectMapper();
+    DruidSecondaryModule.attachWireTransferables(mapper, Map.of(), true);
+    for (final List<?> invalid : List.of(List.of(), List.of(1))) {
+      final byte[] bytes = mapper.writeValueAsBytes(List.of(SIGNATURE, invalid));
+      Assertions.assertThrows(MismatchedInputException.class, () -> mapper.readValue(bytes, RowsAndColumns[].class));
+    }
+  }
+
+  @Test
+  public void testIntermediateFramePreservesProjection()
+  {
+    final RowsAndColumns rows = MapOfColumnsRowsAndColumns.builder()
+        .add("value", ColumnType.STRING, "one", "two")
+        .add("other", new long[]{1L, 2L})
+        .build();
+    final DefaultRowsAndColumnsDecorator first = new DefaultRowsAndColumnsDecorator(rows);
+    first.setOffsetLimit(OffsetLimit.limit(2));
+    final ColumnBasedFrameRowsAndColumns backing = Assertions.assertInstanceOf(
+        ColumnBasedFrameRowsAndColumns.class,
+        ((LazilyDecoratedRowsAndColumns) first.toRowsAndColumns()).toFrameRowsAndColumns()
+    );
+    final RowsAndColumns projected = new DefaultRowsAndColumnsDecorator(backing).restrictColumns(List.of("value"));
+    final List<RowsAndColumns> results = intermediateResults(projected);
+    Assertions.assertEquals(1, results.size());
+    final ColumnBasedFrameRowsAndColumns frame =
+        Assertions.assertInstanceOf(ColumnBasedFrameRowsAndColumns.class, results.getFirst());
+    Assertions.assertEquals(SIGNATURE, frame.getSignature());
+    Assertions.assertNull(frame.findColumn("other"));
+    Assertions.assertEquals("two", frame.findColumn("value").toAccessor().getObject(1));
+  }
+
+  @Test
+  public void testIntermediateResultsSkipAbsentFrames()
+  {
+    final RowsAndColumns rows = MapOfColumnsRowsAndColumns.builder().add("value", ColumnType.STRING, "a").build();
+    final LazilyDecoratedRowsAndColumns empty =
+        new LazilyDecoratedRowsAndColumns(rows, Intervals.utc(1, 2), null, null, OffsetLimit.NONE, null, null, null);
+    Assertions.assertTrue(intermediateResults(empty).isEmpty());
+  }
+
+  private static List<RowsAndColumns> intermediateResults(final RowsAndColumns batch)
+  {
+    final WindowOperatorQueryQueryToolChest toolChest =
+        new WindowOperatorQueryQueryToolChest(DefaultGenericQueryMetricsFactory.instance());
+    final WindowOperatorQueryQueryRunnerFactory factory = new WindowOperatorQueryQueryRunnerFactory(toolChest);
+    final QueryRunner<RowsAndColumns> runner = (queryPlus, responseContext) -> Sequences.of(batch);
+    final QueryRunner<RowsAndColumns> server = toolChest.mergeResults(factory.mergeRunners(null, List.of(runner)));
+    return server.run(QueryPlus.wrap(query().withOverriddenContext(QueryContextParameters.UNRAVEL, false))).toList();
   }
 
   private static WindowOperatorQuery query()
