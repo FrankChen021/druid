@@ -38,6 +38,8 @@ import org.apache.druid.query.ResultSerializationMode;
 import org.apache.druid.query.aggregation.MetricManipulationFn;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.context.ResponseContext;
+import org.apache.druid.query.rowsandcols.EmptyRowsAndColumns;
+import org.apache.druid.query.rowsandcols.LazilyDecoratedRowsAndColumns;
 import org.apache.druid.query.rowsandcols.RowsAndColumns;
 import org.apache.druid.query.rowsandcols.column.Column;
 import org.apache.druid.query.rowsandcols.column.ColumnAccessor;
@@ -201,7 +203,12 @@ public class WindowOperatorQueryQueryToolChest extends QueryToolChest<RowsAndCol
         }
       }
 
-      return baseQueryRunner.run(queryPlus, responseContext);
+      // Send the frames backing a leaf together. An absent cursor produces no frame to send.
+      return baseQueryRunner.run(queryPlus, responseContext)
+                            .map(rows -> rows instanceof LazilyDecoratedRowsAndColumns lazy
+                                         ? lazy.materializeForTransfer()
+                                         : rows)
+                            .filter(rows -> !(rows instanceof EmptyRowsAndColumns));
     }
 
     /**

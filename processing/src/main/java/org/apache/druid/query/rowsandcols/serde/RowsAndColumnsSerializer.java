@@ -22,21 +22,28 @@ package org.apache.druid.query.rowsandcols.serde;
 import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.databind.SerializerProvider;
 import com.fasterxml.jackson.databind.ser.std.StdSerializer;
+import com.google.common.primitives.Ints;
 import org.apache.druid.error.NotYetImplemented;
 import org.apache.druid.frame.Frame;
+import org.apache.druid.frame.read.FrameReaderUtils;
+import org.apache.druid.io.ByteBufferInputStream;
 import org.apache.druid.java.util.common.jackson.JacksonUtils;
 import org.apache.druid.query.rowsandcols.RowsAndColumns;
+import org.apache.druid.query.rowsandcols.concrete.ColumnBasedFrameRowsAndColumns;
 import org.apache.druid.query.rowsandcols.concrete.FrameRowsAndColumns;
+import org.apache.druid.query.rowsandcols.concrete.MultiFrameRowsAndColumns;
 import org.apache.druid.query.rowsandcols.semantic.WireTransferable;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 
 /**
  * Serializer for {@link RowsAndColumns} by converting the instance to {@link WireTransferable}. See the javadoc
  * on {@link WireTransferable} for information on the serde contract.
  *
+ * A multi-frame window result uses a shared signature followed by an array of binary frames in either mode.
  * There is a legacy serialization format for {@link FrameRowsAndColumns} that serializes the signature object
  * followed by frame bytes. This legacy format can be enabled via
  * {@link WireTransferableContext#useLegacyFrameSerialization()} for compatibility during rolling updates.
@@ -59,6 +66,28 @@ public class RowsAndColumnsSerializer extends StdSerializer<RowsAndColumns>
       SerializerProvider serializerProvider
   ) throws IOException
   {
+    if (rac instanceof MultiFrameRowsAndColumns multi) {
+      // Extend the signature + frame format with an array in place of the single binary value. This keeps the
+      // leaf together on the Broker without allocating one byte array as large as the whole leaf.
+      JacksonUtils.writeObjectUsingSerializerProvider(
+          jsonGenerator,
+          serializerProvider,
+          multi.getFrames().getFirst().getSignature()
+      );
+      jsonGenerator.writeStartArray();
+      for (final ColumnBasedFrameRowsAndColumns part : multi.getFrames()) {
+        final Frame frame = part.getFrame();
+        final ByteBuffer bytes = FrameReaderUtils.readByteBuffer(
+            frame.readableMemory(),
+            0,
+            Ints.checkedCast(frame.numBytes())
+        );
+        jsonGenerator.writeBinary(new ByteBufferInputStream(bytes), bytes.remaining());
+      }
+      jsonGenerator.writeEndArray();
+      return;
+    }
+
     // Check if we should use the legacy Frame serialization path
     if (wtContext.useLegacyFrameSerialization()) {
       final FrameRowsAndColumns frameRAC = rac.as(FrameRowsAndColumns.class);

@@ -28,6 +28,7 @@ import org.apache.druid.frame.write.FrameWriters;
 import org.apache.druid.query.ResourceLimitExceededException;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.rowsandcols.concrete.ColumnBasedFrameRowsAndColumns;
+import org.apache.druid.query.rowsandcols.concrete.MultiFrameRowsAndColumns;
 import org.apache.druid.segment.ColumnSelectorFactory;
 import org.apache.druid.segment.column.RowSignature;
 
@@ -150,9 +151,9 @@ public class MultipleFrameWriter implements Closeable
   /**
    * Returns frames as one {@link RowsAndColumns}, which is the only frame if there is only one.
    */
-  public static RowsAndColumns concat(final List<? extends RowsAndColumns> frames)
+  public static RowsAndColumns concat(final List<ColumnBasedFrameRowsAndColumns> frames)
   {
-    return frames.size() == 1 ? frames.get(0) : new ConcatRowsAndColumns(new ArrayList<>(frames));
+    return frames.size() == 1 ? frames.get(0) : new MultiFrameRowsAndColumns(frames);
   }
 
   @Override

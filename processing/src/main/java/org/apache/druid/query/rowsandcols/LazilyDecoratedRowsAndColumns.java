@@ -198,12 +198,27 @@ public class LazilyDecoratedRowsAndColumns implements RowsAndColumns
   public FrameRowsAndColumns toFrameRowsAndColumns()
   {
     maybeMaterialize();
-    return base.as(FrameRowsAndColumns.class);
+    // A projection that remains a view must not expose additional columns from the backing frame.
+    return viewableColumns == null ? base.as(FrameRowsAndColumns.class) : null;
   }
 
   private void maybeMaterialize()
   {
-    if (needsMaterialization()) {
+    maybeMaterialize(false);
+  }
+
+  /**
+   * A projection can remain a view locally. Before transfer, write just the requested columns into the frames.
+   */
+  public RowsAndColumns materializeForTransfer()
+  {
+    maybeMaterialize(true);
+    return base;
+  }
+
+  private void maybeMaterialize(final boolean forTransfer)
+  {
+    if (needsMaterialization() || (forTransfer && viewableColumns != null)) {
       final List<ColumnBasedFrameRowsAndColumns> frames = materialize();
       reset(frames == null ? new EmptyRowsAndColumns() : MultipleFrameWriter.concat(frames));
     }
