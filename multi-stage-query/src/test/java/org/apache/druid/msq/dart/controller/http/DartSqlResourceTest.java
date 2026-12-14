@@ -29,6 +29,7 @@ import com.google.common.util.concurrent.MoreExecutors;
 import org.apache.druid.indexer.TaskState;
 import org.apache.druid.indexer.report.TaskReport;
 import org.apache.druid.indexing.common.TaskLockType;
+import org.apache.druid.jackson.DefaultObjectMapper;
 import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.IAE;
 import org.apache.druid.java.util.common.ISE;
@@ -89,6 +90,7 @@ import org.apache.druid.sql.calcite.util.QueryFrameworkUtils;
 import org.apache.druid.sql.calcite.view.NoopViewManager;
 import org.apache.druid.sql.hook.DruidHookDispatcher;
 import org.apache.druid.sql.http.EngineInfo;
+import org.apache.druid.sql.http.FramesTestUtil;
 import org.apache.druid.sql.http.GetQueriesResponse;
 import org.apache.druid.sql.http.ResultFormat;
 import org.apache.druid.sql.http.SqlEngineRegistry;
@@ -536,6 +538,50 @@ public class DartSqlResourceTest extends MSQTestBase
     Assertions.assertNull(sqlResource.doPost(sqlQuery, httpServletRequest));
     Assertions.assertEquals(Response.Status.OK.getStatusCode(), asyncResponse.getStatus());
     Assertions.assertEquals("[[2]]\n", StringUtils.fromUtf8(asyncResponse.baos.toByteArray()));
+  }
+
+  @Test
+  public void test_doPost_framesResultFormat() throws Exception
+  {
+    final MockAsyncContext asyncContext = new MockAsyncContext();
+    final MockHttpServletResponse asyncResponse = new MockHttpServletResponse();
+    asyncContext.response = asyncResponse;
+
+    Mockito.when(httpServletRequest.getAttribute(AuthConfig.DRUID_AUTHENTICATION_RESULT))
+           .thenReturn(makeAuthenticationResult(REGULAR_USER_NAME));
+    Mockito.when(httpServletRequest.startAsync())
+           .thenReturn(asyncContext);
+
+    final SqlQuery sqlQuery = new SqlQuery(
+        "SELECT TIMESTAMP '2000-01-01 00:00:00' AS t, ARRAY['a', 'b'] AS arr, 1 + 1 AS n",
+        ResultFormat.FRAMES,
+        false,
+        false,
+        false,
+        QueryContext.ofMap(QueryContextParameters.ENGINE, DartSqlEngine.NAME),
+        Collections.emptyList()
+    );
+
+    Assertions.assertNull(sqlResource.doPost(sqlQuery, httpServletRequest));
+    Assertions.assertEquals(Response.Status.OK.getStatusCode(), asyncResponse.getStatus());
+
+    // Typed results: the timestamp is UTC milliseconds rather than an ISO-8601 string, and the array is not
+    // stringified, as it would be by default in the text formats.
+    final FramesTestUtil.Response response =
+        FramesTestUtil.decode(asyncResponse.baos.toByteArray(), new DefaultObjectMapper());
+    Assertions.assertEquals(
+        ImmutableList.of(
+            ImmutableMap.of("name", "t", "type", "LONG", "sqlType", "TIMESTAMP"),
+            ImmutableMap.of("name", "arr", "type", "ARRAY<STRING>", "sqlType", "ARRAY"),
+            ImmutableMap.of("name", "n", "type", "LONG", "sqlType", "INTEGER")
+        ),
+        response.getHeader().get("columns")
+    );
+    Assertions.assertEquals(1, response.getRows().size());
+    final List<Object> row = response.getRows().get(0);
+    Assertions.assertEquals(946684800000L, row.get(0));
+    Assertions.assertArrayEquals(new Object[]{"a", "b"}, (Object[]) row.get(1));
+    Assertions.assertEquals(2L, row.get(2));
   }
 
   @Test
