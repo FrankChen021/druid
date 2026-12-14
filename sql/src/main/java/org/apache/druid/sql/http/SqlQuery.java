@@ -30,6 +30,8 @@ import com.google.common.collect.ImmutableList;
 import com.sun.jersey.api.container.ContainerException;
 import com.sun.jersey.api.core.HttpContext;
 import org.apache.commons.io.IOUtils;
+import org.apache.druid.error.InvalidInput;
+import org.apache.druid.frame.FrameType;
 import org.apache.druid.java.util.common.ISE;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.query.QueryContext;
@@ -62,6 +64,21 @@ public class SqlQuery
   private final boolean sqlTypesHeader;
   private final QueryContext queryContext;
   private final List<SqlParameter> parameters;
+  @Nullable
+  private final FrameType frameType;
+
+  public SqlQuery(
+      final String query,
+      @Nullable final ResultFormat resultFormat,
+      final boolean header,
+      final boolean typesHeader,
+      final boolean sqlTypesHeader,
+      @Nullable final Map<String, Object> context,
+      @Nullable final List<SqlParameter> parameters
+  )
+  {
+    this(query, resultFormat, header, typesHeader, sqlTypesHeader, context, parameters, null);
+  }
 
   @JsonCreator
   public SqlQuery(
@@ -71,7 +88,8 @@ public class SqlQuery
       @JsonProperty("typesHeader") final boolean typesHeader,
       @JsonProperty("sqlTypesHeader") final boolean sqlTypesHeader,
       @JsonProperty("context") @Nullable final Map<String, Object> context,
-      @JsonProperty("parameters") @Nullable final List<SqlParameter> parameters
+      @JsonProperty("parameters") @Nullable final List<SqlParameter> parameters,
+      @JsonProperty("frameType") @Nullable final FrameType frameType
   )
   {
     this.query = Preconditions.checkNotNull(query, "query");
@@ -89,6 +107,24 @@ public class SqlQuery
     if (sqlTypesHeader && !header) {
       throw new ISE("Cannot include 'sqlTypesHeader' without 'header'");
     }
+
+    if (frameType != null) {
+      if (this.resultFormat != ResultFormat.FRAMES) {
+        throw InvalidInput.exception(
+            "Cannot use 'frameType' with resultFormat[%s]; it applies only to resultFormat[%s]",
+            this.resultFormat,
+            ResultFormat.FRAMES
+        );
+      }
+      if (!FramesWriter.SUPPORTED_FRAME_TYPES.contains(frameType)) {
+        throw InvalidInput.exception(
+            "Unsupported frameType[%s]. Supported frame types: %s",
+            frameType,
+            FramesWriter.SUPPORTED_FRAME_TYPES
+        );
+      }
+    }
+    this.frameType = frameType;
   }
 
   public SqlQuery withOverridenContext(Map<String, Object> overridenContext)
@@ -100,7 +136,8 @@ public class SqlQuery
         includeTypesHeader(),
         includeSqlTypesHeader(),
         overridenContext,
-        getParameters()
+        getParameters(),
+        frameType
     );
   }
 
@@ -154,6 +191,25 @@ public class SqlQuery
     return parameters;
   }
 
+  /**
+   * Frame type requested for {@link ResultFormat#FRAMES}, or null if the request did not set one.
+   */
+  @Nullable
+  @JsonProperty("frameType")
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public FrameType getFrameType()
+  {
+    return frameType;
+  }
+
+  /**
+   * Frame type to write for {@link ResultFormat#FRAMES}: the requested one, or {@link FramesWriter#DEFAULT_FRAME_TYPE}.
+   */
+  public FrameType effectiveFrameType()
+  {
+    return frameType == null ? FramesWriter.DEFAULT_FRAME_TYPE : frameType;
+  }
+
   @Override
   public boolean equals(final Object o)
   {
@@ -170,13 +226,14 @@ public class SqlQuery
            Objects.equals(query, sqlQuery.query) &&
            resultFormat == sqlQuery.resultFormat &&
            Objects.equals(queryContext, sqlQuery.queryContext) &&
-           Objects.equals(parameters, sqlQuery.parameters);
+           Objects.equals(parameters, sqlQuery.parameters) &&
+           frameType == sqlQuery.frameType;
   }
 
   @Override
   public int hashCode()
   {
-    return Objects.hash(query, resultFormat, header, typesHeader, sqlTypesHeader, queryContext, parameters);
+    return Objects.hash(query, resultFormat, header, typesHeader, sqlTypesHeader, queryContext, parameters, frameType);
   }
 
   @Override
@@ -190,12 +247,13 @@ public class SqlQuery
            ", sqlTypesHeader=" + sqlTypesHeader +
            ", context=" + queryContext +
            ", parameters=" + parameters +
+           ", frameType=" + frameType +
            '}';
   }
 
   public SqlQuery withQueryContext(Map<String, Object> newContext)
   {
-    return new SqlQuery(query, resultFormat, header, typesHeader, sqlTypesHeader, newContext, parameters);
+    return new SqlQuery(query, resultFormat, header, typesHeader, sqlTypesHeader, newContext, parameters, frameType);
   }
 
   /**

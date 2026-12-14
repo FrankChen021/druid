@@ -76,6 +76,20 @@ The request body takes the following properties:
      For example, `foo"bar` becomes `foo""bar`.
       This format includes a single trailing newline character so you can detect a truncated response.
 
+  * `frames`: Returns results in Druid's binary frame format, the format the multi-stage query engine uses to exchange data, with the HTTP response header `Content-Type: application/octet-stream`.
+     Values keep their types: complex values, such as sketches, are stored with their own binary encoding, and `TIMESTAMP` and `DATE` values are UTC milliseconds.
+     The response is a 4-byte big-endian length, followed by a UTF-8 JSON header of that length, and then a frame file.
+     The header has `formatVersion`, `frameType`, and `columns`, a list with the `name`, Druid `type`, and SQL `sqlType` of each column.
+     Column names can repeat, as in other formats, so find columns by position.
+     The frame file ends with a footer, so you can detect a truncated response.
+     The header is always included, so the `header`, `typesHeader`, and `sqlTypesHeader` properties don't apply to this format.
+     This format is supported by the `native` and `msq-dart` engines.
+     The [SQL statements API](#query-from-deep-storage), the SQL task API, and exports don't support it.
+     Other than `COMPLEX<json>`, complex values must reach the Broker as objects, such as the results of aggregations.
+     Selecting such a complex column without aggregating it with the `native` engine returns an error.
+
+* `frameType`: For the `frames` result format only, the type of frames to return. The only supported value is `ROW_BASED_V2`, which is the default.
+
 * `header`: Boolean value that determines whether to return information on column names. When set to `true`, Druid returns the column names as the first row of the results. To also get information on the column types, set `typesHeader` or `sqlTypesHeader` to `true`. For a comparative overview of data formats and configurations for the header, see the [Query output format](#query-output-format) table.
 
 * `typesHeader`: Adds Druid runtime type information in the header. Requires `header` to be set to `true`. Complex types, like sketches, will be reported as `COMPLEX<typeName>` if a particular complex type name is known for that field, or as `COMPLEX` if the particular type name is unknown or mixed.

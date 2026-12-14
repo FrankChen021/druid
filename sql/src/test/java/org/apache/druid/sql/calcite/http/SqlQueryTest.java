@@ -25,6 +25,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import nl.jqno.equalsverifier.EqualsVerifier;
 import org.apache.calcite.avatica.SqlType;
+import org.apache.druid.frame.FrameType;
 import org.apache.druid.query.http.ClientSqlParameter;
 import org.apache.druid.query.http.ClientSqlQuery;
 import org.apache.druid.segment.TestHelper;
@@ -108,6 +109,67 @@ public class SqlQueryTest extends CalciteTestBase
     final SqlQuery observedSqlQuery =
         JSON_MAPPER.readValue(JSON_MAPPER.writeValueAsString(givenClientSqlQuery), SqlQuery.class);
     Assertions.assertEquals(expectedSqlQuery, observedSqlQuery);
+  }
+
+  @Test
+  public void testSerdeWithFrameType() throws Exception
+  {
+    final SqlQuery query = new SqlQuery(
+        "SELECT 1",
+        ResultFormat.FRAMES,
+        false,
+        false,
+        false,
+        null,
+        null,
+        FrameType.ROW_BASED_V2
+    );
+    final String json = JSON_MAPPER.writeValueAsString(query);
+    Assertions.assertTrue(json.contains("\"frameType\":\"ROW_BASED_V2\""), json);
+    Assertions.assertEquals(query, JSON_MAPPER.readValue(json, SqlQuery.class));
+  }
+
+  @Test
+  public void testFrameTypeDefaults() throws Exception
+  {
+    final SqlQuery query =
+        JSON_MAPPER.readValue("{\"query\":\"SELECT 1\",\"resultFormat\":\"frames\"}", SqlQuery.class);
+    Assertions.assertNull(query.getFrameType());
+    Assertions.assertEquals(FrameType.ROW_BASED_V2, query.effectiveFrameType());
+    Assertions.assertFalse(JSON_MAPPER.writeValueAsString(query).contains("frameType"));
+  }
+
+  @Test
+  public void testFrameTypeRequiresFramesResultFormat()
+  {
+    final Exception e = Assertions.assertThrows(
+        Exception.class,
+        () -> JSON_MAPPER.readValue(
+            "{\"query\":\"SELECT 1\",\"resultFormat\":\"array\",\"frameType\":\"ROW_BASED_V2\"}",
+            SqlQuery.class
+        )
+    );
+    Assertions.assertTrue(
+        e.getMessage().contains("Cannot use 'frameType' with resultFormat[array]"),
+        e.getMessage()
+    );
+  }
+
+  @Test
+  public void testUnsupportedFrameType()
+  {
+    // Columnar frames are not supported yet, but the request field already accepts the frame type by name.
+    final Exception e = Assertions.assertThrows(
+        Exception.class,
+        () -> JSON_MAPPER.readValue(
+            "{\"query\":\"SELECT 1\",\"resultFormat\":\"frames\",\"frameType\":\"COLUMNAR\"}",
+            SqlQuery.class
+        )
+    );
+    Assertions.assertTrue(
+        e.getMessage().contains("Unsupported frameType[COLUMNAR]. Supported frame types: [ROW_BASED_V2]"),
+        e.getMessage()
+    );
   }
 
   @Test

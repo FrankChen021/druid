@@ -85,4 +85,22 @@ public class SqlRowTransformer
       return row[i];
     }
   }
+
+  /**
+   * Like {@link #transform}, but for typed result formats: {@code TIMESTAMP} and {@code DATE} values become UTC
+   * milliseconds rather than ISO-8601 strings, and every other value is returned as is.
+   */
+  @Nullable
+  public Object transformTyped(final Object[] row, final int i)
+  {
+    if (row[i] == null) {
+      return null;
+    } else if (timeColumns[i]) {
+      return Calcites.calciteTimestampToJoda((long) row[i], timeZone).getMillis();
+    } else if (dateColumns[i]) {
+      return Calcites.calciteDateToJoda((int) row[i], timeZone).getMillis();
+    } else {
+      return row[i];
+    }
+  }
 }

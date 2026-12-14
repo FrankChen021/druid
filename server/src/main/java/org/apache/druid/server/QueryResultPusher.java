@@ -67,6 +67,7 @@ public abstract class QueryResultPusher
   private final DruidNode selfNode;
   private final QueryResource.QueryMetricCounter counter;
   private final MediaType contentType;
+  private final MediaType errorContentType;
   private final Map<String, String> extraHeaders;
   private final Map<String, Object> queryContext;
   private final Map<String, String> trailerFields;
@@ -87,6 +88,40 @@ public abstract class QueryResultPusher
       Map<String, Object> queryContext
   )
   {
+    this(
+        request,
+        jsonMapper,
+        responseContextConfig,
+        selfNode,
+        counter,
+        queryId,
+        contentType,
+        contentType,
+        extraHeaders,
+        queryContext
+    );
+  }
+
+  /**
+   * Creates a pusher whose results and error responses have different content types.
+   *
+   * @param contentType      content type of a successful response
+   * @param errorContentType content type of an error response sent before any results, which
+   *                         {@link #writeException} writes
+   */
+  public QueryResultPusher(
+      HttpServletRequest request,
+      ObjectMapper jsonMapper,
+      ResponseContextConfig responseContextConfig,
+      DruidNode selfNode,
+      QueryResource.QueryMetricCounter counter,
+      String queryId,
+      MediaType contentType,
+      MediaType errorContentType,
+      Map<String, String> extraHeaders,
+      Map<String, Object> queryContext
+  )
+  {
     this.request = request;
     this.queryId = queryId;
     this.jsonMapper = jsonMapper;
@@ -94,6 +129,7 @@ public abstract class QueryResultPusher
     this.selfNode = selfNode;
     this.counter = counter;
     this.contentType = contentType;
+    this.errorContentType = errorContentType;
     this.extraHeaders = extraHeaders;
     this.queryContext = queryContext;
     this.trailerFields = new HashMap<>();
@@ -299,7 +335,7 @@ public abstract class QueryResultPusher
     if (response == null) {
       return handleDruidExceptionBeforeResponseStarted(
           e,
-          contentType,
+          errorContentType,
           ImmutableMap.<String, String>builder()
                       .putAll(extraHeaders)
                       .put(QueryResource.QUERY_ID_RESPONSE_HEADER, queryId)
@@ -311,7 +347,7 @@ public abstract class QueryResultPusher
       }
 
       response.setStatus(e.getStatusCode());
-      response.setHeader("Content-Type", contentType.toString());
+      response.setHeader("Content-Type", errorContentType.toString());
       try (ServletOutputStream out = response.getOutputStream()) {
         writeException(e, out);
       }

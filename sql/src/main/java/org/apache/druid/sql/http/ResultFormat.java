@@ -62,6 +62,36 @@ public enum ResultFormat
     }
   },
 
+  FRAMES("frames") {
+    @Override
+    public String contentType()
+    {
+      return MediaType.APPLICATION_OCTET_STREAM;
+    }
+
+    @Override
+    public Writer createFormatter(final OutputStream outputStream, final ObjectMapper jsonMapper) throws IOException
+    {
+      return new FramesWriter(outputStream, jsonMapper, FramesWriter.DEFAULT_FRAME_TYPE);
+    }
+
+    @Override
+    public Writer createFormatter(
+        final OutputStream outputStream,
+        final ObjectMapper jsonMapper,
+        final SqlQuery sqlQuery
+    ) throws IOException
+    {
+      return new FramesWriter(outputStream, jsonMapper, sqlQuery.effectiveFrameType());
+    }
+
+    @Override
+    public boolean isTyped()
+    {
+      return true;
+    }
+  },
+
   CSV("csv") {
     @Override
     public String contentType()
@@ -114,6 +144,30 @@ public enum ResultFormat
   public abstract String contentType();
 
   public abstract Writer createFormatter(OutputStream outputStream, ObjectMapper jsonMapper) throws IOException;
+
+  /**
+   * Creates a writer for a request to the SQL API, using any options of {@code sqlQuery} that apply to this format.
+   */
+  public Writer createFormatter(
+      final OutputStream outputStream,
+      final ObjectMapper jsonMapper,
+      final SqlQuery sqlQuery
+  ) throws IOException
+  {
+    return createFormatter(outputStream, jsonMapper);
+  }
+
+  /**
+   * Whether this format stores typed values rather than text.
+   * A typed format always writes its header, and expects results that are not converted to text:
+   * complex values, arrays and multi-value strings stay as objects, and {@code TIMESTAMP} and {@code DATE}
+   * values are UTC milliseconds.
+   * Only the SQL API ({@link SqlResource}) supports typed formats.
+   */
+  public boolean isTyped()
+  {
+    return false;
+  }
 
   @Override
   @JsonValue

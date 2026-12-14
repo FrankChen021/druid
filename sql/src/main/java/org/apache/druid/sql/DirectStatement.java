@@ -161,6 +161,7 @@ public class DirectStatement extends AbstractStatement implements Cancelable
   protected PrepareResult prepareResult;
   protected ResultSet resultSet;
   private volatile State state = State.START;
+  private volatile boolean typedResults;
 
   public DirectStatement(
       final SqlToolbox lifecycleToolbox,
@@ -180,6 +181,18 @@ public class DirectStatement extends AbstractStatement implements Cancelable
   public QueryResponse<Object[]> execute()
   {
     return plan().run();
+  }
+
+  /**
+   * Requests results for a typed result format; see {@link PlannerContext#setTypedResults}.
+   * Must be called before {@link #plan()}.
+   */
+  public void setTypedResults(final boolean typedResults)
+  {
+    if (state != State.START) {
+      throw new ISE("Cannot set typed results after planning.");
+    }
+    this.typedResults = typedResults;
   }
 
   /**
@@ -205,6 +218,7 @@ public class DirectStatement extends AbstractStatement implements Cancelable
     }
     final Stopwatch planningStopwatch = Stopwatch.createStarted();
     try (DruidPlanner planner = createPlanner()) {
+      planner.getPlannerContext().setTypedResults(typedResults);
       // Bound planning wall-clock. Budget is measured from planningStopwatch (before createPlanner), so planner
       // construction counts against it; if already exhausted, fail now rather than arm a no-op (non-positive) watchdog.
       final long maxPlanningTimeMs = planner.getPlannerContext().getPlannerConfig().getMaxPlanningTimeMs();

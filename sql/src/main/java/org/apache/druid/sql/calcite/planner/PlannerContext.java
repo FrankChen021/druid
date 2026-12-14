@@ -248,6 +248,10 @@ public class PlannerContext
   private DruidSchemaCatalog escalatedRootSchema;
   private String sqlQueryId;
   private boolean stringifyArrays;
+  /**
+   * Whether results go to a typed result format; see {@link #setTypedResults}.
+   */
+  private volatile boolean typedResults;
   private boolean useBoundsAndSelectors;
   private boolean useExtractionFns;
   private boolean pullUpLookup;
@@ -500,6 +504,22 @@ public class PlannerContext
   public boolean isStringifyArrays()
   {
     return stringifyArrays;
+  }
+
+  public boolean isTypedResults()
+  {
+    return typedResults;
+  }
+
+  /**
+   * Marks results as going to a typed result format, such as {@link org.apache.druid.sql.http.ResultFormat#FRAMES}.
+   * Query makers then keep complex values, arrays and multi-value strings as objects, rather than converting them
+   * to JSON text; see {@link org.apache.druid.sql.calcite.run.SqlResults.Context}.
+   * Must be called before planning.
+   */
+  public void setTypedResults(final boolean typedResults)
+  {
+    this.typedResults = typedResults;
   }
 
   /**
