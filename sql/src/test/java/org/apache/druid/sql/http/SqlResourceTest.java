@@ -2722,7 +2722,7 @@ public class SqlResourceTest extends CalciteTestBase
   /**
    * Returns the bytes of a successful response.
    */
-  private byte[] doPostBytes(final SqlQuery query) throws Exception
+  private byte[] doPostBytes(final SqlQuery query)
   {
     final MockHttpServletResponse response = postForAsyncResponse(query, makeRegularUserReq());
     Assertions.assertEquals(
