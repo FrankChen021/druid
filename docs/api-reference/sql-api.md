@@ -86,9 +86,10 @@ The request body takes the following properties:
      The header is always included, so the `header`, `typesHeader`, and `sqlTypesHeader` properties don't apply to this format.
      This format is supported by the `native` and `msq-dart` engines.
      The [SQL statements API](#query-from-deep-storage), the SQL task API, and exports don't support it.
-     Other than `COMPLEX<json>`, complex values must reach the Broker as objects, such as the results of aggregations.
-     Selecting such a complex column without aggregating it with the `native` engine fails, and so does finalizing sketches with `sqlFinalizeOuterSketches`.
-     `DS_TUPLE_DOUBLES` fails too, because it returns an estimate rather than a sketch. To get the sketch, combine it with `DS_TUPLE_DOUBLES_UNION`.
+     Complex values can come from stored columns or from aggregations.
+     With the `native` engine, selecting a stored column fails if its type is sent between servers in a form that the Broker can't restore, such as `COMPLEX<compressedBigDecimal>`.
+     Finalizing sketches with `sqlFinalizeOuterSketches` fails, because the result is not a sketch.
+     `DS_TUPLE_DOUBLES` fails, because it returns an estimate rather than a sketch. To get the sketch, combine it with `DS_TUPLE_DOUBLES_UNION`.
      Strings can't contain the null character (`U+0000`), and each row must fit in 64 MiB.
 
 * `frameType`: For the `frames` result format only, the type of frames to return. The only supported value is `ROW_BASED_V2`, which is the default.

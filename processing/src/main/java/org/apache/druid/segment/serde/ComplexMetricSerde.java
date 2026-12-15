@@ -22,6 +22,7 @@ package org.apache.druid.segment.serde;
 import com.google.common.base.Function;
 import it.unimi.dsi.fastutil.bytes.ByteArrays;
 import org.apache.druid.guice.annotations.ExtensionPoint;
+import org.apache.druid.query.aggregation.AggregatorFactory;
 import org.apache.druid.segment.GenericColumnSerializer;
 import org.apache.druid.segment.IndexSpec;
 import org.apache.druid.segment.column.ColumnBuilder;
@@ -117,6 +118,33 @@ public abstract class ComplexMetricSerde
       bb.position(start);
     }
     return getObjectStrategy().fromByteBuffer(bb, numBytes);
+  }
+
+  /**
+   * Restores a value of this type that another server sent as JSON or Smile, without an aggregator that could restore
+   * it with {@link AggregatorFactory#deserialize}, such as a value from a scan query.
+   * <p>
+   * The form of such a value depends on the Jackson serializer of the type.
+   * The default implementation accepts the same bytes that {@link #fromBytes} does.
+   * Types whose serializer writes anything else must override this method.
+   *
+   * @param value value as Jackson read it, or an object that is already of this type
+   *
+   * @return the restored object, or {@code value} itself if it is already restored or its form is not recognized
+   */
+  @Nullable
+  public Object fromTransferredValue(@Nullable final Object value)
+  {
+    if (value instanceof byte[]) {
+      final byte[] bytes = (byte[]) value;
+      return fromBytes(bytes, 0, bytes.length);
+    } else if (value instanceof ByteBuffer) {
+      // Some aggregators, such as bloom filters, keep their results serialized.
+      final ByteBuffer buffer = ((ByteBuffer) value).duplicate();
+      return getObjectStrategy().fromByteBuffer(buffer, buffer.remaining());
+    } else {
+      return value;
+    }
   }
 
   /**

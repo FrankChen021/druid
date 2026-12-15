@@ -44,9 +44,6 @@ import org.apache.druid.segment.RowBasedColumnSelectorFactory;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.segment.column.ValueType;
-import org.apache.druid.segment.data.ObjectStrategy;
-import org.apache.druid.segment.nested.NestedDataComplexTypeSerde;
-import org.apache.druid.segment.nested.StructuredData;
 import org.apache.druid.segment.serde.ComplexMetricSerde;
 import org.apache.druid.segment.serde.ComplexMetrics;
 import org.apache.druid.sql.calcite.planner.Calcites;
@@ -119,7 +116,7 @@ public class FramesWriter implements ResultFormat.Writer
   @Nullable
   private List<String> columnNames;
   @Nullable
-  private ObjectStrategy<?>[] complexStrategies;
+  private ComplexMetricSerde[] complexSerdes;
   @Nullable
   private RowBasedColumnSelectorFactory<Object[]> columnSelectorFactory;
   /**
@@ -316,13 +313,13 @@ public class FramesWriter implements ResultFormat.Writer
     final RowSignature signature = signatureBuilder.build();
     this.signature = signature;
     this.columnNames = columnNames;
-    this.complexStrategies = new ObjectStrategy<?>[signature.size()];
+    this.complexSerdes = new ComplexMetricSerde[signature.size()];
 
     final List<Map<String, Object>> columns = new ArrayList<>(signature.size());
     for (int i = 0; i < signature.size(); i++) {
       final String columnName = columnNames.get(i);
       final ColumnType columnType = columnTypes.get(i);
-      complexStrategies[i] = getComplexStrategy(columnName, columnType);
+      complexSerdes[i] = getComplexSerde(columnName, columnType);
 
       final Map<String, Object> column = new LinkedHashMap<>();
       column.put("name", columnName);
@@ -456,10 +453,10 @@ public class FramesWriter implements ResultFormat.Writer
   }
 
   /**
-   * Returns the strategy for the values of a complex column, or null if the column is not complex.
+   * Returns the serde of a complex column, or null if the column is not complex.
    */
   @Nullable
-  private static ObjectStrategy<?> getComplexStrategy(final String columnName, @Nullable final ColumnType columnType)
+  private static ComplexMetricSerde getComplexSerde(final String columnName, @Nullable final ColumnType columnType)
   {
     if (columnType == null || columnType.getType() != ValueType.COMPLEX) {
       return null;
@@ -478,7 +475,7 @@ public class FramesWriter implements ResultFormat.Writer
                           );
     }
 
-    return serde.getObjectStrategy();
+    return serde;
   }
 
   /**
@@ -511,34 +508,48 @@ public class FramesWriter implements ResultFormat.Writer
         }
         return value;
       case COMPLEX:
-        if (NestedDataComplexTypeSerde.TYPE_NAME.equals(columnType.getComplexTypeName())) {
-          // JSON values can reach the Broker as plain maps, lists, or primitives, such as from scan queries.
-          return StructuredData.wrap(value);
-        }
-        final ObjectStrategy<?> strategy = complexStrategies[columnNumber];
-        if (value instanceof ByteBuffer && !strategy.getClazz().isInstance(value)) {
-          // Some aggregators, such as bloom filters, keep their results serialized.
-          final ByteBuffer buffer = ((ByteBuffer) value).duplicate();
-          return strategy.fromByteBuffer(buffer, buffer.remaining());
-        }
-        if (!strategy.getClazz().isInstance(value)) {
-          throw DruidException.forPersona(DruidException.Persona.USER)
-                              .ofCategory(DruidException.Category.UNSUPPORTED)
-                              .build(
-                                  "Column[%s] of type[%s] has a value of class[%s], which resultFormat[%s] cannot"
-                                  + " write. This happens when the native engine returns a complex column without"
-                                  + " aggregating it, or when sketches are finalized, such as by"
-                                  + " sqlFinalizeOuterSketches.",
-                                  columnNames.get(columnNumber),
-                                  columnType.asTypeString(),
-                                  value.getClass().getName(),
-                                  ResultFormat.FRAMES
-                              );
-        }
-        return value;
+        return restoreComplexValue(columnNumber, columnType, value);
       default:
         return value;
     }
+  }
+
+  /**
+   * Returns a complex value as an object of its type.
+   * Values that were not aggregated, such as from scan queries, reach the Broker in the form that Jackson gave them.
+   */
+  @Nullable
+  private Object restoreComplexValue(final int columnNumber, final ColumnType columnType, final Object value)
+  {
+    final ComplexMetricSerde serde = complexSerdes[columnNumber];
+    Object restored = null;
+    Exception cause = null;
+    try {
+      restored = serde.fromTransferredValue(value);
+    }
+    catch (Exception e) {
+      cause = e;
+    }
+
+    // Some types restore an empty value as null.
+    final boolean isRestored =
+        cause == null && (restored == null || serde.getObjectStrategy().getClazz().isInstance(restored));
+    if (!isRestored) {
+      throw DruidException.forPersona(DruidException.Persona.USER)
+                          .ofCategory(DruidException.Category.UNSUPPORTED)
+                          .build(
+                              cause,
+                              "Column[%s] of type[%s] has a value of class[%s], which resultFormat[%s] cannot write."
+                              + " This happens when sketches are finalized, such as by sqlFinalizeOuterSketches, or"
+                              + " when the native engine returns a complex column whose type cannot be restored from"
+                              + " JSON.",
+                              columnNames.get(columnNumber),
+                              columnType.asTypeString(),
+                              value.getClass().getName(),
+                              ResultFormat.FRAMES
+                          );
+    }
+    return restored;
   }
 
   /**

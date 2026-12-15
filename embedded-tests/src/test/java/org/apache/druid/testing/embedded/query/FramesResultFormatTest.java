@@ -28,9 +28,11 @@ import org.apache.datasketches.quantiles.DoublesSketch;
 import org.apache.datasketches.tuple.arrayofdoubles.ArrayOfDoublesSketch;
 import org.apache.druid.collections.SerializablePair;
 import org.apache.druid.common.utils.IdUtils;
+import org.apache.druid.data.input.impl.DimensionsSpec;
 import org.apache.druid.guice.BloomFilterExtensionModule;
 import org.apache.druid.hll.HyperLogLogCollector;
 import org.apache.druid.indexing.common.task.IndexTask;
+import org.apache.druid.indexing.common.task.TaskBuilder;
 import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.java.util.common.URIs;
@@ -67,6 +69,7 @@ import org.apache.druid.query.aggregation.tdigestsketch.TDigestSketchModule;
 import org.apache.druid.query.aggregation.variance.VarianceAggregatorCollector;
 import org.apache.druid.query.aggregation.variance.VarianceAggregatorFactory;
 import org.apache.druid.query.filter.BloomKFilter;
+import org.apache.druid.segment.NestedDataColumnSchema;
 import org.apache.druid.segment.nested.StructuredData;
 import org.apache.druid.sql.http.FramesTestUtil;
 import org.apache.druid.sql.http.ResultFormat;
@@ -82,6 +85,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.ws.rs.core.MediaType;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -97,6 +101,13 @@ public class FramesResultFormatTest extends QueryTestBase
    */
   private static final int NUM_ROWS = 10;
   private static final int NUM_ITEMS = 9;
+  private static final List<String> JSON_VALUES = List.of(
+      """
+      {"user": {"name": "a", "tags": ["x", "y"], "address": {"zip": 123}}, "score": 1.5, "active": true}""",
+      """
+      {"items": [{"id": 1, "price": 2.5}, {"id": 2, "price": null}], "big": 9007199254740993}""",
+      "null"
+  );
   private static final double MIN_VALUE = 11;
   private static final double MAX_VALUE = 1100;
 
@@ -105,6 +116,10 @@ public class FramesResultFormatTest extends QueryTestBase
    * Datasource with the same rows, but with complex metrics.
    */
   private String complexDataSource;
+  /**
+   * Datasource with {@link #JSON_VALUES} in a nested column.
+   */
+  private String jsonDataSource;
 
   @Override
   protected EmbeddedDruidCluster createCluster()
@@ -136,16 +151,43 @@ public class FramesResultFormatTest extends QueryTestBase
     jsonMapper = overlord.bindings().jsonMapper();
     dataSource = ingestBasicData();
     complexDataSource = ingestComplexMetrics();
+    jsonDataSource = ingestJson();
+  }
+
+  private String ingestJson()
+  {
+    final StringBuilder rows = new StringBuilder();
+    for (int i = 0; i < JSON_VALUES.size(); i++) {
+      rows.append(StringUtils.format("{\"time\": \"2025-06-01T0%d:00:00Z\", \"j\": %s}\n", i, JSON_VALUES.get(i).trim()));
+    }
+    return ingest(
+        TaskBuilder.ofTypeIndex()
+                   .isoTimestampColumn("time")
+                   .jsonInputFormat()
+                   .inlineInputSourceWithData(rows.toString())
+                   .segmentGranularity("DAY")
+                   .dataSchema(
+                       schema -> schema.withDimensions(new DimensionsSpec(List.of(new NestedDataColumnSchema("j", 5))))
+                   )
+    );
+  }
+
+  private String ingest(final TaskBuilder.Index taskBuilder)
+  {
+    final String name = EmbeddedClusterApis.createTestDatasourceName();
+    final String taskId = IdUtils.getRandomId();
+    final IndexTask task = taskBuilder.dataSource(name).withId(taskId);
+    cluster.callApi().onLeaderOverlord(o -> o.runTask(taskId, task));
+    cluster.callApi().waitForTaskToSucceed(taskId, overlord);
+    cluster.callApi().waitForAllSegmentsToBeQueryable(name, coordinator, 100_000L);
+    return name;
   }
 
   private String ingestComplexMetrics()
   {
-    final String name = EmbeddedClusterApis.createTestDatasourceName();
-    final String taskId = IdUtils.getRandomId();
-    final IndexTask task =
+    return ingest(
         MoreResources.Task.BASIC_INDEX
             .get()
-            .dataSource(name)
             .dimensions("item")
             .metricAggregates(
                 new HyperUniquesAggregatorFactory("hyperUnique", "item"),
@@ -169,11 +211,7 @@ public class FramesResultFormatTest extends QueryTestBase
                 new DoubleLastAggregatorFactory("doubleLast", "value", null),
                 new FloatLastAggregatorFactory("floatLast", "value", null)
             )
-            .withId(taskId);
-    cluster.callApi().onLeaderOverlord(o -> o.runTask(taskId, task));
-    cluster.callApi().waitForTaskToSucceed(taskId, overlord);
-    cluster.callApi().waitForAllSegmentsToBeQueryable(name, coordinator, 100_000L);
-    return name;
+    );
   }
 
   /**
@@ -351,6 +389,11 @@ public class FramesResultFormatTest extends QueryTestBase
     );
   }
 
+  private static Stream<Arguments> columnArguments()
+  {
+    return Stream.of("native", "msq-dart").flatMap(engine -> columnCases().stream().map(c -> Arguments.of(engine, c)));
+  }
+
   private static Stream<Arguments> aggregationArguments()
   {
     // Dart workers cannot write bloom filters, whatever the result format.
@@ -408,26 +451,39 @@ public class FramesResultFormatTest extends QueryTestBase
   }
 
   @ParameterizedTest
-  @MethodSource("columnCases")
-  public void testComplexColumnWithDart(final ComplexCase complexCase) throws Exception
+  @MethodSource("columnArguments")
+  public void testComplexColumn(final String engine, final ComplexCase complexCase) throws Exception
   {
+    // With the native engine, data servers send these values to the Broker as Smile, and the writer restores them.
     final FramesTestUtil.Response response = query(
         "SELECT \"" + complexCase.expression + "\" AS c FROM " + complexDataSource + " WHERE item = 'toys'",
-        Map.of("engine", "msq-dart")
+        Map.of("engine", engine)
     );
     assertComplexValue(complexCase, response);
   }
 
   @ParameterizedTest
-  @MethodSource("columnCases")
-  public void testComplexColumnWithNativeIsAnError(final ComplexCase complexCase) throws Exception
+  @ValueSource(strings = {"native", "msq-dart"})
+  public void testJsonColumn(final String engine) throws Exception
   {
-    // Data servers send these values to the Broker as JSON, so the Broker does not have the objects.
-    final BytesFullResponseHolder response = post(
-        "SELECT \"" + complexCase.expression + "\" AS c FROM " + complexDataSource + " WHERE item = 'toys'",
-        Map.of("engine", "native")
+    final FramesTestUtil.Response response = query(
+        "SELECT j FROM " + jsonDataSource + " ORDER BY __time",
+        Map.of("engine", engine)
     );
-    assertUnsupported(response, "Column[c] of type[" + complexCase.type + "] has a value of class[");
+    Assertions.assertEquals(
+        List.of(ImmutableMap.of("name", "j", "type", "COMPLEX<json>", "sqlType", "OTHER")),
+        response.getHeader().get("columns")
+    );
+
+    final List<Object> actual = new ArrayList<>();
+    for (final List<Object> row : response.getRows()) {
+      actual.add(jsonMapper.readTree(jsonMapper.writeValueAsBytes(StructuredData.unwrap(row.get(0)))));
+    }
+    final List<Object> expected = new ArrayList<>();
+    for (final String json : JSON_VALUES) {
+      expected.add(jsonMapper.readTree(json));
+    }
+    Assertions.assertEquals(expected, actual);
   }
 
   private static void assertComplexValue(final ComplexCase complexCase, final FramesTestUtil.Response response)
