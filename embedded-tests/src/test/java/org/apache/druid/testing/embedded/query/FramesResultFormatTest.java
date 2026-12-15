@@ -46,6 +46,12 @@ import org.apache.druid.query.aggregation.datasketches.quantiles.DoublesSketchMo
 import org.apache.druid.query.aggregation.datasketches.theta.SketchHolder;
 import org.apache.druid.query.aggregation.datasketches.theta.SketchModule;
 import org.apache.druid.query.aggregation.datasketches.tuple.ArrayOfDoublesSketchModule;
+import org.apache.druid.query.aggregation.exact.count.bitmap32.Bitmap32ExactCountBuildAggregatorFactory;
+import org.apache.druid.query.aggregation.exact.count.bitmap32.Bitmap32ExactCountModule;
+import org.apache.druid.query.aggregation.exact.count.bitmap32.RoaringBitmap32Counter;
+import org.apache.druid.query.aggregation.exact.count.bitmap64.Bitmap64ExactCountBuildAggregatorFactory;
+import org.apache.druid.query.aggregation.exact.count.bitmap64.Bitmap64ExactCountModule;
+import org.apache.druid.query.aggregation.exact.count.bitmap64.RoaringBitmap64Counter;
 import org.apache.druid.query.aggregation.firstlast.last.DoubleLastAggregatorFactory;
 import org.apache.druid.query.aggregation.firstlast.last.FloatLastAggregatorFactory;
 import org.apache.druid.query.aggregation.firstlast.last.LongLastAggregatorFactory;
@@ -112,6 +118,8 @@ public class FramesResultFormatTest extends QueryTestBase
                 .addExtensions(
                     ApproximateHistogramDruidModule.class,
                     ArrayOfDoublesSketchModule.class,
+                    Bitmap32ExactCountModule.class,
+                    Bitmap64ExactCountModule.class,
                     BloomFilterExtensionModule.class,
                     DoublesSketchModule.class,
                     DruidStatsModule.class,
@@ -141,6 +149,8 @@ public class FramesResultFormatTest extends QueryTestBase
             .dimensions("item")
             .metricAggregates(
                 new HyperUniquesAggregatorFactory("hyperUnique", "item"),
+                new Bitmap32ExactCountBuildAggregatorFactory("bitmap32", "value"),
+                new Bitmap64ExactCountBuildAggregatorFactory("bitmap64", "value"),
                 new VarianceAggregatorFactory("variance", "value", null, "double"),
                 new ApproximateHistogramAggregatorFactory("approximateHistogram", "value", null, null, null, null, true),
                 new FixedBucketsHistogramAggregatorFactory(
@@ -255,6 +265,30 @@ public class FramesResultFormatTest extends QueryTestBase
             )
         ),
         new ComplexCase(
+            "bitmap32",
+            "COMPLEX<Bitmap32ExactCount>",
+            value -> {
+              final RoaringBitmap32Counter expected = new RoaringBitmap32Counter();
+              expected.add(101);
+              Assertions.assertEquals(
+                  expected.toByteBuffer(),
+                  Assertions.assertInstanceOf(RoaringBitmap32Counter.class, value).toByteBuffer()
+              );
+            }
+        ),
+        new ComplexCase(
+            "bitmap64",
+            "COMPLEX<Bitmap64ExactCount>",
+            value -> {
+              final RoaringBitmap64Counter expected = new RoaringBitmap64Counter();
+              expected.add(101);
+              Assertions.assertEquals(
+                  expected.toByteBuffer(),
+                  Assertions.assertInstanceOf(RoaringBitmap64Counter.class, value).toByteBuffer()
+              );
+            }
+        ),
+        new ComplexCase(
             "variance",
             "COMPLEX<variance>",
             value -> {
@@ -347,6 +381,30 @@ public class FramesResultFormatTest extends QueryTestBase
     );
     Assertions.assertEquals(1, response.getRows().size());
     complexCase.check.accept(response.getRows().get(0).get(1));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"native", "msq-dart"})
+  public void testBitmapExactCount(final String engine) throws Exception
+  {
+    // These functions build bitmaps, or merge stored ones, but SQL returns only the count.
+    final Map<String, Object> context = Map.of("engine", engine);
+    Assertions.assertEquals(
+        List.of(List.of((long) NUM_ROWS, (long) NUM_ROWS)),
+        query(
+            // The addition keeps the cast, without which the functions reject the string column.
+            "SELECT BITMAP32_EXACT_COUNT(CAST(\"value\" AS BIGINT) + 1), BITMAP64_EXACT_COUNT(CAST(\"value\" AS BIGINT) + 1)"
+            + " FROM %s",
+            context
+        ).getRows()
+    );
+    Assertions.assertEquals(
+        List.of(List.of((long) NUM_ROWS, (long) NUM_ROWS)),
+        query(
+            "SELECT BITMAP32_EXACT_COUNT(bitmap32), BITMAP64_EXACT_COUNT(bitmap64) FROM " + complexDataSource,
+            context
+        ).getRows()
+    );
   }
 
   @ParameterizedTest
