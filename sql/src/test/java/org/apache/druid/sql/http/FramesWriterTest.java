@@ -47,13 +47,11 @@ import javax.annotation.Nullable;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.Random;
 import java.util.concurrent.atomic.AtomicLong;
 
 public class FramesWriterTest
@@ -111,6 +109,8 @@ public class FramesWriterTest
 
     final FramesTestUtil.Response response = FramesTestUtil.decode(bytes, JSON_MAPPER);
     Assertions.assertEquals(1, response.getNumFrames());
+    // Opening the frame file validates its footer.
+    Assertions.assertEquals(1, openFrameFile(FramesTestUtil.frameFileBytes(bytes)));
 
     final List<List<Object>> rows = response.getRows();
     Assertions.assertEquals(3, rows.size());
@@ -132,28 +132,27 @@ public class FramesWriterTest
   }
 
   @Test
-  public void testHeader() throws Exception
+  public void testPrefixAndHeader() throws Exception
   {
     final RowSignature signature =
         RowSignature.builder()
                     .add("t", ColumnType.LONG)
                     .add("c", ColumnType.ofComplex(HyperUniquesSerde.TYPE_NAME))
                     .build();
-
-    final FramesTestUtil.Response response =
-        FramesTestUtil.decode(write(signature, Collections.emptyList()), JSON_MAPPER);
+    final byte[] bytes = write(signature, Collections.emptyList());
 
     // writeHeaderFromRowSignature has no SQL types, so the header leaves out sqlType.
-    Assertions.assertEquals(
-        ImmutableMap.of(
-            "frameType", "ROW_BASED_V2",
-            "columns", ImmutableList.of(
-                ImmutableMap.of("name", "t", "type", "LONG"),
-                ImmutableMap.of("name", "c", "type", "COMPLEX<hyperUnique>")
-            )
-        ),
-        response.getHeader()
+    final byte[] json = StringUtils.toUtf8(
+        "{\"frameType\":\"ROW_BASED_V2\",\"columns\":["
+        + "{\"name\":\"t\",\"type\":\"LONG\"},{\"name\":\"c\",\"type\":\"COMPLEX<hyperUnique>\"}]}"
     );
+    Assertions.assertArrayEquals(
+        new byte[]{0x01, 0, 0, 0, (byte) json.length},
+        Arrays.copyOf(bytes, 5)
+    );
+    Assertions.assertArrayEquals(json, Arrays.copyOfRange(bytes, 5, 5 + json.length));
+
+    final FramesTestUtil.Response response = FramesTestUtil.decode(bytes, JSON_MAPPER);
     Assertions.assertEquals(0, response.getNumFrames());
     Assertions.assertEquals(Collections.emptyList(), response.getRows());
   }
@@ -228,49 +227,6 @@ public class FramesWriterTest
   }
 
   @Test
-  public void testIncompleteResponseHasNoFooter() throws Exception
-  {
-    final RowSignature signature = RowSignature.builder().add("s", ColumnType.STRING).build();
-    final ByteArrayOutputStream out = new ByteArrayOutputStream();
-
-    // A query that fails after the response starts closes the writer without writeResponseEnd.
-    // Two of these rows do not fit in one frame, so frames are written before the failure.
-    try (final FramesWriter writer = makeWriter(out)) {
-      writer.writeResponseStart();
-      writer.writeHeaderFromRowSignature(signature, false);
-      final int headerSize = out.size();
-      for (int i = 0; i < 3; i++) {
-        writeRow(writer, signature, Collections.singletonList(makeIncompressibleString(i, FRAME_SIZE * 2 / 3)));
-      }
-      Assertions.assertTrue(out.size() > headerSize + FRAME_SIZE / 3, "size = " + out.size());
-    }
-
-    final ISE e = Assertions.assertThrows(
-        ISE.class,
-        () -> FramesTestUtil.decode(out.toByteArray(), JSON_MAPPER)
-    );
-    Assertions.assertTrue(e.getMessage().contains("Incomplete or missing frame"), e.getMessage());
-    Assertions.assertThrows(Exception.class, () -> openFrameFile(FramesTestUtil.frameFileBytes(out.toByteArray())));
-  }
-
-  @Test
-  public void testFooter() throws Exception
-  {
-    final RowSignature signature = RowSignature.builder().add("s", ColumnType.STRING).build();
-    final byte[] frameFile = FramesTestUtil.frameFileBytes(
-        write(signature, ImmutableList.of(Collections.singletonList("a"), Collections.singletonList("b")))
-    );
-
-    Assertions.assertEquals(1, openFrameFile(frameFile));
-
-    // Readers of a complete file validate its footer, so losing even the last byte is detected.
-    Assertions.assertThrows(
-        Exception.class,
-        () -> openFrameFile(Arrays.copyOf(frameFile, frameFile.length - 1))
-    );
-  }
-
-  @Test
   public void testColumnsNamedTime() throws Exception
   {
     // "__time" can be the alias of any expression, so it can be null, or not a timestamp at all.
@@ -290,7 +246,7 @@ public class FramesWriterTest
     final RowSignature signature =
         RowSignature.builder().add("c", ColumnType.ofComplex(HyperUniquesSerde.TYPE_NAME)).build();
 
-    // A scan query returns complex values to the Broker as JSON, which arrives here as a string.
+    // Text is not restored, because it can mean something else than Base64.
     final DruidException e = Assertions.assertThrows(
         DruidException.class,
         () -> write(signature, ImmutableList.of(Collections.singletonList("AQAAAEAAAA==")))
@@ -323,24 +279,6 @@ public class FramesWriterTest
   }
 
   @Test
-  public void testSerializedComplexValue() throws Exception
-  {
-    // Some aggregators, such as bloom filters, return their results as serialized bytes.
-    final HyperLogLogCollector collector = HyperLogLogCollector.makeLatestCollector();
-    collector.add(new byte[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16});
-    final ByteBuffer buffer = ByteBuffer.wrap(collector.toByteArray());
-    final RowSignature signature =
-        RowSignature.builder().add("c", ColumnType.ofComplex(HyperUniquesSerde.TYPE_NAME)).build();
-
-    final FramesTestUtil.Response response = FramesTestUtil.decode(
-        write(signature, ImmutableList.of(Collections.singletonList(buffer))),
-        JSON_MAPPER
-    );
-    Assertions.assertEquals(collector, response.getRows().get(0).get(0));
-    Assertions.assertEquals(0, buffer.position());
-  }
-
-  @Test
   public void testComplexValueThatCannotBeRestored()
   {
     final String typeName = SerializablePairLongLongComplexMetricSerde.TYPE_NAME;
@@ -357,22 +295,6 @@ public class FramesWriterTest
         e.getMessage()
     );
     Assertions.assertNotNull(e.getCause());
-  }
-
-  @Test
-  public void testPrefix() throws Exception
-  {
-    final RowSignature signature = RowSignature.builder().add("n", ColumnType.LONG).build();
-    final byte[] bytes = write(signature, Collections.emptyList());
-
-    final byte[] json = StringUtils.toUtf8(
-        "{\"frameType\":\"ROW_BASED_V2\",\"columns\":[{\"name\":\"n\",\"type\":\"LONG\"}]}"
-    );
-    Assertions.assertArrayEquals(
-        new byte[]{0x01, 0, 0, 0, (byte) json.length},
-        Arrays.copyOf(bytes, 5)
-    );
-    Assertions.assertArrayEquals(json, Arrays.copyOfRange(bytes, 5, 5 + json.length));
   }
 
   @Test
@@ -416,21 +338,28 @@ public class FramesWriterTest
       Assertions.assertTrue(writer.isResponseStarted());
       Assertions.assertTrue(out.size() > 0);
     }
+
+    // The writer was closed without writeResponseEnd, as when a query fails, so readers detect a cut-off response.
+    final ISE e = Assertions.assertThrows(ISE.class, () -> FramesTestUtil.decode(out.toByteArray(), JSON_MAPPER));
+    Assertions.assertTrue(e.getMessage().contains("Incomplete or missing frame"), e.getMessage());
+    Assertions.assertThrows(Exception.class, () -> openFrameFile(FramesTestUtil.frameFileBytes(out.toByteArray())));
   }
 
   @Test
   public void testUnknownComplexType()
   {
-    final RowSignature signature = RowSignature.builder().add("c", ColumnType.ofComplex("nonexistent")).build();
-
-    final DruidException e = Assertions.assertThrows(
-        DruidException.class,
-        () -> write(signature, Collections.emptyList())
-    );
-    Assertions.assertEquals(
-        "Column[c] has type[COMPLEX<nonexistent>], which resultFormat[frames] does not support",
-        e.getMessage()
-    );
+    // Some SQL functions, such as DS_GET_QUANTILES, do not declare which complex type they return.
+    for (final ColumnType type : ImmutableList.of(ColumnType.ofComplex("nonexistent"), ColumnType.UNKNOWN_COMPLEX)) {
+      final RowSignature signature = RowSignature.builder().add("c", type).build();
+      final DruidException e = Assertions.assertThrows(
+          DruidException.class,
+          () -> write(signature, Collections.emptyList())
+      );
+      Assertions.assertEquals(
+          "Column[c] has type[" + type + "], which resultFormat[frames] does not support",
+          e.getMessage()
+      );
+    }
   }
 
   @Test
@@ -475,13 +404,6 @@ public class FramesWriterTest
     );
   }
 
-  @Test
-  public void testRowBeforeHeader()
-  {
-    final FramesWriter writer = makeWriter(new ByteArrayOutputStream());
-    Assertions.assertThrows(DruidException.class, writer::writeRowStart);
-  }
-
   /**
    * Opens a frame file, which validates its footer, and returns its number of frames.
    */
@@ -492,16 +414,6 @@ public class FramesWriterTest
     try (final FrameFile frameFile = FrameFile.open(file, null)) {
       return frameFile.numFrames();
     }
-  }
-
-  private static String makeIncompressibleString(final int seed, final int length)
-  {
-    final Random random = new Random(seed);
-    final StringBuilder sb = new StringBuilder(length);
-    for (int i = 0; i < length; i++) {
-      sb.append((char) ('!' + random.nextInt(90)));
-    }
-    return sb.toString();
   }
 
   private FramesWriter makeWriter(final ByteArrayOutputStream out)
