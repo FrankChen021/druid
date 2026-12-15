@@ -24,16 +24,19 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeField;
-import org.apache.calcite.sql.validate.SqlValidatorUtil;
 import org.apache.druid.error.DruidException;
+import org.apache.druid.error.InvalidInput;
 import org.apache.druid.frame.Frame;
 import org.apache.druid.frame.FrameType;
 import org.apache.druid.frame.allocation.ArenaMemoryAllocatorFactory;
+import org.apache.druid.frame.allocation.MemoryAllocatorFactory;
 import org.apache.druid.frame.channel.ByteTracker;
 import org.apache.druid.frame.file.FrameFileWriter;
 import org.apache.druid.frame.write.FrameWriter;
 import org.apache.druid.frame.write.FrameWriterFactory;
 import org.apache.druid.frame.write.FrameWriters;
+import org.apache.druid.frame.write.InvalidFieldException;
+import org.apache.druid.frame.write.InvalidNullByteException;
 import org.apache.druid.frame.write.UnsupportedColumnTypeException;
 import org.apache.druid.query.rowsandcols.serde.WireTransferableContext;
 import org.apache.druid.segment.RowAdapter;
@@ -57,6 +60,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.IntFunction;
 
 /**
  * Writer for {@link ResultFormat#FRAMES}.
@@ -67,6 +71,7 @@ import java.util.Map;
  * {@code name}, Druid {@code type}, and SQL {@code sqlType} of each column.
  * Column names can repeat, as in other result formats, so readers must find columns by position.
  * The frame file ends with a footer, which is missing if the query fails after the response starts.
+ * Nothing is written until the first frame is complete, so a query that fails before that returns a regular error.
  * <p>
  * Values must not be converted to text before reaching this writer; see {@link ResultFormat#isTyped()}.
  */
@@ -98,11 +103,14 @@ public class FramesWriter implements ResultFormat.Writer
   private final FrameType frameType;
   private final int initialFrameSize;
   private final int maxFrameSize;
+  private final IntFunction<MemoryAllocatorFactory> allocatorFactoryMaker;
 
   /**
    * Signature of the frames.
-   * Its column names are made unique, because SQL results can repeat a name, and frame writers find columns by name.
-   * The header has the original names.
+   * Its column names are positional, because frame writers find columns by name, and SQL names are not safe for that:
+   * they can repeat, and {@link RowBasedColumnSelectorFactory} reads any column named {@code __time} as a non-null
+   * timestamp.
+   * The header has the SQL names.
    */
   @Nullable
   private RowSignature signature;
@@ -112,8 +120,20 @@ public class FramesWriter implements ResultFormat.Writer
   private Class<?>[] complexClasses;
   @Nullable
   private RowBasedColumnSelectorFactory<Object[]> columnSelectorFactory;
+  /**
+   * Length and JSON header, to be written before the first frame.
+   */
+  @Nullable
+  private byte[] headerBytes;
+  private boolean responseStarted;
+  /**
+   * Writer for the frame file, or null if the response has not started.
+   */
   @Nullable
   private FrameFileWriter frameFileWriter;
+  /**
+   * Writer for the current frame, or null if the next row starts a new frame.
+   */
   @Nullable
   private FrameWriter frameWriter;
   private int frameSize;
@@ -125,7 +145,7 @@ public class FramesWriter implements ResultFormat.Writer
 
   public FramesWriter(final OutputStream outputStream, final ObjectMapper jsonMapper, final FrameType frameType)
   {
-    this(outputStream, jsonMapper, frameType, FRAME_SIZE, MAX_FRAME_SIZE);
+    this(outputStream, jsonMapper, frameType, FRAME_SIZE, MAX_FRAME_SIZE, ArenaMemoryAllocatorFactory::new);
   }
 
   @VisibleForTesting
@@ -134,7 +154,8 @@ public class FramesWriter implements ResultFormat.Writer
       final ObjectMapper jsonMapper,
       final FrameType frameType,
       final int initialFrameSize,
-      final int maxFrameSize
+      final int maxFrameSize,
+      final IntFunction<MemoryAllocatorFactory> allocatorFactoryMaker
   )
   {
     if (!SUPPORTED_FRAME_TYPES.contains(frameType)) {
@@ -146,6 +167,7 @@ public class FramesWriter implements ResultFormat.Writer
     this.frameType = frameType;
     this.initialFrameSize = initialFrameSize;
     this.maxFrameSize = maxFrameSize;
+    this.allocatorFactoryMaker = allocatorFactoryMaker;
     this.frameSize = initialFrameSize;
   }
 
@@ -208,10 +230,15 @@ public class FramesWriter implements ResultFormat.Writer
       throw DruidException.defensive("Expected [%d] fields, got [%d]", currentRow.length, currentField);
     }
 
-    while (!frameWriter.addSelection()) {
+    if (frameWriter == null) {
+      frameWriter = newFrameWriter();
+    }
+
+    while (!addRow()) {
       if (frameWriter.getNumRows() > 0) {
         // The frame is full: write it, and add the row to a new frame.
         writeFrame();
+        frameWriter = newFrameWriter();
       } else if (frameSize < maxFrameSize) {
         // The row does not fit in an empty frame: retry with a larger one.
         frameSize = (int) Math.min(maxFrameSize, frameSize * 2L);
@@ -232,17 +259,26 @@ public class FramesWriter implements ResultFormat.Writer
   @Override
   public void writeResponseEnd() throws IOException
   {
-    if (frameFileWriter == null) {
+    if (headerBytes == null) {
       throw DruidException.defensive("Header must be written before the end of the response");
     }
 
-    if (frameWriter.getNumRows() > 0) {
+    if (frameWriter != null && frameWriter.getNumRows() > 0) {
       writeFrame();
     }
+
+    // Starts the response if there are no rows.
+    startResponse();
 
     // Closing the frame file writes its footer, which marks the response as complete.
     frameFileWriter.close();
     finished = true;
+  }
+
+  @Override
+  public boolean isResponseStarted()
+  {
+    return responseStarted;
   }
 
   @Override
@@ -271,10 +307,9 @@ public class FramesWriter implements ResultFormat.Writer
       throw DruidException.defensive("Header already written");
     }
 
-    final List<String> uniqueNames = SqlValidatorUtil.uniquify(columnNames, true);
     final RowSignature.Builder signatureBuilder = RowSignature.builder();
     for (int i = 0; i < columnNames.size(); i++) {
-      signatureBuilder.add(uniqueNames.get(i), columnTypes.get(i));
+      signatureBuilder.add("c" + i, columnTypes.get(i));
     }
     final RowSignature signature = signatureBuilder.build();
     this.signature = signature;
@@ -316,23 +351,73 @@ public class FramesWriter implements ResultFormat.Writer
     header.put("formatVersion", FORMAT_VERSION);
     header.put("frameType", frameType);
     header.put("columns", columns);
-    final byte[] headerBytes = jsonMapper.writeValueAsBytes(header);
-    outputStream.write(ByteBuffer.allocate(Integer.BYTES).putInt(headerBytes.length).array());
-    outputStream.write(headerBytes);
+    final byte[] jsonBytes = jsonMapper.writeValueAsBytes(header);
+    this.headerBytes = ByteBuffer.allocate(Integer.BYTES + jsonBytes.length)
+                                 .putInt(jsonBytes.length)
+                                 .put(jsonBytes)
+                                 .array();
+  }
 
-    this.frameFileWriter = FrameFileWriter.open(
-        Channels.newChannel(outputStream),
-        null,
-        ByteTracker.unboundedTracker(),
-        WIRE_TRANSFERABLE_CONTEXT
-    );
+  /**
+   * Writes the header and opens the frame file, if that has not happened yet.
+   */
+  private void startResponse() throws IOException
+  {
+    if (frameFileWriter == null) {
+      responseStarted = true;
+      outputStream.write(headerBytes);
+      frameFileWriter = FrameFileWriter.open(
+          Channels.newChannel(outputStream),
+          null,
+          ByteTracker.unboundedTracker(),
+          WIRE_TRANSFERABLE_CONTEXT
+      );
+    }
+  }
+
+  /**
+   * Adds the current row to the current frame, and returns whether it fits.
+   */
+  private boolean addRow()
+  {
+    try {
+      return frameWriter.addSelection();
+    }
+    catch (InvalidNullByteException e) {
+      throw InvalidInput.exception(
+          e,
+          "Column[%s] has a string with a NUL character (U+0000), which resultFormat[%s] cannot store. Remove the"
+          + " character in the query, or use another resultFormat.",
+          getSqlColumnName(e.getColumn()),
+          ResultFormat.FRAMES
+      );
+    }
+    catch (InvalidFieldException e) {
+      throw DruidException.forPersona(DruidException.Persona.USER)
+                          .ofCategory(DruidException.Category.RUNTIME_FAILURE)
+                          .build(
+                              e,
+                              "Cannot write column[%s] in resultFormat[%s]: %s",
+                              getSqlColumnName(e.getColumn()),
+                              ResultFormat.FRAMES,
+                              e.getErrorMsg()
+                          );
+    }
+  }
+
+  /**
+   * Returns the SQL name of a column of {@link #signature}.
+   */
+  private String getSqlColumnName(final String frameColumnName)
+  {
+    return columnNames.get(signature.indexOf(frameColumnName));
   }
 
   private FrameWriter newFrameWriter()
   {
     final FrameWriterFactory frameWriterFactory = FrameWriters.makeFrameWriterFactory(
         frameType,
-        new ArenaMemoryAllocatorFactory(frameSize),
+        allocatorFactoryMaker.apply(frameSize),
         signature,
         Collections.emptyList(),
         false
@@ -347,20 +432,25 @@ public class FramesWriter implements ResultFormat.Writer
                           .build(
                               e,
                               "Column[%s] has type[%s], which resultFormat[%s] does not support",
-                              e.getColumnName(),
+                              getSqlColumnName(e.getColumnName()),
                               e.getColumnType(),
                               ResultFormat.FRAMES
                           );
     }
   }
 
+  /**
+   * Writes the current frame.
+   * Does not create the next one, since creating a frame writer allocates its whole arena.
+   */
   private void writeFrame() throws IOException
   {
+    startResponse();
     final Frame frame = Frame.wrap(frameWriter.toByteArray());
     frameFileWriter.write(frame.asRAC(), FrameFileWriter.NO_PARTITION);
     frameWriter.close();
+    frameWriter = null;
     frameSize = initialFrameSize;
-    frameWriter = newFrameWriter();
   }
 
   /**
@@ -409,7 +499,10 @@ public class FramesWriter implements ResultFormat.Writer
         if (value instanceof Boolean) {
           return (Boolean) value ? 1L : 0L;
         }
-        return value;
+        return checkNumber(columnNumber, columnType, value);
+      case FLOAT:
+      case DOUBLE:
+        return checkNumber(columnNumber, columnType, value);
       case ARRAY:
         if (value instanceof List) {
           return ((List<?>) value).toArray();
@@ -425,8 +518,9 @@ public class FramesWriter implements ResultFormat.Writer
                               .ofCategory(DruidException.Category.UNSUPPORTED)
                               .build(
                                   "Column[%s] of type[%s] has a value of class[%s], which resultFormat[%s] cannot"
-                                  + " write. Complex values must reach the Broker as objects, such as the results"
-                                  + " of aggregations.",
+                                  + " write. This happens when the native engine returns a complex column without"
+                                  + " aggregating it, or when sketches are finalized, such as by"
+                                  + " sqlFinalizeOuterSketches.",
                                   columnNames.get(columnNumber),
                                   columnType.asTypeString(),
                                   value.getClass().getName(),
@@ -437,5 +531,27 @@ public class FramesWriter implements ResultFormat.Writer
       default:
         return value;
     }
+  }
+
+  /**
+   * Returns a value of a numeric column.
+   * Throws if it is not a number, because frame writers would silently store it as null.
+   */
+  private Object checkNumber(final int columnNumber, final ColumnType columnType, final Object value)
+  {
+    if (value instanceof Number) {
+      return value;
+    }
+
+    throw DruidException.forPersona(DruidException.Persona.USER)
+                        .ofCategory(DruidException.Category.UNSUPPORTED)
+                        .build(
+                            "Column[%s] of type[%s] has a value of class[%s], which resultFormat[%s] cannot write."
+                            + " This happens when aggregations are not finalized, such as by finalizeAggregations.",
+                            columnNames.get(columnNumber),
+                            columnType.asTypeString(),
+                            value.getClass().getName(),
+                            ResultFormat.FRAMES
+                        );
   }
 }

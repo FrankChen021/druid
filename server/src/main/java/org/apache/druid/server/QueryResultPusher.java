@@ -301,12 +301,13 @@ public abstract class QueryResultPusher
   private Response handleDruidException(ResultsWriter resultsWriter, DruidException e)
   {
     incrementQueryCounterForException(counter, e);
+    trailerFields.put(QueryResource.RESPONSE_COMPLETE_TRAILER_HEADER, "false");
 
     if (resultsWriter != null) {
       final long bytesWritten = accumulator != null ? accumulator.getNumBytesSent() : 0;
       resultsWriter.recordFailure(e, bytesWritten);
 
-      if (accumulator != null && accumulator.isInitialized()) {
+      if (accumulator != null && accumulator.isResponseStarted()) {
         // We already started sending a response when we got the error message.  In this case we write the exception
         // message as a row, assuming the caller (SqlResource, QueryResource or a custom endpoint) would be able to
         // parse it and throw an exception on their side. It's assumed that if the caller is setting the
@@ -327,7 +328,6 @@ public abstract class QueryResultPusher
           }
         }
         trailerFields.put(QueryResource.ERROR_MESSAGE_TRAILER_HEADER, e.getMessage());
-        trailerFields.put(QueryResource.RESPONSE_COMPLETE_TRAILER_HEADER, "false");
         return null;
       }
     }
@@ -347,7 +347,7 @@ public abstract class QueryResultPusher
       }
 
       response.setStatus(e.getStatusCode());
-      response.setHeader("Content-Type", errorContentType.toString());
+      response.setContentType(errorContentType.toString());
       try (ServletOutputStream out = response.getOutputStream()) {
         writeException(e, out);
       }
@@ -456,6 +456,16 @@ public abstract class QueryResultPusher
      * End of the response. Must allow the user to know that they have read all data successfully.
      */
     void writeResponseEnd() throws IOException;
+
+    /**
+     * Whether the response may have started, so an error can no longer replace it.
+     * Writers that hold back the start of the response can return false until they write something.
+     * Errors until then are reported like errors that happen before the first row.
+     */
+    default boolean isResponseStarted()
+    {
+      return true;
+    }
   }
 
   public class StreamingHttpResponseAccumulator implements Accumulator<Response, Object>, Closeable
@@ -482,9 +492,12 @@ public abstract class QueryResultPusher
       return out == null ? 0 : out.getCount();
     }
 
-    public boolean isInitialized()
+    /**
+     * Whether the response may have started; see {@link Writer#isResponseStarted()}.
+     */
+    public boolean isResponseStarted()
     {
-      return initialized;
+      return initialized && writer.isResponseStarted();
     }
 
     /**

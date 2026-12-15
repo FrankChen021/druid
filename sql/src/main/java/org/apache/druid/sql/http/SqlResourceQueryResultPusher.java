@@ -153,6 +153,12 @@ class SqlResourceQueryResultPusher extends QueryResultPusher
           }
 
           @Override
+          public boolean isResponseStarted()
+          {
+            return writer.isResponseStarted();
+          }
+
+          @Override
           public void close() throws IOException
           {
             writer.close();

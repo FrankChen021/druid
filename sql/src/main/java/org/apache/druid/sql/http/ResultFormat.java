@@ -25,6 +25,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.segment.column.RowSignature;
+import org.apache.druid.server.QueryResultPusher;
 
 import javax.annotation.Nullable;
 import javax.ws.rs.core.MediaType;
@@ -208,6 +209,14 @@ public enum ResultFormat
      * End of the response. Must allow the user to know that they have read all data successfully.
      */
     void writeResponseEnd() throws IOException;
+
+    /**
+     * Whether the response may have started; see {@link QueryResultPusher.Writer#isResponseStarted()}.
+     */
+    default boolean isResponseStarted()
+    {
+      return true;
+    }
   }
 
   @JsonCreator

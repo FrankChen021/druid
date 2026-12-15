@@ -21,7 +21,6 @@ package org.apache.druid.sql.http;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.apache.calcite.sql.validate.SqlValidatorUtil;
 import org.apache.druid.frame.Frame;
 import org.apache.druid.frame.channel.ReadableByteChunksFrameChannel;
 import org.apache.druid.frame.read.FrameReader;
@@ -51,19 +50,16 @@ public class FramesTestUtil
   public static class Response
   {
     private final Map<String, Object> header;
-    private final RowSignature signature;
     private final List<List<Object>> rows;
     private final int numFrames;
 
     private Response(
         final Map<String, Object> header,
-        final RowSignature signature,
         final List<List<Object>> rows,
         final int numFrames
     )
     {
       this.header = header;
-      this.signature = signature;
       this.rows = rows;
       this.numFrames = numFrames;
     }
@@ -71,11 +67,6 @@ public class FramesTestUtil
     public Map<String, Object> getHeader()
     {
       return header;
-    }
-
-    public RowSignature getSignature()
-    {
-      return signature;
     }
 
     public List<List<Object>> getRows()
@@ -90,8 +81,17 @@ public class FramesTestUtil
   }
 
   /**
+   * Returns the frame file of a response, which is everything after the header.
+   */
+  public static byte[] frameFileBytes(final byte[] bytes)
+  {
+    return Arrays.copyOfRange(bytes, Integer.BYTES + ByteBuffer.wrap(bytes).getInt(), bytes.length);
+  }
+
+  /**
    * Decodes a complete response.
-   * Throws if the frame stream is truncated, which includes a missing footer.
+   * Throws if the frame stream ends before its end-of-frames marker.
+   * Does not validate the footer after the marker; see {@link #frameFileBytes} for that.
    */
   public static Response decode(final byte[] bytes, final ObjectMapper jsonMapper) throws Exception
   {
@@ -103,20 +103,15 @@ public class FramesTestUtil
 
     @SuppressWarnings("unchecked")
     final List<Map<String, Object>> columns = (List<Map<String, Object>>) header.get("columns");
-    // Column names can repeat, so make them unique before reading frames, which find columns by name.
-    final List<String> names = new ArrayList<>();
-    for (final Map<String, Object> column : columns) {
-      names.add((String) column.get("name"));
-    }
-    final List<String> uniqueNames = SqlValidatorUtil.uniquify(names, true);
+    // Column names can repeat, so read frames, which find columns by name, with positional names.
     final RowSignature.Builder signatureBuilder = RowSignature.builder();
     for (int i = 0; i < columns.size(); i++) {
-      signatureBuilder.add(uniqueNames.get(i), ColumnType.fromString((String) columns.get(i).get("type")));
+      signatureBuilder.add("c" + i, ColumnType.fromString((String) columns.get(i).get("type")));
     }
     final RowSignature signature = signatureBuilder.build();
 
     final ReadableByteChunksFrameChannel channel = ReadableByteChunksFrameChannel.create("test", false, null);
-    channel.addChunk(Arrays.copyOfRange(bytes, Integer.BYTES + headerLength, bytes.length));
+    channel.addChunk(frameFileBytes(bytes));
     channel.doneWriting();
 
     final FrameReader frameReader = FrameReader.create(signature);
@@ -129,6 +124,6 @@ public class FramesTestUtil
       numFrames++;
     }
     channel.close();
-    return new Response(header, signature, rows, numFrames);
+    return new Response(header, rows, numFrames);
   }
 }
