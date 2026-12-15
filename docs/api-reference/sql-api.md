@@ -88,6 +88,7 @@ The request body takes the following properties:
      The [SQL statements API](#query-from-deep-storage), the SQL task API, and exports don't support it.
      Other than `COMPLEX<json>`, complex values must reach the Broker as objects, such as the results of aggregations.
      Selecting such a complex column without aggregating it with the `native` engine fails, and so does finalizing sketches with `sqlFinalizeOuterSketches`.
+     `DS_TUPLE_DOUBLES` fails too, because it returns an estimate rather than a sketch. To get the sketch, combine it with `DS_TUPLE_DOUBLES_UNION`.
      Strings can't contain the null character (`U+0000`), and each row must fit in 64 MiB.
 
 * `frameType`: For the `frames` result format only, the type of frames to return. The only supported value is `ROW_BASED_V2`, which is the default.

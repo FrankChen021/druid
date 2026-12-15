@@ -20,7 +20,17 @@
 package org.apache.druid.testing.embedded.query;
 
 import com.google.common.collect.ImmutableMap;
+import com.tdunning.math.stats.MergingDigest;
 import io.netty.handler.codec.http.HttpMethod;
+import org.apache.datasketches.kll.KllDoublesSketch;
+import org.apache.datasketches.kll.KllFloatsSketch;
+import org.apache.datasketches.quantiles.DoublesSketch;
+import org.apache.datasketches.tuple.arrayofdoubles.ArrayOfDoublesSketch;
+import org.apache.druid.collections.SerializablePair;
+import org.apache.druid.common.utils.IdUtils;
+import org.apache.druid.guice.BloomFilterExtensionModule;
+import org.apache.druid.hll.HyperLogLogCollector;
+import org.apache.druid.indexing.common.task.IndexTask;
 import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.java.util.common.URIs;
@@ -29,25 +39,66 @@ import org.apache.druid.java.util.http.client.response.BytesFullResponseHandler;
 import org.apache.druid.java.util.http.client.response.BytesFullResponseHolder;
 import org.apache.druid.query.aggregation.datasketches.hll.HllSketchHolder;
 import org.apache.druid.query.aggregation.datasketches.hll.HllSketchModule;
+import org.apache.druid.query.aggregation.datasketches.kll.KllDoublesSketchAggregatorFactory;
+import org.apache.druid.query.aggregation.datasketches.kll.KllFloatsSketchAggregatorFactory;
+import org.apache.druid.query.aggregation.datasketches.kll.KllSketchModule;
+import org.apache.druid.query.aggregation.datasketches.quantiles.DoublesSketchModule;
+import org.apache.druid.query.aggregation.datasketches.theta.SketchHolder;
+import org.apache.druid.query.aggregation.datasketches.theta.SketchModule;
+import org.apache.druid.query.aggregation.datasketches.tuple.ArrayOfDoublesSketchModule;
+import org.apache.druid.query.aggregation.firstlast.last.DoubleLastAggregatorFactory;
+import org.apache.druid.query.aggregation.firstlast.last.FloatLastAggregatorFactory;
+import org.apache.druid.query.aggregation.firstlast.last.LongLastAggregatorFactory;
+import org.apache.druid.query.aggregation.firstlast.last.StringLastAggregatorFactory;
+import org.apache.druid.query.aggregation.histogram.ApproximateHistogram;
+import org.apache.druid.query.aggregation.histogram.ApproximateHistogramAggregatorFactory;
+import org.apache.druid.query.aggregation.histogram.ApproximateHistogramDruidModule;
+import org.apache.druid.query.aggregation.histogram.FixedBucketsHistogram;
+import org.apache.druid.query.aggregation.histogram.FixedBucketsHistogramAggregatorFactory;
+import org.apache.druid.query.aggregation.hyperloglog.HyperUniquesAggregatorFactory;
+import org.apache.druid.query.aggregation.stats.DruidStatsModule;
+import org.apache.druid.query.aggregation.tdigestsketch.TDigestSketchModule;
+import org.apache.druid.query.aggregation.variance.VarianceAggregatorCollector;
+import org.apache.druid.query.aggregation.variance.VarianceAggregatorFactory;
+import org.apache.druid.query.filter.BloomKFilter;
 import org.apache.druid.segment.nested.StructuredData;
 import org.apache.druid.sql.http.FramesTestUtil;
 import org.apache.druid.sql.http.ResultFormat;
+import org.apache.druid.testing.embedded.EmbeddedClusterApis;
 import org.apache.druid.testing.embedded.EmbeddedDruidCluster;
+import org.apache.druid.testing.embedded.indexing.MoreResources;
+import org.apache.druid.testing.embedded.indexing.Resources;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.ws.rs.core.MediaType;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 /**
  * Tests that values from data servers reach SQL clients intact in {@link ResultFormat#FRAMES}.
  */
 public class FramesResultFormatTest extends QueryTestBase
 {
+  /**
+   * Number of rows, and of items, in {@link Resources.InlineData#CSV_10_DAYS}.
+   */
+  private static final int NUM_ROWS = 10;
+  private static final int NUM_ITEMS = 9;
+  private static final double MIN_VALUE = 11;
+  private static final double MAX_VALUE = 1100;
+
   private String dataSource;
+  /**
+   * Datasource with the same rows, but with complex metrics.
+   */
+  private String complexDataSource;
 
   @Override
   protected EmbeddedDruidCluster createCluster()
@@ -58,7 +109,17 @@ public class FramesResultFormatTest extends QueryTestBase
           .addProperty("druid.query.default.context.maxConcurrentStages", "1");
     return super.createCluster()
                 .addCommonProperty("druid.msq.dart.enabled", "true")
-                .addExtension(HllSketchModule.class);
+                .addExtensions(
+                    ApproximateHistogramDruidModule.class,
+                    ArrayOfDoublesSketchModule.class,
+                    BloomFilterExtensionModule.class,
+                    DoublesSketchModule.class,
+                    DruidStatsModule.class,
+                    HllSketchModule.class,
+                    KllSketchModule.class,
+                    SketchModule.class,
+                    TDigestSketchModule.class
+                );
   }
 
   @Override
@@ -66,41 +127,271 @@ public class FramesResultFormatTest extends QueryTestBase
   {
     jsonMapper = overlord.bindings().jsonMapper();
     dataSource = ingestBasicData();
+    complexDataSource = ingestComplexMetrics();
+  }
+
+  private String ingestComplexMetrics()
+  {
+    final String name = EmbeddedClusterApis.createTestDatasourceName();
+    final String taskId = IdUtils.getRandomId();
+    final IndexTask task =
+        MoreResources.Task.BASIC_INDEX
+            .get()
+            .dataSource(name)
+            .dimensions("item")
+            .metricAggregates(
+                new HyperUniquesAggregatorFactory("hyperUnique", "item"),
+                new VarianceAggregatorFactory("variance", "value", null, "double"),
+                new ApproximateHistogramAggregatorFactory("approximateHistogram", "value", null, null, null, null, true),
+                new FixedBucketsHistogramAggregatorFactory(
+                    "fixedBucketsHistogram",
+                    "value",
+                    10,
+                    0,
+                    2000,
+                    FixedBucketsHistogram.OutlierHandlingMode.OVERFLOW,
+                    true
+                ),
+                new KllDoublesSketchAggregatorFactory("kllDoubles", "value", null, null),
+                new KllFloatsSketchAggregatorFactory("kllFloats", "value", null, null),
+                new StringLastAggregatorFactory("stringLast", "item", null, 1024),
+                new LongLastAggregatorFactory("longLast", "value", null),
+                new DoubleLastAggregatorFactory("doubleLast", "value", null),
+                new FloatLastAggregatorFactory("floatLast", "value", null)
+            )
+            .withId(taskId);
+    cluster.callApi().onLeaderOverlord(o -> o.runTask(taskId, task));
+    cluster.callApi().waitForTaskToSucceed(taskId, overlord);
+    cluster.callApi().waitForAllSegmentsToBeQueryable(name, coordinator, 100_000L);
+    return name;
+  }
+
+  /**
+   * A SQL expression that returns a complex value, its Druid type, and a check of the decoded value.
+   */
+  private record ComplexCase(String expression, String type, Consumer<Object> check)
+  {
+    @Override
+    public String toString()
+    {
+      return expression;
+    }
+  }
+
+  /**
+   * Every SQL aggregation of the loaded extensions that returns a complex value.
+   */
+  private static List<ComplexCase> aggregationCases()
+  {
+    return List.of(
+        new ComplexCase(
+            "DS_HLL(item)",
+            "COMPLEX<HLLSketch>",
+            value -> Assertions.assertEquals(NUM_ITEMS, estimate(value), 0.01)
+        ),
+        new ComplexCase(
+            "DS_THETA(item, 1024)",
+            "COMPLEX<thetaSketch>",
+            value -> Assertions.assertEquals(
+                NUM_ITEMS,
+                Assertions.assertInstanceOf(SketchHolder.class, value).getEstimate()
+            )
+        ),
+        new ComplexCase(
+            "DS_QUANTILES_SKETCH(CAST(\"value\" AS DOUBLE))",
+            "COMPLEX<quantilesDoublesSketch>",
+            value -> {
+              final DoublesSketch sketch = Assertions.assertInstanceOf(DoublesSketch.class, value);
+              Assertions.assertEquals(NUM_ROWS, sketch.getN());
+              Assertions.assertEquals(MIN_VALUE, sketch.getMinItem());
+              Assertions.assertEquals(MAX_VALUE, sketch.getMaxItem());
+            }
+        ),
+        new ComplexCase(
+            // Without the union, DS_TUPLE_DOUBLES returns an estimate rather than a sketch.
+            "DS_TUPLE_DOUBLES_UNION("
+            + "DS_TUPLE_DOUBLES(item, CAST(\"value\" AS DOUBLE), 1024), DS_TUPLE_DOUBLES(item, CAST(\"value\" AS DOUBLE), 1024))",
+            "COMPLEX<arrayOfDoublesSketch>",
+            value -> Assertions.assertEquals(
+                NUM_ITEMS,
+                Assertions.assertInstanceOf(ArrayOfDoublesSketch.class, value).getEstimate()
+            )
+        ),
+        new ComplexCase(
+            "BLOOM_FILTER(item, 100)",
+            "COMPLEX<bloom>",
+            value -> {
+              final BloomKFilter filter = Assertions.assertInstanceOf(BloomKFilter.class, value);
+              Assertions.assertTrue(filter.testString("toys"));
+              Assertions.assertFalse(filter.testString("none"));
+            }
+        ),
+        new ComplexCase(
+            "TDIGEST_GENERATE_SKETCH(CAST(\"value\" AS DOUBLE), 100)",
+            "COMPLEX<tDigestSketch>",
+            value -> {
+              final MergingDigest digest = Assertions.assertInstanceOf(MergingDigest.class, value);
+              Assertions.assertEquals(NUM_ROWS, digest.size());
+              Assertions.assertEquals(MIN_VALUE, digest.getMin());
+              Assertions.assertEquals(MAX_VALUE, digest.getMax());
+            }
+        )
+    );
+  }
+
+  /**
+   * Complex columns of {@link #complexDataSource}, in the row with the item "toys" and the value 101.
+   */
+  private static List<ComplexCase> columnCases()
+  {
+    return List.of(
+        new ComplexCase(
+            "hyperUnique",
+            "COMPLEX<hyperUnique>",
+            value -> Assertions.assertEquals(
+                1,
+                Assertions.assertInstanceOf(HyperLogLogCollector.class, value).estimateCardinality(),
+                0.01
+            )
+        ),
+        new ComplexCase(
+            "variance",
+            "COMPLEX<variance>",
+            value -> {
+              final VarianceAggregatorCollector variance =
+                  Assertions.assertInstanceOf(VarianceAggregatorCollector.class, value);
+              Assertions.assertEquals(new VarianceAggregatorCollector().add(101), variance);
+            }
+        ),
+        new ComplexCase(
+            "approximateHistogram",
+            "COMPLEX<approximateHistogram>",
+            value -> {
+              final ApproximateHistogram histogram = Assertions.assertInstanceOf(ApproximateHistogram.class, value);
+              Assertions.assertEquals(1, histogram.count());
+              Assertions.assertEquals(101, histogram.max());
+            }
+        ),
+        new ComplexCase(
+            "fixedBucketsHistogram",
+            "COMPLEX<fixedBucketsHistogram>",
+            value -> {
+              final FixedBucketsHistogram histogram = Assertions.assertInstanceOf(FixedBucketsHistogram.class, value);
+              Assertions.assertEquals(1, histogram.getCount());
+              Assertions.assertEquals(101, histogram.getMax());
+            }
+        ),
+        new ComplexCase(
+            "kllDoubles",
+            "COMPLEX<KllDoublesSketch>",
+            value -> Assertions.assertEquals(
+                101,
+                Assertions.assertInstanceOf(KllDoublesSketch.class, value).getMaxItem()
+            )
+        ),
+        new ComplexCase(
+            "kllFloats",
+            "COMPLEX<KllFloatsSketch>",
+            value -> Assertions.assertEquals(
+                101,
+                Assertions.assertInstanceOf(KllFloatsSketch.class, value).getMaxItem()
+            )
+        ),
+        pairCase("stringLast", "String", "toys"),
+        pairCase("longLast", "Long", 101L),
+        pairCase("doubleLast", "Double", 101.0),
+        pairCase("floatLast", "Float", 101.0f)
+    );
+  }
+
+  private static ComplexCase pairCase(final String column, final String valueType, final Object expected)
+  {
+    return new ComplexCase(
+        column,
+        "COMPLEX<serializablePairLong" + valueType + ">",
+        value -> {
+          final SerializablePair<?, ?> pair = Assertions.assertInstanceOf(SerializablePair.class, value);
+          Assertions.assertEquals(DateTimes.of("2025-06-10").getMillis(), pair.lhs);
+          Assertions.assertEquals(expected, pair.rhs);
+        }
+    );
+  }
+
+  private static Stream<Arguments> aggregationArguments()
+  {
+    // Dart workers cannot write bloom filters, whatever the result format.
+    return Stream.of("native", "msq-dart")
+                 .flatMap(engine -> aggregationCases().stream().map(c -> Arguments.of(engine, c)))
+                 .filter(args -> !("msq-dart".equals(args.get()[0]) && args.get()[1].toString().startsWith("BLOOM_FILTER")));
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"native", "msq-dart"})
-  public void testSketchAggregation(final String engine) throws Exception
+  @MethodSource("aggregationArguments")
+  public void testComplexAggregation(final String engine, final ComplexCase complexCase) throws Exception
   {
-    final double numItems = Double.parseDouble(
-        cluster.runSql("SELECT COUNT(*) FROM (SELECT item FROM %s GROUP BY item)", dataSource)
-    );
-    Assertions.assertTrue(numItems > 1);
-
     final FramesTestUtil.Response response = query(
-        "SELECT DS_HLL(item) AS items FROM %s",
+        "SELECT " + complexCase.expression + " AS c FROM %s",
         Map.of("engine", engine)
     );
+    assertComplexValue(complexCase, response);
+  }
+
+  @ParameterizedTest
+  @MethodSource("aggregationArguments")
+  public void testGroupedComplexAggregation(final String engine, final ComplexCase complexCase) throws Exception
+  {
+    // All rows are in one group, so the values are the same as without grouping.
+    final FramesTestUtil.Response response = query(
+        "SELECT CHAR_LENGTH(item) * 0 AS g, " + complexCase.expression + " AS c FROM %s GROUP BY 1",
+        Map.of("engine", engine)
+    );
+    Assertions.assertEquals(1, response.getRows().size());
+    complexCase.check.accept(response.getRows().get(0).get(1));
+  }
+
+  @ParameterizedTest
+  @MethodSource("columnCases")
+  public void testComplexColumnWithDart(final ComplexCase complexCase) throws Exception
+  {
+    final FramesTestUtil.Response response = query(
+        "SELECT \"" + complexCase.expression + "\" AS c FROM " + complexDataSource + " WHERE item = 'toys'",
+        Map.of("engine", "msq-dart")
+    );
+    assertComplexValue(complexCase, response);
+  }
+
+  @ParameterizedTest
+  @MethodSource("columnCases")
+  public void testComplexColumnWithNativeIsAnError(final ComplexCase complexCase) throws Exception
+  {
+    // Data servers send these values to the Broker as JSON, so the Broker does not have the objects.
+    final BytesFullResponseHolder response = post(
+        "SELECT \"" + complexCase.expression + "\" AS c FROM " + complexDataSource + " WHERE item = 'toys'",
+        Map.of("engine", "native")
+    );
+    assertUnsupported(response, "Column[c] of type[" + complexCase.type + "] has a value of class[");
+  }
+
+  private static void assertComplexValue(final ComplexCase complexCase, final FramesTestUtil.Response response)
+  {
     Assertions.assertEquals(
-        List.of(ImmutableMap.of("name", "items", "type", "COMPLEX<HLLSketch>", "sqlType", "OTHER")),
+        List.of(ImmutableMap.of("name", "c", "type", complexCase.type, "sqlType", "OTHER")),
         response.getHeader().get("columns")
     );
     Assertions.assertEquals(1, response.getRows().size());
-    Assertions.assertEquals(numItems, estimate(response.getRows().get(0).get(0)), 0.01);
+    complexCase.check.accept(response.getRows().get(0).get(0));
   }
 
-  @ParameterizedTest
-  @ValueSource(strings = {"native", "msq-dart"})
-  public void testGroupedSketchAggregation(final String engine) throws Exception
+  @Test
+  public void testTaskEngineIsAnError() throws Exception
   {
-    final FramesTestUtil.Response response = query(
-        "SELECT item, DS_HLL(item) AS items FROM %s GROUP BY item",
-        Map.of("engine", engine)
+    final BytesFullResponseHolder response = post("SELECT item FROM %s", Map.of("engine", "msq-task"));
+    final String content = StringUtils.fromUtf8(response.getContent());
+    Assertions.assertEquals(400, response.getStatus().code(), content);
+    Assertions.assertEquals(
+        "Unsupported engine[msq-task]",
+        jsonMapper.readTree(content).get("errorMessage").asText()
     );
-    Assertions.assertTrue(response.getRows().size() > 1);
-    for (final List<Object> row : response.getRows()) {
-      Assertions.assertEquals(1, estimate(row.get(1)), 0.01, () -> "item = " + row.get(0));
-    }
   }
 
   @ParameterizedTest
@@ -133,12 +424,25 @@ public class FramesResultFormatTest extends QueryTestBase
     );
   }
 
-  @Test
-  public void testFinalizedSketchIsAnError() throws Exception
+  @ParameterizedTest
+  @ValueSource(strings = {"native", "msq-dart"})
+  public void testTupleSketchEstimateIsAnError(final String engine) throws Exception
+  {
+    // DS_TUPLE_DOUBLES declares a sketch, but returns its estimate.
+    final BytesFullResponseHolder response = post(
+        "SELECT DS_TUPLE_DOUBLES(item, CAST(\"value\" AS DOUBLE), 1024) AS items FROM %s",
+        Map.of("engine", engine)
+    );
+    assertUnsupported(response, "Column[items] of type[COMPLEX<arrayOfDoublesSketch>] has a value of class[java.lang.");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"native", "msq-dart"})
+  public void testFinalizedSketchIsAnError(final String engine) throws Exception
   {
     final BytesFullResponseHolder response = post(
         "SELECT DS_HLL(item) AS items FROM %s",
-        Map.of("engine", "native", "sqlFinalizeOuterSketches", true)
+        Map.of("engine", engine, "sqlFinalizeOuterSketches", true)
     );
     assertUnsupported(response, "Column[items] of type[COMPLEX<HLLSketch>] has a value of class[java.lang.");
   }
