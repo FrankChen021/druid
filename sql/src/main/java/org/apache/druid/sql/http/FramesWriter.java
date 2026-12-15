@@ -63,11 +63,11 @@ import java.util.function.IntFunction;
 /**
  * Writer for {@link ResultFormat#FRAMES}.
  * <p>
- * The response is a version byte, {@link #FORMAT_VERSION}, then a 4-byte big-endian length, a UTF-8 JSON header of
- * that length, and a frame file as {@link FrameFileWriter} writes it.
+ * The response starts with a version byte, {@link #FORMAT_VERSION}, and a 4-byte big-endian length.
+ * Then come a UTF-8 JSON header of that length, and a frame file as {@link FrameFileWriter} writes it.
  * The version comes first so that a later version can change everything after it.
- * The header has {@code frameType} and {@code columns}, a list of objects with the
- * {@code name}, Druid {@code type}, and SQL {@code sqlType} of each column.
+ * The header has {@code frameType} and {@code columns}.
+ * Columns are objects with the {@code name}, Druid {@code type}, and SQL {@code sqlType} of each column.
  * Column names can repeat, as in other result formats, so readers must find columns by position.
  * The frame file ends with a footer, which is missing if the query fails after the response starts.
  * Nothing is written until the first frame is complete, so a query that fails before that returns a regular error.
@@ -540,9 +540,9 @@ public class FramesWriter implements ResultFormat.Writer
                           .build(
                               cause,
                               "Column[%s] of type[%s] has a value of class[%s], which resultFormat[%s] cannot write."
-                              + " This happens when sketches are finalized, such as by sqlFinalizeOuterSketches, or"
-                              + " when the native engine returns a complex column whose type cannot be restored from"
-                              + " JSON.",
+                              + " This happens when a function returns an estimate rather than a sketch, when sketches"
+                              + " are finalized, such as by sqlFinalizeOuterSketches, or when the native engine"
+                              + " returns a complex column whose type cannot be restored from JSON.",
                               columnNames.get(columnNumber),
                               columnType.asTypeString(),
                               value.getClass().getName(),

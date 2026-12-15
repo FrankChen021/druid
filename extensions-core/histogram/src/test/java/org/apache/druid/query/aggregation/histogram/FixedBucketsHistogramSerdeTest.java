@@ -29,13 +29,23 @@ public class FixedBucketsHistogramSerdeTest
   @Test
   public void testFromTransferredValue() throws Exception
   {
-    final ObjectMapper jsonMapper = new DefaultObjectMapper();
-    final FixedBucketsHistogramSerde serde = new FixedBucketsHistogramSerde();
     final FixedBucketsHistogram histogram =
         new FixedBucketsHistogram(0, 10, 5, FixedBucketsHistogram.OutlierHandlingMode.OVERFLOW);
     histogram.add(3);
     histogram.add(12);
+    assertTransferred(histogram);
 
+    // Histograms with few empty buckets have another encoding.
+    for (int i = 0; i < 10; i++) {
+      histogram.add(i);
+    }
+    assertTransferred(histogram);
+  }
+
+  private static void assertTransferred(final FixedBucketsHistogram histogram) throws Exception
+  {
+    final ObjectMapper jsonMapper = new DefaultObjectMapper();
+    final FixedBucketsHistogramSerde serde = new FixedBucketsHistogramSerde();
     final Object transferred = jsonMapper.readValue(jsonMapper.writeValueAsBytes(histogram), Object.class);
     Assertions.assertInstanceOf(String.class, transferred);
     Assertions.assertEquals(histogram, serde.fromTransferredValue(transferred));

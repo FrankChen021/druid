@@ -121,16 +121,22 @@ public abstract class ComplexMetricSerde
   }
 
   /**
-   * Restores a value of this type that another server sent as JSON or Smile, without an aggregator that could restore
-   * it with {@link AggregatorFactory#deserialize}, such as a value from a scan query.
+   * Restores a value of this type that another server sent to this one, such as a value from a scan query.
+   * This is for values without an aggregator, which would restore them with {@link AggregatorFactory#deserialize}.
    * <p>
    * The form of such a value depends on the Jackson serializer of the type.
    * The default implementation accepts the same bytes that {@link #fromBytes} does.
    * Types whose serializer writes anything else must override this method.
+   * <p>
+   * Values can also come from the result-level cache of the Broker, which keeps them as JSON, where bytes are Base64 text.
+   * The default implementation does not decode text, because it cannot tell whether the text is Base64.
+   * Types that post-aggregators return must override this method to decode it.
    *
    * @param value value as Jackson read it, or an object that is already of this type
    *
    * @return the restored object, or {@code value} itself if it is already restored or its form is not recognized
+   *
+   * @throws RuntimeException if the form is recognized, but the value is malformed
    */
   @Nullable
   public Object fromTransferredValue(@Nullable final Object value)
