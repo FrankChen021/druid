@@ -39,14 +39,20 @@ import org.apache.druid.java.util.common.URIs;
 import org.apache.druid.java.util.http.client.Request;
 import org.apache.druid.java.util.http.client.response.BytesFullResponseHandler;
 import org.apache.druid.java.util.http.client.response.BytesFullResponseHolder;
+import org.apache.druid.query.DefaultQueryMetrics;
+import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.aggregation.datasketches.hll.HllSketchBuildAggregatorFactory;
 import org.apache.druid.query.aggregation.datasketches.hll.HllSketchHolder;
 import org.apache.druid.query.aggregation.datasketches.hll.HllSketchModule;
 import org.apache.druid.query.aggregation.datasketches.kll.KllDoublesSketchAggregatorFactory;
 import org.apache.druid.query.aggregation.datasketches.kll.KllFloatsSketchAggregatorFactory;
 import org.apache.druid.query.aggregation.datasketches.kll.KllSketchModule;
+import org.apache.druid.query.aggregation.datasketches.quantiles.DoublesSketchAggregatorFactory;
 import org.apache.druid.query.aggregation.datasketches.quantiles.DoublesSketchModule;
 import org.apache.druid.query.aggregation.datasketches.theta.SketchHolder;
+import org.apache.druid.query.aggregation.datasketches.theta.SketchMergeAggregatorFactory;
 import org.apache.druid.query.aggregation.datasketches.theta.SketchModule;
+import org.apache.druid.query.aggregation.datasketches.tuple.ArrayOfDoublesSketchAggregatorFactory;
 import org.apache.druid.query.aggregation.datasketches.tuple.ArrayOfDoublesSketchModule;
 import org.apache.druid.query.aggregation.exact.count.bitmap32.Bitmap32ExactCountBuildAggregatorFactory;
 import org.apache.druid.query.aggregation.exact.count.bitmap32.Bitmap32ExactCountModule;
@@ -65,9 +71,12 @@ import org.apache.druid.query.aggregation.histogram.FixedBucketsHistogram;
 import org.apache.druid.query.aggregation.histogram.FixedBucketsHistogramAggregatorFactory;
 import org.apache.druid.query.aggregation.hyperloglog.HyperUniquesAggregatorFactory;
 import org.apache.druid.query.aggregation.stats.DruidStatsModule;
+import org.apache.druid.query.aggregation.tdigestsketch.TDigestConfig;
+import org.apache.druid.query.aggregation.tdigestsketch.TDigestSketchAggregatorFactory;
 import org.apache.druid.query.aggregation.tdigestsketch.TDigestSketchModule;
 import org.apache.druid.query.aggregation.variance.VarianceAggregatorCollector;
 import org.apache.druid.query.aggregation.variance.VarianceAggregatorFactory;
+import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.filter.BloomKFilter;
 import org.apache.druid.segment.NestedDataColumnSchema;
 import org.apache.druid.segment.nested.StructuredData;
@@ -77,6 +86,7 @@ import org.apache.druid.testing.embedded.EmbeddedClusterApis;
 import org.apache.druid.testing.embedded.EmbeddedDruidCluster;
 import org.apache.druid.testing.embedded.indexing.MoreResources;
 import org.apache.druid.testing.embedded.indexing.Resources;
+import org.hamcrest.Matchers;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -86,6 +96,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.ws.rs.core.MediaType;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -110,6 +121,7 @@ public class FramesResultFormatTest extends QueryTestBase
   );
   private static final double MIN_VALUE = 11;
   private static final double MAX_VALUE = 1100;
+  private static final double SUM_OF_VALUES = 3003;
 
   private String dataSource;
   /**
@@ -127,7 +139,12 @@ public class FramesResultFormatTest extends QueryTestBase
     historical.addProperty("druid.msq.dart.worker.heapFraction", "0.5")
               .addProperty("druid.msq.dart.worker.concurrentQueries", "1");
     broker.addProperty("druid.msq.dart.controller.heapFraction", "0.5")
-          .addProperty("druid.query.default.context.maxConcurrentStages", "1");
+          .addProperty("druid.query.default.context.maxConcurrentStages", "1")
+          .addProperty("druid.broker.cache.useResultLevelCache", "true")
+          .addProperty("druid.broker.cache.populateResultLevelCache", "true")
+          // Only the test of the cache turns it on.
+          .addProperty("druid.query.default.context.useResultLevelCache", "false")
+          .addProperty("druid.query.default.context.populateResultLevelCache", "false");
     return super.createCluster()
                 .addCommonProperty("druid.msq.dart.enabled", "true")
                 .addExtensions(
@@ -204,6 +221,11 @@ public class FramesResultFormatTest extends QueryTestBase
                     FixedBucketsHistogram.OutlierHandlingMode.OVERFLOW,
                     true
                 ),
+                new HllSketchBuildAggregatorFactory("hll", "item", null, null, null, null, false),
+                new SketchMergeAggregatorFactory("theta", "item", 1024, null, null, null),
+                new DoublesSketchAggregatorFactory("quantiles", "value", null),
+                new ArrayOfDoublesSketchAggregatorFactory("tuple", "item", 1024, List.of("value"), null),
+                new TDigestSketchAggregatorFactory("tDigest", "value", null, TDigestConfig.builder().build()),
                 new KllDoublesSketchAggregatorFactory("kllDoubles", "value", null, null),
                 new KllFloatsSketchAggregatorFactory("kllFloats", "value", null, null),
                 new StringLastAggregatorFactory("stringLast", "item", null, 1024),
@@ -227,7 +249,7 @@ public class FramesResultFormatTest extends QueryTestBase
   }
 
   /**
-   * Every SQL aggregation of the loaded extensions that returns a complex value.
+   * Every SQL aggregation of the loaded extensions that returns a complex value, and the union functions of sketches.
    */
   private static List<ComplexCase> aggregationCases()
   {
@@ -254,6 +276,19 @@ public class FramesResultFormatTest extends QueryTestBase
               Assertions.assertEquals(MIN_VALUE, sketch.getMinItem());
               Assertions.assertEquals(MAX_VALUE, sketch.getMaxItem());
             }
+        ),
+        new ComplexCase(
+            "HLL_SKETCH_UNION(DS_HLL(item), DS_HLL(item))",
+            "COMPLEX<HLLSketch>",
+            value -> Assertions.assertEquals(NUM_ITEMS, estimate(value), 0.01)
+        ),
+        new ComplexCase(
+            "THETA_SKETCH_UNION(DS_THETA(item, 1024), DS_THETA(item, 1024))",
+            "COMPLEX<thetaSketch>",
+            value -> Assertions.assertEquals(
+                NUM_ITEMS,
+                Assertions.assertInstanceOf(SketchHolder.class, value).getEstimate()
+            )
         ),
         new ComplexCase(
             // Without the union, DS_TUPLE_DOUBLES returns an estimate rather than a sketch.
@@ -354,6 +389,46 @@ public class FramesResultFormatTest extends QueryTestBase
             }
         ),
         new ComplexCase(
+            "hll",
+            "COMPLEX<HLLSketch>",
+            value -> Assertions.assertEquals(1, estimate(value), 0.01)
+        ),
+        new ComplexCase(
+            "theta",
+            "COMPLEX<thetaSketch>",
+            value -> Assertions.assertEquals(
+                1,
+                Assertions.assertInstanceOf(SketchHolder.class, value).getEstimate()
+            )
+        ),
+        new ComplexCase(
+            "quantiles",
+            "COMPLEX<quantilesDoublesSketch>",
+            value -> {
+              final DoublesSketch sketch = Assertions.assertInstanceOf(DoublesSketch.class, value);
+              Assertions.assertEquals(1, sketch.getN());
+              Assertions.assertEquals(101, sketch.getMaxItem());
+            }
+        ),
+        new ComplexCase(
+            "tuple",
+            "COMPLEX<arrayOfDoublesSketch>",
+            value -> {
+              final ArrayOfDoublesSketch sketch = Assertions.assertInstanceOf(ArrayOfDoublesSketch.class, value);
+              Assertions.assertEquals(1, sketch.getEstimate());
+              Assertions.assertArrayEquals(new double[][]{{101}}, sketch.getValues());
+            }
+        ),
+        new ComplexCase(
+            "tDigest",
+            "COMPLEX<tDigestSketch>",
+            value -> {
+              final MergingDigest digest = Assertions.assertInstanceOf(MergingDigest.class, value);
+              Assertions.assertEquals(1, digest.size());
+              Assertions.assertEquals(101, digest.getMax());
+            }
+        ),
+        new ComplexCase(
             "kllDoubles",
             "COMPLEX<KllDoublesSketch>",
             value -> Assertions.assertEquals(
@@ -447,6 +522,44 @@ public class FramesResultFormatTest extends QueryTestBase
             "SELECT BITMAP32_EXACT_COUNT(bitmap32), BITMAP64_EXACT_COUNT(bitmap64) FROM " + complexDataSource,
             context
         ).getRows()
+    );
+  }
+
+  @ParameterizedTest
+  @MethodSource("aggregationCases")
+  public void testComplexAggregationFromResultLevelCache(final ComplexCase complexCase) throws Exception
+  {
+    final Map<String, Object> context = QueryContext.ofMap(
+        QueryContextParameters.USE_RESULT_LEVEL_CACHE,
+        true,
+        QueryContextParameters.POPULATE_RESULT_LEVEL_CACHE,
+        true
+    );
+    final String sql = "SELECT " + complexCase.expression + " AS c FROM %s";
+    assertComplexValue(complexCase, query(sql, context));
+    // The cache keeps results as JSON, so results of set operations come back from it as Base64 text.
+    broker.latchableEmitter().flush();
+    assertComplexValue(complexCase, query(sql, context));
+    broker.latchableEmitter().waitForEvent(
+        event -> event.hasMetricName(DefaultQueryMetrics.QUERY_RESULT_CACHE_HIT).hasValueMatching(Matchers.hasToString("1"))
+    );
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"native", "msq-dart"})
+  public void testTupleSketchUnion(final String engine) throws Exception
+  {
+    final FramesTestUtil.Response response = query(
+        "SELECT DS_TUPLE_DOUBLES_UNION(DS_TUPLE_DOUBLES(tuple, 1024), DS_TUPLE_DOUBLES(tuple, 1024)) FROM " + complexDataSource,
+        Map.of("engine", engine)
+    );
+    final ArrayOfDoublesSketch sketch =
+        Assertions.assertInstanceOf(ArrayOfDoublesSketch.class, response.getRows().get(0).get(0));
+    Assertions.assertEquals(NUM_ITEMS, sketch.getEstimate());
+    // Unions add the values of sketches, so a union of a sketch with itself doubles them.
+    Assertions.assertEquals(
+        2 * SUM_OF_VALUES,
+        Arrays.stream(sketch.getValues()).mapToDouble(values -> values[0]).sum()
     );
   }
 
@@ -548,6 +661,19 @@ public class FramesResultFormatTest extends QueryTestBase
         Map.of("engine", engine)
     );
     assertUnsupported(response, "Column[items] of type[COMPLEX<arrayOfDoublesSketch>] has a value of class[java.lang.");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {
+      "THETA_SKETCH_ESTIMATE_WITH_ERROR_BOUNDS(DS_THETA(item, 1024), 2)",
+      "DS_GET_QUANTILES(DS_QUANTILES_SKETCH(CAST(\"value\" AS DOUBLE)), 0.5, 0.9)",
+      "DS_HISTOGRAM(DS_QUANTILES_SKETCH(CAST(\"value\" AS DOUBLE)), 100, 200)",
+      "DS_CDF(DS_QUANTILES_SKETCH(CAST(\"value\" AS DOUBLE)), 100, 200)"
+  })
+  public void testFunctionWithMisleadingTypeIsAnError(final String expression) throws Exception
+  {
+    // Dart workers fail to write some of these results themselves, before they reach the result format.
+    assertUnsupported(post("SELECT " + expression + " AS c FROM %s", Map.of("engine", "native")), "Column[c] ");
   }
 
   @ParameterizedTest

@@ -89,7 +89,8 @@ The request body takes the following properties:
      Complex values can come from stored columns or from aggregations.
      With the `native` engine, selecting a stored column fails if its type is sent between servers in a form that the Broker can't restore, such as `COMPLEX<compressedBigDecimal>`.
      Finalizing sketches with `sqlFinalizeOuterSketches` fails, because the result is not a sketch.
-     `DS_TUPLE_DOUBLES` fails, because it returns an estimate rather than a sketch. To get the sketch, combine it with `DS_TUPLE_DOUBLES_UNION`.
+     Returning the result of `DS_TUPLE_DOUBLES` or `THETA_SKETCH_ESTIMATE_WITH_ERROR_BOUNDS` directly fails, because they return estimates rather than sketches.
+     Returning the result of `DS_GET_QUANTILES`, `DS_HISTOGRAM`, or `DS_CDF` directly fails, because Druid SQL doesn't know the type of their results.
      Strings can't contain the null character (`U+0000`), and each row must fit in 64 MiB.
 
 * `frameType`: For the `frames` result format only, the type of frames to return. The only supported value is `ROW_BASED_V2`, which is the default.
