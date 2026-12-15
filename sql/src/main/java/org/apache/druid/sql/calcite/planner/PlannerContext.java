@@ -509,6 +509,7 @@ public class PlannerContext
    * Marks results as going to a typed result format, such as {@link org.apache.druid.sql.http.ResultFormat#FRAMES}.
    * Query makers then keep complex values, arrays and multi-value strings as objects, rather than converting them
    * to JSON text; see {@link org.apache.druid.sql.calcite.run.SqlResults.Context}.
+   * {@code TIMESTAMP} values are UTC milliseconds, rather than Calcite timestamps.
    * Must be called before planning.
    */
   public void setTypedResults(final boolean typedResults)

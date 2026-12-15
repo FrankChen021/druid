@@ -98,7 +98,13 @@ public class SqlResults
     } else if (sqlTypeName == SqlTypeName.DATE) {
       return Calcites.jodaToCalciteDate(coerceDateTime(value, sqlTypeName, fieldName), context.getTimeZone());
     } else if (sqlTypeName == SqlTypeName.TIMESTAMP) {
-      return Calcites.jodaToCalciteTimestamp(coerceDateTime(value, sqlTypeName, fieldName), context.getTimeZone());
+      final DateTime dateTime = coerceDateTime(value, sqlTypeName, fieldName);
+      // Calcite timestamps have no offset, so they cannot tell apart the two passes of an hour that repeats when
+      // daylight saving time ends.
+      // Typed result formats keep the original instant.
+      return context.isTypedResults()
+             ? dateTime.getMillis()
+             : Calcites.jodaToCalciteTimestamp(dateTime, context.getTimeZone());
     } else if (sqlTypeName == SqlTypeName.BOOLEAN) {
       if (value instanceof Boolean) {
         coercedValue = value;
@@ -287,8 +293,8 @@ public class SqlResults
     /**
      * @param typedResults whether results go to a typed result format, such as
      *                     {@link org.apache.druid.sql.http.ResultFormat#FRAMES}.
-     *                     If true, complex values and multi-value strings are not converted to JSON text, and arrays
-     *                     are not stringified.
+     *                     If true, complex values and multi-value strings are not converted to JSON text, arrays are
+     *                     not stringified, and timestamps are UTC milliseconds rather than Calcite timestamps.
      */
     @JsonCreator
     public Context(

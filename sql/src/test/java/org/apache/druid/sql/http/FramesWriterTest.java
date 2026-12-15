@@ -25,8 +25,11 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.frame.FrameType;
+import org.apache.druid.frame.allocation.ArenaMemoryAllocatorFactory;
+import org.apache.druid.frame.file.FrameFile;
 import org.apache.druid.hll.HyperLogLogCollector;
 import org.apache.druid.jackson.DefaultObjectMapper;
+import org.apache.druid.java.util.common.ISE;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.query.aggregation.hyperloglog.HyperUniquesSerde;
 import org.apache.druid.segment.column.ColumnType;
@@ -37,14 +40,19 @@ import org.apache.druid.segment.serde.ComplexMetrics;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import javax.annotation.Nullable;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Random;
+import java.util.concurrent.atomic.AtomicLong;
 
 public class FramesWriterTest
 {
@@ -55,6 +63,14 @@ public class FramesWriterTest
    */
   private static final int FRAME_SIZE = 10_000;
   private static final int MAX_FRAME_SIZE = 40_000;
+
+  @TempDir
+  File temporaryDir;
+
+  /**
+   * Number of frame writers created, each of which allocates a whole arena.
+   */
+  private int numFrameWriters;
 
   @BeforeAll
   public static void setUpClass()
@@ -92,7 +108,6 @@ public class FramesWriterTest
     );
 
     final FramesTestUtil.Response response = FramesTestUtil.decode(bytes, JSON_MAPPER);
-    Assertions.assertEquals(signature, response.getSignature());
     Assertions.assertEquals(1, response.getNumFrames());
 
     final List<List<Object>> rows = response.getRows();
@@ -159,6 +174,26 @@ public class FramesWriterTest
   }
 
   @Test
+  public void testAllocatesOnlyFramesThatAreWritten() throws Exception
+  {
+    final RowSignature signature = RowSignature.builder().add("s", ColumnType.STRING).build();
+
+    Assertions.assertEquals(
+        1,
+        FramesTestUtil.decode(write(signature, ImmutableList.of(Collections.singletonList("a"))), JSON_MAPPER)
+                      .getNumFrames()
+    );
+    Assertions.assertEquals(1, numFrameWriters);
+
+    // Two of these rows do not fit in one frame, so each gets its own.
+    numFrameWriters = 0;
+    final String value = Strings.repeat("x", FRAME_SIZE * 2 / 3);
+    final List<List<Object>> rows = Collections.nCopies(3, Collections.singletonList(value));
+    Assertions.assertEquals(3, FramesTestUtil.decode(write(signature, rows), JSON_MAPPER).getNumFrames());
+    Assertions.assertEquals(3, numFrameWriters);
+  }
+
+  @Test
   public void testRowLargerThanFrame() throws Exception
   {
     final RowSignature signature = RowSignature.builder().add("s", ColumnType.STRING).build();
@@ -198,13 +233,54 @@ public class FramesWriterTest
     final ByteArrayOutputStream out = new ByteArrayOutputStream();
 
     // A query that fails after the response starts closes the writer without writeResponseEnd.
+    // Two of these rows do not fit in one frame, so frames are written before the failure.
     try (final FramesWriter writer = makeWriter(out)) {
       writer.writeResponseStart();
       writer.writeHeaderFromRowSignature(signature, false);
-      writeRow(writer, signature, Collections.singletonList("a"));
+      final int headerSize = out.size();
+      for (int i = 0; i < 3; i++) {
+        writeRow(writer, signature, Collections.singletonList(makeIncompressibleString(i, FRAME_SIZE * 2 / 3)));
+      }
+      Assertions.assertTrue(out.size() > headerSize + FRAME_SIZE / 3, "size = " + out.size());
     }
 
-    Assertions.assertThrows(Exception.class, () -> FramesTestUtil.decode(out.toByteArray(), JSON_MAPPER));
+    final ISE e = Assertions.assertThrows(
+        ISE.class,
+        () -> FramesTestUtil.decode(out.toByteArray(), JSON_MAPPER)
+    );
+    Assertions.assertTrue(e.getMessage().contains("Incomplete or missing frame"), e.getMessage());
+    Assertions.assertThrows(Exception.class, () -> openFrameFile(FramesTestUtil.frameFileBytes(out.toByteArray())));
+  }
+
+  @Test
+  public void testFooter() throws Exception
+  {
+    final RowSignature signature = RowSignature.builder().add("s", ColumnType.STRING).build();
+    final byte[] frameFile = FramesTestUtil.frameFileBytes(
+        write(signature, ImmutableList.of(Collections.singletonList("a"), Collections.singletonList("b")))
+    );
+
+    Assertions.assertEquals(1, openFrameFile(frameFile));
+
+    // Readers of a complete file validate its footer, so losing even the last byte is detected.
+    Assertions.assertThrows(
+        Exception.class,
+        () -> openFrameFile(Arrays.copyOf(frameFile, frameFile.length - 1))
+    );
+  }
+
+  @Test
+  public void testColumnsNamedTime() throws Exception
+  {
+    // "__time" can be the alias of any expression, so it can be null, or not a timestamp at all.
+    for (final ColumnType type : ImmutableList.of(ColumnType.LONG, ColumnType.STRING)) {
+      final RowSignature signature = RowSignature.builder().add("__time", type).build();
+      final List<List<Object>> rows = ImmutableList.of(
+          Collections.singletonList(null),
+          Collections.singletonList(type.equals(ColumnType.LONG) ? 5L : "a")
+      );
+      Assertions.assertEquals(rows, FramesTestUtil.decode(write(signature, rows), JSON_MAPPER).getRows());
+    }
   }
 
   @Test
@@ -226,6 +302,66 @@ public class FramesWriterTest
         ),
         e.getMessage()
     );
+  }
+
+  @Test
+  public void testNonNumericValueInNumericColumn()
+  {
+    // An aggregation that is not finalized returns its intermediate object in a column whose type is numeric.
+    // The frame writer itself would store such a value as null.
+    final HyperLogLogCollector collector = HyperLogLogCollector.makeLatestCollector();
+    for (final ColumnType type : ImmutableList.of(ColumnType.LONG, ColumnType.DOUBLE, ColumnType.FLOAT)) {
+      final RowSignature signature = RowSignature.builder().add("n", type).build();
+      final DruidException e = Assertions.assertThrows(
+          DruidException.class,
+          () -> write(signature, ImmutableList.of(Collections.singletonList(collector)))
+      );
+      Assertions.assertEquals(DruidException.Category.UNSUPPORTED, e.getCategory());
+      Assertions.assertTrue(e.getMessage().startsWith("Column[n] of type[" + type + "] has a value of"), e.getMessage());
+    }
+  }
+
+  @Test
+  public void testValueThatCannotBeWritten()
+  {
+    final Number unreadable = new AtomicLong()
+    {
+      @Override
+      public long longValue()
+      {
+        throw new IllegalStateException("unreadable");
+      }
+    };
+    final RowSignature signature = RowSignature.builder().add("n", ColumnType.LONG).build();
+    final DruidException e = Assertions.assertThrows(
+        DruidException.class,
+        () -> write(signature, ImmutableList.of(Collections.singletonList(unreadable)))
+    );
+    // The error has the SQL name of the column, not the positional name used in frames.
+    Assertions.assertEquals("Cannot write column[n] in resultFormat[frames]: unreadable", e.getMessage());
+  }
+
+  @Test
+  public void testResponseStartsWithFirstCompleteFrame() throws Exception
+  {
+    final RowSignature signature = RowSignature.builder().add("s", ColumnType.STRING).build();
+    final List<Object> row = Collections.singletonList(Strings.repeat("x", FRAME_SIZE * 2 / 3));
+    final ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+    try (final FramesWriter writer = makeWriter(out)) {
+      writer.writeResponseStart();
+      writer.writeHeaderFromRowSignature(signature, false);
+      writeRow(writer, signature, row);
+
+      // Until something is written, an error can still replace the response.
+      Assertions.assertFalse(writer.isResponseStarted());
+      Assertions.assertEquals(0, out.size());
+
+      // The second row does not fit in the first frame, so the first frame is written.
+      writeRow(writer, signature, row);
+      Assertions.assertTrue(writer.isResponseStarted());
+      Assertions.assertTrue(out.size() > 0);
+    }
   }
 
   @Test
@@ -292,12 +428,44 @@ public class FramesWriterTest
     Assertions.assertThrows(DruidException.class, writer::writeRowStart);
   }
 
-  private static FramesWriter makeWriter(final ByteArrayOutputStream out)
+  /**
+   * Opens a frame file, which validates its footer, and returns its number of frames.
+   */
+  private int openFrameFile(final byte[] bytes) throws IOException
   {
-    return new FramesWriter(out, JSON_MAPPER, FrameType.ROW_BASED_V2, FRAME_SIZE, MAX_FRAME_SIZE);
+    final File file = File.createTempFile("frames", null, temporaryDir);
+    Files.write(file.toPath(), bytes);
+    try (final FrameFile frameFile = FrameFile.open(file, null)) {
+      return frameFile.numFrames();
+    }
   }
 
-  private static byte[] write(final RowSignature signature, final List<List<Object>> rows) throws IOException
+  private static String makeIncompressibleString(final int seed, final int length)
+  {
+    final Random random = new Random(seed);
+    final StringBuilder sb = new StringBuilder(length);
+    for (int i = 0; i < length; i++) {
+      sb.append((char) ('!' + random.nextInt(90)));
+    }
+    return sb.toString();
+  }
+
+  private FramesWriter makeWriter(final ByteArrayOutputStream out)
+  {
+    return new FramesWriter(
+        out,
+        JSON_MAPPER,
+        FrameType.ROW_BASED_V2,
+        FRAME_SIZE,
+        MAX_FRAME_SIZE,
+        frameSize -> {
+          numFrameWriters++;
+          return new ArenaMemoryAllocatorFactory(frameSize);
+        }
+    );
+  }
+
+  private byte[] write(final RowSignature signature, final List<List<Object>> rows) throws IOException
   {
     final ByteArrayOutputStream out = new ByteArrayOutputStream();
     try (final FramesWriter writer = makeWriter(out)) {

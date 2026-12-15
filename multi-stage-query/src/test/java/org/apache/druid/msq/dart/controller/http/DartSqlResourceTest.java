@@ -757,6 +757,42 @@ public class DartSqlResourceTest extends MSQTestBase
   }
 
   @Test
+  public void test_doPost_framesResultFormat_fullReport() throws Exception
+  {
+    final MockAsyncContext asyncContext = new MockAsyncContext();
+    final MockHttpServletResponse asyncResponse = new MockHttpServletResponse();
+    asyncContext.response = asyncResponse;
+
+    Mockito.when(httpServletRequest.getAttribute(AuthConfig.DRUID_AUTHENTICATION_RESULT))
+           .thenReturn(makeAuthenticationResult(REGULAR_USER_NAME));
+    Mockito.when(httpServletRequest.startAsync())
+           .thenReturn(asyncContext);
+
+    final SqlQuery sqlQuery = new SqlQuery(
+        "SELECT 1 + 1",
+        ResultFormat.FRAMES,
+        false,
+        false,
+        false,
+        QueryContext.ofMap(QueryContextParameters.FULL_REPORT, true, QueryContextParameters.ENGINE, DartSqlEngine.NAME),
+        Collections.emptyList()
+    );
+
+    Assertions.assertNull(sqlResource.doPost(sqlQuery, httpServletRequest));
+    Assertions.assertEquals(Response.Status.OK.getStatusCode(), asyncResponse.getStatus());
+
+    // The column is VARCHAR, so the report is JSON text.
+    final FramesTestUtil.Response response =
+        FramesTestUtil.decode(asyncResponse.baos.toByteArray(), new DefaultObjectMapper());
+    final String reportJson = (String) Iterables.getOnlyElement(Iterables.getOnlyElement(response.getRows()));
+    final MSQTaskReport report = (MSQTaskReport) objectMapper.readValue(reportJson, TaskReport.ReportMap.class)
+                                                             .get(MSQTaskReport.REPORT_KEY);
+    final List<Object[]> results = report.getPayload().getResults().getResults();
+    Assertions.assertEquals(1, results.size());
+    Assertions.assertArrayEquals(new Object[]{2}, results.get(0));
+  }
+
+  @Test
   public void test_doPost_regularUser_fullReport_metricsShareQueryId() throws Exception
   {
     final MockAsyncContext asyncContext = new MockAsyncContext();

@@ -46,6 +46,7 @@ import org.apache.calcite.rel.core.TableScan;
 import org.apache.calcite.rel.logical.LogicalSort;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeFactory;
+import org.apache.calcite.rel.type.RelDataTypeField;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.schema.ProjectableFilterableTable;
@@ -85,10 +86,12 @@ import org.apache.druid.sql.calcite.rel.logical.DruidLogicalConvention;
 import org.apache.druid.sql.calcite.rel.logical.DruidLogicalNode;
 import org.apache.druid.sql.calcite.run.EngineFeature;
 import org.apache.druid.sql.calcite.run.QueryMaker;
+import org.apache.druid.sql.calcite.run.SqlResults;
 import org.apache.druid.sql.calcite.schema.SystemSchema;
 import org.apache.druid.sql.calcite.table.DruidTable;
 import org.apache.druid.sql.hook.DruidHook;
 import org.apache.druid.utils.Throwables;
+import org.joda.time.DateTimeZone;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
@@ -348,8 +351,63 @@ public abstract class QueryHandler extends SqlStatementHandler.BaseStatementHand
           plannerContext.getParameters()
       );
       final Supplier<QueryResponse<Object[]>> resultsSupplier =
-          () -> QueryResponse.withEmptyContext(enumerate(theRel.bind(dataContext)));
+          () -> {
+            final Sequence<Object[]> rows = enumerate(theRel.bind(dataContext));
+            return QueryResponse.withEmptyContext(
+                plannerContext.isTypedResults()
+                ? timestampsToUtcMillis(rows, rootQueryRel.validatedRowType, plannerContext.getTimeZone())
+                : rows
+            );
+          };
       return new PlannerResult(resultsSupplier, rootQueryRel.validatedRowType);
+    }
+  }
+
+  /**
+   * Converts Calcite timestamps to UTC milliseconds, as {@link PlannerContext#isTypedResults()} requires.
+   * Also converts dates inside arrays, which query makers return as UTC milliseconds, unlike top-level dates.
+   * Bindable results need this because they do not go through {@link SqlResults#coerce}.
+   */
+  private static Sequence<Object[]> timestampsToUtcMillis(
+      final Sequence<Object[]> rows,
+      final RelDataType rowType,
+      final DateTimeZone timeZone
+  )
+  {
+    final List<RelDataTypeField> fields = rowType.getFieldList();
+    return rows.map(row -> {
+      final Object[] newRow = row.clone();
+      for (int i = 0; i < newRow.length; i++) {
+        final RelDataType type = fields.get(i).getType();
+        if (type.getSqlTypeName() != SqlTypeName.DATE) {
+          newRow[i] = timeToUtcMillis(newRow[i], type, timeZone);
+        }
+      }
+      return newRow;
+    });
+  }
+
+  @Nullable
+  private static Object timeToUtcMillis(
+      @Nullable final Object value,
+      final RelDataType type,
+      final DateTimeZone timeZone
+  )
+  {
+    if (value == null) {
+      return null;
+    } else if (type.getSqlTypeName() == SqlTypeName.TIMESTAMP) {
+      return Calcites.calciteTimestampToJoda(((Number) value).longValue(), timeZone).getMillis();
+    } else if (type.getSqlTypeName() == SqlTypeName.DATE) {
+      return Calcites.calciteDateToJoda(((Number) value).intValue(), timeZone).getMillis();
+    } else if (type.getSqlTypeName() == SqlTypeName.ARRAY && value instanceof List) {
+      final List<Object> newList = new ArrayList<>();
+      for (final Object element : (List<?>) value) {
+        newList.add(timeToUtcMillis(element, type.getComponentType(), timeZone));
+      }
+      return newList;
+    } else {
+      return value;
     }
   }
 

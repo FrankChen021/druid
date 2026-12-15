@@ -86,7 +86,8 @@ The request body takes the following properties:
      This format is supported by the `native` and `msq-dart` engines.
      The [SQL statements API](#query-from-deep-storage), the SQL task API, and exports don't support it.
      Other than `COMPLEX<json>`, complex values must reach the Broker as objects, such as the results of aggregations.
-     Selecting such a complex column without aggregating it with the `native` engine returns an error.
+     Selecting such a complex column without aggregating it with the `native` engine fails, and so does finalizing sketches with `sqlFinalizeOuterSketches`.
+     Strings can't contain the null character (`U+0000`), and each row must fit in 64 MiB.
 
 * `frameType`: For the `frames` result format only, the type of frames to return. The only supported value is `ROW_BASED_V2`, which is the default.
 
@@ -195,6 +196,7 @@ If an error occurs while Druid is sending the response body, the server handling
 This means that when you call the SQL API, you must properly handle response truncation.
 For  `object` and `array` formats, truncated responses are invalid JSON.
 For line-oriented formats, Druid includes a newline character as the final character of every complete response. Absence of a final newline character indicates a truncated response.
+For the `frames` format, every complete response ends with the footer of the frame file. A missing or invalid footer indicates a truncated response. Druid sends nothing until the first frame is complete, so errors before that are reported as JSON.
 
 If you detect a truncated response, treat it as an error.
 
