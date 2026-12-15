@@ -71,7 +71,7 @@ public enum ResultFormat
     }
 
     @Override
-    public Writer createFormatter(final OutputStream outputStream, final ObjectMapper jsonMapper) throws IOException
+    public Writer createFormatter(final OutputStream outputStream, final ObjectMapper jsonMapper)
     {
       return new FramesWriter(outputStream, jsonMapper, FramesWriter.DEFAULT_FRAME_TYPE);
     }
@@ -81,7 +81,7 @@ public enum ResultFormat
         final OutputStream outputStream,
         final ObjectMapper jsonMapper,
         final SqlQuery sqlQuery
-    ) throws IOException
+    )
     {
       return new FramesWriter(outputStream, jsonMapper, sqlQuery.effectiveFrameType());
     }
