@@ -44,6 +44,7 @@ import org.apache.druid.segment.RowBasedColumnSelectorFactory;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.segment.column.ValueType;
+import org.apache.druid.segment.data.ObjectStrategy;
 import org.apache.druid.segment.nested.NestedDataComplexTypeSerde;
 import org.apache.druid.segment.nested.StructuredData;
 import org.apache.druid.segment.serde.ComplexMetricSerde;
@@ -118,7 +119,7 @@ public class FramesWriter implements ResultFormat.Writer
   @Nullable
   private List<String> columnNames;
   @Nullable
-  private Class<?>[] complexClasses;
+  private ObjectStrategy<?>[] complexStrategies;
   @Nullable
   private RowBasedColumnSelectorFactory<Object[]> columnSelectorFactory;
   /**
@@ -315,13 +316,13 @@ public class FramesWriter implements ResultFormat.Writer
     final RowSignature signature = signatureBuilder.build();
     this.signature = signature;
     this.columnNames = columnNames;
-    this.complexClasses = new Class<?>[signature.size()];
+    this.complexStrategies = new ObjectStrategy<?>[signature.size()];
 
     final List<Map<String, Object>> columns = new ArrayList<>(signature.size());
     for (int i = 0; i < signature.size(); i++) {
       final String columnName = columnNames.get(i);
       final ColumnType columnType = columnTypes.get(i);
-      complexClasses[i] = getComplexClass(columnName, columnType);
+      complexStrategies[i] = getComplexStrategy(columnName, columnType);
 
       final Map<String, Object> column = new LinkedHashMap<>();
       column.put("name", columnName);
@@ -455,10 +456,10 @@ public class FramesWriter implements ResultFormat.Writer
   }
 
   /**
-   * Returns the class of the values of a complex column, or null if the column is not complex.
+   * Returns the strategy for the values of a complex column, or null if the column is not complex.
    */
   @Nullable
-  private static Class<?> getComplexClass(final String columnName, @Nullable final ColumnType columnType)
+  private static ObjectStrategy<?> getComplexStrategy(final String columnName, @Nullable final ColumnType columnType)
   {
     if (columnType == null || columnType.getType() != ValueType.COMPLEX) {
       return null;
@@ -477,7 +478,7 @@ public class FramesWriter implements ResultFormat.Writer
                           );
     }
 
-    return serde.getObjectStrategy().getClazz();
+    return serde.getObjectStrategy();
   }
 
   /**
@@ -514,7 +515,13 @@ public class FramesWriter implements ResultFormat.Writer
           // JSON values can reach the Broker as plain maps, lists, or primitives, such as from scan queries.
           return StructuredData.wrap(value);
         }
-        if (!complexClasses[columnNumber].isInstance(value)) {
+        final ObjectStrategy<?> strategy = complexStrategies[columnNumber];
+        if (value instanceof ByteBuffer && !strategy.getClazz().isInstance(value)) {
+          // Some aggregators, such as bloom filters, keep their results serialized.
+          final ByteBuffer buffer = ((ByteBuffer) value).duplicate();
+          return strategy.fromByteBuffer(buffer, buffer.remaining());
+        }
+        if (!strategy.getClazz().isInstance(value)) {
           throw DruidException.forPersona(DruidException.Persona.USER)
                               .ofCategory(DruidException.Category.UNSUPPORTED)
                               .build(

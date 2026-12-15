@@ -46,6 +46,7 @@ import javax.annotation.Nullable;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -318,6 +319,24 @@ public class FramesWriterTest
       Assertions.assertEquals(DruidException.Category.UNSUPPORTED, e.getCategory());
       Assertions.assertTrue(e.getMessage().startsWith("Column[n] of type[" + type + "] has a value of"), e.getMessage());
     }
+  }
+
+  @Test
+  public void testSerializedComplexValue() throws Exception
+  {
+    // Some aggregators, such as bloom filters, return their results as serialized bytes.
+    final HyperLogLogCollector collector = HyperLogLogCollector.makeLatestCollector();
+    collector.add(new byte[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16});
+    final ByteBuffer buffer = ByteBuffer.wrap(collector.toByteArray());
+    final RowSignature signature =
+        RowSignature.builder().add("c", ColumnType.ofComplex(HyperUniquesSerde.TYPE_NAME)).build();
+
+    final FramesTestUtil.Response response = FramesTestUtil.decode(
+        write(signature, ImmutableList.of(Collections.singletonList(buffer))),
+        JSON_MAPPER
+    );
+    Assertions.assertEquals(collector, response.getRows().get(0).get(0));
+    Assertions.assertEquals(0, buffer.position());
   }
 
   @Test
