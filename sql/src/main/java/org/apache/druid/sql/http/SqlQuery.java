@@ -100,11 +100,13 @@ public class SqlQuery
     this.queryContext = QueryContext.of(context);
     this.parameters = parameters == null ? ImmutableList.of() : parameters;
 
-    if (typesHeader && !header) {
+    // Typed formats always have a header with types, so these properties do not apply to them.
+    final boolean canOmitHeader = !this.resultFormat.isTyped();
+    if (canOmitHeader && typesHeader && !header) {
       throw new ISE("Cannot include 'typesHeader' without 'header'");
     }
 
-    if (sqlTypesHeader && !header) {
+    if (canOmitHeader && sqlTypesHeader && !header) {
       throw new ISE("Cannot include 'sqlTypesHeader' without 'header'");
     }
 

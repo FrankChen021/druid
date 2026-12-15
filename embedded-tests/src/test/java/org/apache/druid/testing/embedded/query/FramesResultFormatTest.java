@@ -94,6 +94,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import javax.annotation.Nullable;
 import javax.ws.rs.core.MediaType;
 import java.util.ArrayList;
 import java.util.List;
@@ -624,6 +625,30 @@ public class FramesResultFormatTest extends QueryTestBase
     return Assertions.assertInstanceOf(HllSketchHolder.class, value).getEstimate();
   }
 
+  @Test
+  public void testAcceptHeader() throws Exception
+  {
+    final Map<ResultFormat, String> contentTypes = ImmutableMap.of(
+        ResultFormat.FRAMES, "application/octet-stream",
+        ResultFormat.CSV, "text/csv",
+        ResultFormat.ARRAYLINES, "text/plain",
+        ResultFormat.ARRAY, "application/json"
+    );
+    for (final Map.Entry<ResultFormat, String> entry : contentTypes.entrySet()) {
+      final BytesFullResponseHolder response =
+          post("SELECT COUNT(*) FROM %s", ImmutableMap.of(), entry.getKey(), entry.getValue());
+      Assertions.assertEquals(200, response.getStatus().code(), entry.getValue());
+      final String contentType = response.getResponse().headers().get("Content-Type");
+      Assertions.assertTrue(contentType.startsWith(entry.getValue()), contentType);
+
+      // Errors are JSON even if the client asks only for the type of the results.
+      final BytesFullResponseHolder error =
+          post("SELECT nonexistent FROM %s", ImmutableMap.of(), entry.getKey(), entry.getValue());
+      Assertions.assertEquals(400, error.getStatus().code(), entry.getValue());
+      Assertions.assertEquals("application/json", error.getResponse().headers().get("Content-Type"));
+    }
+  }
+
   private FramesTestUtil.Response query(final String sql, final Map<String, Object> context) throws Exception
   {
     final BytesFullResponseHolder response = post(sql, context);
@@ -637,17 +662,31 @@ public class FramesResultFormatTest extends QueryTestBase
    */
   private BytesFullResponseHolder post(final String sql, final Map<String, Object> context) throws Exception
   {
+    return post(sql, context, ResultFormat.FRAMES, null);
+  }
+
+  private BytesFullResponseHolder post(
+      final String sql,
+      final Map<String, Object> context,
+      final ResultFormat resultFormat,
+      @Nullable final String accept
+  ) throws Exception
+  {
     final Request request = new Request(HttpMethod.POST, URIs.toURL(routerEndpoint));
     request.setContent(
         MediaType.APPLICATION_JSON,
         jsonMapper.writeValueAsBytes(
             ImmutableMap.of(
                 "query", StringUtils.format(sql, dataSource),
-                "resultFormat", ResultFormat.FRAMES,
+                "resultFormat", resultFormat,
                 "context", context
             )
         )
     );
+
+    if (accept != null) {
+      request.setHeader("Accept", accept);
+    }
 
     return httpClientRef.go(request, new BytesFullResponseHandler()).get();
   }

@@ -147,6 +147,13 @@ class SqlResourceQueryResultPusher extends QueryResultPusher
           }
 
           @Override
+          public boolean canWriteException()
+          {
+            // Rows of SQL results are arrays with a value for each column.
+            return false;
+          }
+
+          @Override
           public void writeResponseEnd() throws IOException
           {
             writer.writeResponseEnd();

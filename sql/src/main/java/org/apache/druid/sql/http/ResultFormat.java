@@ -26,6 +26,7 @@ import org.apache.calcite.rel.type.RelDataType;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.server.QueryResultPusher;
+import org.apache.druid.server.http.HttpMediaType;
 
 import javax.annotation.Nullable;
 import javax.ws.rs.core.MediaType;
@@ -53,7 +54,7 @@ public enum ResultFormat
     @Override
     public String contentType()
     {
-      return MediaType.TEXT_PLAIN;
+      return HttpMediaType.TEXT_PLAIN_UTF8;
     }
 
     @Override
@@ -97,7 +98,7 @@ public enum ResultFormat
     @Override
     public String contentType()
     {
-      return "text/csv";
+      return HttpMediaType.TEXT_CSV_UTF8;
     }
 
     @Override
@@ -125,7 +126,7 @@ public enum ResultFormat
     @Override
     public String contentType()
     {
-      return MediaType.TEXT_PLAIN;
+      return HttpMediaType.TEXT_PLAIN_UTF8;
     }
 
     @Override

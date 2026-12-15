@@ -54,6 +54,8 @@ import org.apache.druid.java.util.common.guava.Sequences;
 import org.apache.druid.java.util.common.io.Closer;
 import org.apache.druid.java.util.metrics.StubServiceEmitter;
 import org.apache.druid.math.expr.ExprMacroTable;
+import org.apache.druid.math.expr.ExpressionProcessing;
+import org.apache.druid.math.expr.ExpressionProcessingConfig;
 import org.apache.druid.query.DefaultQueryConfig;
 import org.apache.druid.query.DruidMetrics;
 import org.apache.druid.query.Query;
@@ -115,6 +117,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -1218,7 +1222,7 @@ public class SqlResourceTest extends CalciteTestBase
             ImmutableMap.of("name", "m1", "type", "FLOAT", "sqlType", "FLOAT"),
             ImmutableMap.of("name", "m2", "type", "DOUBLE", "sqlType", "DOUBLE"),
             ImmutableMap.of("name", "unique_dim1", "type", "COMPLEX<hyperUnique>", "sqlType", "OTHER"),
-            ImmutableMap.of("name", "EXPR$7", "type", "ARRAY<LONG>", "sqlType", "ARRAY"),
+            ImmutableMap.of("name", "EXPR$7", "type", "ARRAY<LONG>", "sqlType", "ARRAY", "elementSqlType", "BIGINT"),
             ImmutableMap.of("name", "EXPR$8", "type", "LONG", "sqlType", "DATE"),
             ImmutableMap.of("name", "EXPR$9", "type", "LONG", "sqlType", "BOOLEAN")
         ),
@@ -1329,9 +1333,11 @@ public class SqlResourceTest extends CalciteTestBase
     );
   }
 
-  @Test
-  public void testFramesResultFormatErrorAfterFirstFrame() throws Exception
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testFramesResultFormatErrorAfterFirstFrame(final boolean writeExceptionAsRow) throws Exception
   {
+    // Frames cannot have an exception as a row, so writeExceptionBodyAsResponseRow has no effect.
     // Each row but the last needs most of a frame, so the first frame is sent before the last row fails.
     final String query = """
         SELECT CASE WHEN dim1 = 'abc' THEN U&'\\0000' ELSE RPAD(dim1, 700000, 'x') END AS "bad"
@@ -1339,8 +1345,10 @@ public class SqlResourceTest extends CalciteTestBase
         WHERE dim1 IN ('1', 'def', 'abc')""";
     final MockHttpServletRequest request = makeRegularUserReq();
     request.headers.put(HttpHeader.TE.asString(), "trailers");
+    final Map<String, Object> context =
+        QueryContext.ofMap(QueryContextParameters.WRITE_EXCEPTION_BODY_AS_RESPONSE_ROW, writeExceptionAsRow);
     final MockHttpServletResponse response = postForAsyncResponse(
-        new SqlQuery(query, ResultFormat.FRAMES, false, false, false, null, null),
+        new SqlQuery(query, ResultFormat.FRAMES, false, false, false, context, null),
         request
     );
     Assertions.assertEquals(Status.OK.getStatusCode(), response.getStatus());
@@ -1379,6 +1387,77 @@ public class SqlResourceTest extends CalciteTestBase
     for (int i = 0; i < 2; i++) {
       Assertions.assertEquals(1, ((Object[]) expected.get(i)).length);
       Assertions.assertArrayEquals((Object[]) expected.get(i), (Object[]) actual.get(i));
+    }
+  }
+
+  @Test
+  public void testFramesResultFormatWithElementTypes() throws Exception
+  {
+    // Druid stores all of these elements as LONG, so only the SQL type tells them apart.
+    final String query = """
+        SELECT
+          ARRAY[__time] AS "timestamps",
+          ARRAY[CAST(__time AS DATE)] AS "dates",
+          ARRAY[dim1 = 'abc'] AS "booleans",
+          ARRAY[cnt] AS "longs"
+        FROM foo
+        LIMIT 1""";
+    final FramesTestUtil.Response response = FramesTestUtil.decode(
+        doPostBytes(new SqlQuery(query, ResultFormat.FRAMES, false, false, false, null, null)),
+        JSON_MAPPER
+    );
+    Assertions.assertEquals(
+        ImmutableList.of(
+            arrayColumn("timestamps", "TIMESTAMP"),
+            arrayColumn("dates", "DATE"),
+            arrayColumn("booleans", "BOOLEAN"),
+            arrayColumn("longs", "BIGINT")
+        ),
+        response.getHeader().get("columns")
+    );
+  }
+
+  @Test
+  public void testFramesResultFormatWithSingleElementMultiValueString() throws Exception
+  {
+    // A multi-value string with one element reads as a string, and MV_TO_ARRAY keeps it as an array.
+    final List<Object> row = queryFrames("SELECT dim3, MV_TO_ARRAY(dim3) FROM foo WHERE dim1 = '2'", null).get(0);
+    Assertions.assertEquals("d", row.get(0));
+    Assertions.assertArrayEquals(new Object[]{"d"}, (Object[]) row.get(1));
+  }
+
+  private static Map<String, Object> arrayColumn(final String name, final String elementSqlType)
+  {
+    return ImmutableMap.of(
+        "name", name,
+        "type", "ARRAY<LONG>",
+        "sqlType", "ARRAY",
+        "elementSqlType", elementSqlType
+    );
+  }
+
+  @Test
+  public void testFramesResultFormatWithArraysAsMultiValueStrings() throws Exception
+  {
+    // In this mode Druid turns the numbers into strings, so the query must fail rather than return them.
+    final String property = ExpressionProcessingConfig.PROCESS_ARRAYS_AS_MULTIVALUE_STRINGS_CONFIG_STRING;
+    System.setProperty(property, "true");
+    ExpressionProcessing.initializeForTests();
+    try {
+      final MockHttpServletResponse response = postForAsyncResponse(
+          new SqlQuery("SELECT ARRAY[cnt] AS \"a\" FROM foo LIMIT 1", ResultFormat.FRAMES, false, false, false, null, null),
+          makeRegularUserReq()
+      );
+      Assertions.assertEquals(501, response.getStatus());
+      Assertions.assertEquals(
+          "Column[a] is an array, which resultFormat[frames] does not support when"
+          + " druid.expressions.processArraysAsMultiValueStrings is true",
+          deserializeResponse(response, ErrorResponse.class).getUnderlyingException().getMessage()
+      );
+    }
+    finally {
+      System.clearProperty(property);
+      ExpressionProcessing.initializeForTests();
     }
   }
 
@@ -1784,9 +1863,9 @@ public class SqlResourceTest extends CalciteTestBase
     final Map<ResultFormat, String> expected = ImmutableMap.<ResultFormat, String>builder()
         .put(ResultFormat.OBJECT, "application/json")
         .put(ResultFormat.ARRAY, "application/json")
-        .put(ResultFormat.OBJECTLINES, "text/plain")
-        .put(ResultFormat.ARRAYLINES, "text/plain")
-        .put(ResultFormat.CSV, "text/csv")
+        .put(ResultFormat.OBJECTLINES, "text/plain; charset=UTF-8")
+        .put(ResultFormat.ARRAYLINES, "text/plain; charset=UTF-8")
+        .put(ResultFormat.CSV, "text/csv; charset=UTF-8")
         .put(ResultFormat.FRAMES, "application/octet-stream")
         .build();
     Assertions.assertEquals(EnumSet.allOf(ResultFormat.class), expected.keySet());
