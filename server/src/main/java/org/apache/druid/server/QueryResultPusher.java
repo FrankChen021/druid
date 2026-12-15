@@ -313,7 +313,8 @@ public abstract class QueryResultPusher
         // parse it and throw an exception on their side. It's assumed that if the caller is setting the
         // WRITE_EXCEPTION_BODY_AS_RESPONSE_ROW context value, they are able to handle this kind of response. If it's
         // not set, caller will continue to see a json parsing exception.
-        if (queryContext != null
+        if (accumulator.writer.canWriteException()
+            && queryContext != null
             && Boolean.parseBoolean(String.valueOf(queryContext.get(QueryResource.WRITE_EXCEPTION_BODY_AS_RESPONSE_ROW)))) {
           try {
             accumulator.writer.writeRow(e);
@@ -451,6 +452,15 @@ public abstract class QueryResultPusher
      * @param obj object representing the row
      */
     void writeRow(Object obj) throws IOException;
+
+    /**
+     * Whether {@link #writeRow} accepts an exception, for {@link QueryResource#WRITE_EXCEPTION_BODY_AS_RESPONSE_ROW}.
+     * If not, a response that fails after it starts is cut off, and only the trailers have the error.
+     */
+    default boolean canWriteException()
+    {
+      return true;
+    }
 
     /**
      * End of the response. Must allow the user to know that they have read all data successfully.

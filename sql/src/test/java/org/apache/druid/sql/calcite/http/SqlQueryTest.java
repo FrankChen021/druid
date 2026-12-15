@@ -26,6 +26,7 @@ import com.google.common.collect.ImmutableMap;
 import nl.jqno.equalsverifier.EqualsVerifier;
 import org.apache.calcite.avatica.SqlType;
 import org.apache.druid.frame.FrameType;
+import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.query.http.ClientSqlParameter;
 import org.apache.druid.query.http.ClientSqlQuery;
 import org.apache.druid.segment.TestHelper;
@@ -35,6 +36,8 @@ import org.apache.druid.sql.http.SqlParameter;
 import org.apache.druid.sql.http.SqlQuery;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class SqlQueryTest extends CalciteTestBase
 {
@@ -137,6 +140,27 @@ public class SqlQueryTest extends CalciteTestBase
     Assertions.assertNull(query.getFrameType());
     Assertions.assertEquals(FrameType.ROW_BASED_V2, query.effectiveFrameType());
     Assertions.assertFalse(JSON_MAPPER.writeValueAsString(query).contains("frameType"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"typesHeader", "sqlTypesHeader"})
+  public void testTypesHeaderWithoutHeader(final String property) throws Exception
+  {
+    // Frames always have a header with types, so these properties do not need 'header'.
+    final String json = "{\"query\":\"SELECT 1\",\"resultFormat\":\"%s\",\"%s\":true}";
+    Assertions.assertEquals(
+        ResultFormat.FRAMES,
+        JSON_MAPPER.readValue(StringUtils.format(json, "frames", property), SqlQuery.class).getResultFormat()
+    );
+
+    final Exception e = Assertions.assertThrows(
+        Exception.class,
+        () -> JSON_MAPPER.readValue(StringUtils.format(json, "array", property), SqlQuery.class)
+    );
+    Assertions.assertTrue(
+        e.getMessage().contains(StringUtils.format("Cannot include '%s' without 'header'", property)),
+        e.getMessage()
+    );
   }
 
   @Test

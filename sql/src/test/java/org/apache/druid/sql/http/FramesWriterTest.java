@@ -70,7 +70,7 @@ public class FramesWriterTest
   /**
    * Number of frame writers created, each of which allocates a whole arena.
    */
-  private int numFrameWriters;
+  private final List<Integer> frameSizes = new ArrayList<>();
 
   @BeforeAll
   public static void setUpClass()
@@ -183,14 +183,37 @@ public class FramesWriterTest
         FramesTestUtil.decode(write(signature, ImmutableList.of(Collections.singletonList("a"))), JSON_MAPPER)
                       .getNumFrames()
     );
-    Assertions.assertEquals(1, numFrameWriters);
+    Assertions.assertEquals(1, frameSizes.size());
 
     // Two of these rows do not fit in one frame, so each gets its own.
-    numFrameWriters = 0;
+    frameSizes.clear();
     final String value = Strings.repeat("x", FRAME_SIZE * 2 / 3);
     final List<List<Object>> rows = Collections.nCopies(3, Collections.singletonList(value));
     Assertions.assertEquals(3, FramesTestUtil.decode(write(signature, rows), JSON_MAPPER).getNumFrames());
-    Assertions.assertEquals(3, numFrameWriters);
+    Assertions.assertEquals(3, frameSizes.size());
+  }
+
+  @Test
+  public void testFrameStaysEnlargedForLargeRows() throws Exception
+  {
+    final RowSignature signature = RowSignature.builder().add("s", ColumnType.STRING).build();
+
+    // Each large row needs the largest frame, and the small rows then need only the initial size.
+    final List<List<Object>> rows = new ArrayList<>();
+    for (int i = 0; i < 3; i++) {
+      rows.add(Collections.singletonList(Strings.repeat("x", FRAME_SIZE * 2)));
+    }
+    for (int i = 0; i < 10; i++) {
+      rows.add(Collections.singletonList(Strings.repeat("y", FRAME_SIZE / 3)));
+    }
+
+    Assertions.assertEquals(rows, FramesTestUtil.decode(write(signature, rows), JSON_MAPPER).getRows());
+
+    // The frame grows once, is reused for the other large rows, and shrinks after them.
+    Assertions.assertEquals(
+        ImmutableList.of(FRAME_SIZE, FRAME_SIZE * 2, MAX_FRAME_SIZE, MAX_FRAME_SIZE, MAX_FRAME_SIZE, FRAME_SIZE),
+        frameSizes.subList(0, 6)
+    );
   }
 
   @Test
@@ -425,7 +448,7 @@ public class FramesWriterTest
         FRAME_SIZE,
         MAX_FRAME_SIZE,
         frameSize -> {
-          numFrameWriters++;
+          frameSizes.add(frameSize);
           return new ArenaMemoryAllocatorFactory(frameSize);
         }
     );

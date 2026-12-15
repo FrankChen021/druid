@@ -24,6 +24,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeField;
+import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.error.InvalidInput;
 import org.apache.druid.frame.Frame;
@@ -68,6 +69,7 @@ import java.util.function.IntFunction;
  * The version comes first so that a later version can change everything after it.
  * The header has {@code frameType} and {@code columns}.
  * Columns are objects with the {@code name}, Druid {@code type}, and SQL {@code sqlType} of each column.
+ * Arrays also have the SQL type of their elements, {@code elementSqlType}.
  * Column names can repeat, as in other result formats, so readers must find columns by position.
  * The frame file ends with a footer, which is missing if the query fails after the response starts.
  * Nothing is written until the first frame is complete, so a query that fails before that returns a regular error.
@@ -184,13 +186,23 @@ public class FramesWriter implements ResultFormat.Writer
   ) throws IOException
   {
     final List<ColumnType> columnTypes = new ArrayList<>(rowType.getFieldCount());
-    final List<String> sqlTypes = new ArrayList<>(rowType.getFieldCount());
     for (final RelDataTypeField field : rowType.getFieldList()) {
-      columnTypes.add(Calcites.getColumnTypeForRelDataType(field.getType()));
-      sqlTypes.add(field.getType().getSqlTypeName().getName());
+      final ColumnType columnType = Calcites.getColumnTypeForRelDataType(field.getType());
+      if (field.getType().getSqlTypeName() == SqlTypeName.ARRAY && columnType != null && !columnType.isArray()) {
+        // Druid turns the elements into strings in this mode, so the array cannot be returned as declared.
+        throw DruidException.forPersona(DruidException.Persona.USER)
+                            .ofCategory(DruidException.Category.UNSUPPORTED)
+                            .build(
+                                "Column[%s] is an array, which resultFormat[%s] does not support when"
+                                + " druid.expressions.processArraysAsMultiValueStrings is true",
+                                field.getName(),
+                                ResultFormat.FRAMES
+                            );
+      }
+      columnTypes.add(columnType);
     }
 
-    start(rowType.getFieldNames(), columnTypes, sqlTypes);
+    start(rowType.getFieldNames(), columnTypes, rowType);
   }
 
   @Override
@@ -202,7 +214,7 @@ public class FramesWriter implements ResultFormat.Writer
       columnTypes.add(rowSignature.getColumnType(i).orElse(null));
     }
 
-    start(rowSignature.getColumnNames(), columnTypes, Collections.nCopies(rowSignature.size(), null));
+    start(rowSignature.getColumnNames(), columnTypes, null);
   }
 
   @Override
@@ -299,7 +311,7 @@ public class FramesWriter implements ResultFormat.Writer
   private void start(
       final List<String> columnNames,
       final List<ColumnType> columnTypes,
-      final List<String> sqlTypes
+      @Nullable final RelDataType sqlRowType
   ) throws IOException
   {
     if (this.signature != null) {
@@ -324,8 +336,12 @@ public class FramesWriter implements ResultFormat.Writer
       final Map<String, Object> column = new LinkedHashMap<>();
       column.put("name", columnName);
       column.put("type", columnType == null ? null : columnType.asTypeString());
-      if (sqlTypes.get(i) != null) {
-        column.put("sqlType", sqlTypes.get(i));
+      if (sqlRowType != null) {
+        final RelDataType sqlType = sqlRowType.getFieldList().get(i).getType();
+        column.put("sqlType", sqlType.getSqlTypeName().getName());
+        if (sqlType.getSqlTypeName() == SqlTypeName.ARRAY) {
+          column.put("elementSqlType", sqlType.getComponentType().getSqlTypeName().getName());
+        }
       }
       columns.add(column);
     }
@@ -449,7 +465,10 @@ public class FramesWriter implements ResultFormat.Writer
     frameFileWriter.write(frame.asRAC(), FrameFileWriter.NO_PARTITION);
     frameWriter.close();
     frameWriter = null;
-    frameSize = initialFrameSize;
+    // Keep an enlarged frame while rows need it, rather than growing it again for each row.
+    if (frame.numBytes() / frame.numRows() <= initialFrameSize) {
+      frameSize = initialFrameSize;
+    }
   }
 
   /**

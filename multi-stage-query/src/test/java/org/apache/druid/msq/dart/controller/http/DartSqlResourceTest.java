@@ -572,7 +572,7 @@ public class DartSqlResourceTest extends MSQTestBase
     Assertions.assertEquals(
         ImmutableList.of(
             ImmutableMap.of("name", "t", "type", "LONG", "sqlType", "TIMESTAMP"),
-            ImmutableMap.of("name", "arr", "type", "ARRAY<STRING>", "sqlType", "ARRAY"),
+            ImmutableMap.of("name", "arr", "type", "ARRAY<STRING>", "sqlType", "ARRAY", "elementSqlType", "CHAR"),
             ImmutableMap.of("name", "n", "type", "LONG", "sqlType", "INTEGER")
         ),
         response.getHeader().get("columns")
