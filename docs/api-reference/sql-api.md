@@ -78,8 +78,9 @@ The request body takes the following properties:
 
   * `frames`: Returns results in Druid's binary frame format, the format the multi-stage query engine uses to exchange data, with the HTTP response header `Content-Type: application/octet-stream`.
      Values keep their types: complex values, such as sketches, are stored with their own binary encoding, and `TIMESTAMP` and `DATE` values are UTC milliseconds.
-     The response is a 4-byte big-endian length, followed by a UTF-8 JSON header of that length, and then a frame file.
-     The header has `formatVersion`, `frameType`, and `columns`, a list with the `name`, Druid `type`, and SQL `sqlType` of each column.
+     The response is a version byte, which is `1`, followed by a 4-byte big-endian length, a UTF-8 JSON header of that length, and then a frame file.
+     A later version can change everything after the version byte, so clients must check it first and reject versions they don't know.
+     The header has `frameType` and `columns`, a list with the `name`, Druid `type`, and SQL `sqlType` of each column.
      Column names can repeat, as in other formats, so find columns by position.
      The frame file ends with a footer, so you can detect a truncated response.
      The header is always included, so the `header`, `typesHeader`, and `sqlTypesHeader` properties don't apply to this format.
