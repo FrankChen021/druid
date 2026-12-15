@@ -31,6 +31,7 @@ import org.apache.druid.hll.HyperLogLogCollector;
 import org.apache.druid.jackson.DefaultObjectMapper;
 import org.apache.druid.java.util.common.ISE;
 import org.apache.druid.java.util.common.StringUtils;
+import org.apache.druid.query.aggregation.SerializablePairLongLongComplexMetricSerde;
 import org.apache.druid.query.aggregation.hyperloglog.HyperUniquesSerde;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
@@ -337,6 +338,25 @@ public class FramesWriterTest
     );
     Assertions.assertEquals(collector, response.getRows().get(0).get(0));
     Assertions.assertEquals(0, buffer.position());
+  }
+
+  @Test
+  public void testComplexValueThatCannotBeRestored()
+  {
+    final String typeName = SerializablePairLongLongComplexMetricSerde.TYPE_NAME;
+    ComplexMetrics.registerSerde(typeName, new SerializablePairLongLongComplexMetricSerde());
+    final RowSignature signature = RowSignature.builder().add("c", ColumnType.ofComplex(typeName)).build();
+    // Pairs are restored from maps, but this one has no timestamp.
+    final DruidException e = Assertions.assertThrows(
+        DruidException.class,
+        () -> write(signature, ImmutableList.of(Collections.singletonList(Collections.singletonMap("rhs", 1))))
+    );
+    Assertions.assertEquals(DruidException.Category.UNSUPPORTED, e.getCategory());
+    Assertions.assertTrue(
+        e.getMessage().startsWith("Column[c] of type[COMPLEX<serializablePairLongLong>] has a value of class["),
+        e.getMessage()
+    );
+    Assertions.assertNotNull(e.getCause());
   }
 
   @Test
