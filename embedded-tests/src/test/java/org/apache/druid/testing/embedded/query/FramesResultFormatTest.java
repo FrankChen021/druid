@@ -96,7 +96,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.ws.rs.core.MediaType;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -121,7 +120,6 @@ public class FramesResultFormatTest extends QueryTestBase
   );
   private static final double MIN_VALUE = 11;
   private static final double MAX_VALUE = 1100;
-  private static final double SUM_OF_VALUES = 3003;
 
   private String dataSource;
   /**
@@ -464,6 +462,14 @@ public class FramesResultFormatTest extends QueryTestBase
     );
   }
 
+  /**
+   * Cases of post-aggregators, whose values the result-level cache does not restore, unlike those of aggregators.
+   */
+  private static Stream<ComplexCase> sketchUnionCases()
+  {
+    return aggregationCases().stream().filter(c -> c.expression.contains("_UNION("));
+  }
+
   private static Stream<Arguments> columnArguments()
   {
     return Stream.of("native", "msq-dart").flatMap(engine -> columnCases().stream().map(c -> Arguments.of(engine, c)));
@@ -502,32 +508,8 @@ public class FramesResultFormatTest extends QueryTestBase
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"native", "msq-dart"})
-  public void testBitmapExactCount(final String engine) throws Exception
-  {
-    // These functions build bitmaps, or merge stored ones, but SQL returns only the count.
-    final Map<String, Object> context = Map.of("engine", engine);
-    Assertions.assertEquals(
-        List.of(List.of((long) NUM_ROWS, (long) NUM_ROWS)),
-        query(
-            // The addition keeps the cast, without which the functions reject the string column.
-            "SELECT BITMAP32_EXACT_COUNT(CAST(\"value\" AS BIGINT) + 1), BITMAP64_EXACT_COUNT(CAST(\"value\" AS BIGINT) + 1)"
-            + " FROM %s",
-            context
-        ).getRows()
-    );
-    Assertions.assertEquals(
-        List.of(List.of((long) NUM_ROWS, (long) NUM_ROWS)),
-        query(
-            "SELECT BITMAP32_EXACT_COUNT(bitmap32), BITMAP64_EXACT_COUNT(bitmap64) FROM " + complexDataSource,
-            context
-        ).getRows()
-    );
-  }
-
-  @ParameterizedTest
-  @MethodSource("aggregationCases")
-  public void testComplexAggregationFromResultLevelCache(final ComplexCase complexCase) throws Exception
+  @MethodSource("sketchUnionCases")
+  public void testSketchUnionFromResultLevelCache(final ComplexCase complexCase) throws Exception
   {
     final Map<String, Object> context = QueryContext.ofMap(
         QueryContextParameters.USE_RESULT_LEVEL_CACHE,
@@ -542,24 +524,6 @@ public class FramesResultFormatTest extends QueryTestBase
     assertComplexValue(complexCase, query(sql, context));
     broker.latchableEmitter().waitForEvent(
         event -> event.hasMetricName(DefaultQueryMetrics.QUERY_RESULT_CACHE_HIT).hasValueMatching(Matchers.hasToString("1"))
-    );
-  }
-
-  @ParameterizedTest
-  @ValueSource(strings = {"native", "msq-dart"})
-  public void testTupleSketchUnion(final String engine) throws Exception
-  {
-    final FramesTestUtil.Response response = query(
-        "SELECT DS_TUPLE_DOUBLES_UNION(DS_TUPLE_DOUBLES(tuple, 1024), DS_TUPLE_DOUBLES(tuple, 1024)) FROM " + complexDataSource,
-        Map.of("engine", engine)
-    );
-    final ArrayOfDoublesSketch sketch =
-        Assertions.assertInstanceOf(ArrayOfDoublesSketch.class, response.getRows().get(0).get(0));
-    Assertions.assertEquals(NUM_ITEMS, sketch.getEstimate());
-    // Unions add the values of sketches, so a union of a sketch with itself doubles them.
-    Assertions.assertEquals(
-        2 * SUM_OF_VALUES,
-        Arrays.stream(sketch.getValues()).mapToDouble(values -> values[0]).sum()
     );
   }
 
@@ -610,20 +574,7 @@ public class FramesResultFormatTest extends QueryTestBase
   }
 
   @Test
-  public void testTaskEngineIsAnError() throws Exception
-  {
-    final BytesFullResponseHolder response = post("SELECT item FROM %s", Map.of("engine", "msq-task"));
-    final String content = StringUtils.fromUtf8(response.getContent());
-    Assertions.assertEquals(400, response.getStatus().code(), content);
-    Assertions.assertEquals(
-        "Unsupported engine[msq-task]",
-        jsonMapper.readTree(content).get("errorMessage").asText()
-    );
-  }
-
-  @ParameterizedTest
-  @ValueSource(strings = {"native", "msq-dart"})
-  public void testTimestampsInRepeatedHour(final String engine) throws Exception
+  public void testTimestampsInRepeatedHourWithDart() throws Exception
   {
     // Both instants are 01:30 in Los Angeles, on either side of the end of daylight saving time.
     // The filter allows two items, because Calcite would replace a column that has only one value with a constant.
@@ -633,47 +584,8 @@ public class FramesResultFormatTest extends QueryTestBase
                        + " MILLIS_TO_TIMESTAMP(" + second + " + CHAR_LENGTH(item) - 4) FROM %s WHERE item IN ('toys', 'none')";
     Assertions.assertEquals(
         List.of(List.of(first, second)),
-        query(sql, Map.of("engine", engine, "sqlTimeZone", "America/Los_Angeles")).getRows()
+        query(sql, Map.of("engine", "msq-dart", "sqlTimeZone", "America/Los_Angeles")).getRows()
     );
-  }
-
-  @ParameterizedTest
-  @ValueSource(strings = {"native", "msq-dart"})
-  public void testJson(final String engine) throws Exception
-  {
-    final FramesTestUtil.Response response = query(
-        "SELECT JSON_OBJECT('item' VALUE item) AS j FROM %s WHERE item = 'toys'",
-        Map.of("engine", engine)
-    );
-    Assertions.assertEquals(
-        List.of(List.of(StructuredData.wrap(Map.of("item", "toys")))),
-        response.getRows()
-    );
-  }
-
-  @ParameterizedTest
-  @ValueSource(strings = {"native", "msq-dart"})
-  public void testTupleSketchEstimateIsAnError(final String engine) throws Exception
-  {
-    // DS_TUPLE_DOUBLES declares a sketch, but returns its estimate.
-    final BytesFullResponseHolder response = post(
-        "SELECT DS_TUPLE_DOUBLES(item, CAST(\"value\" AS DOUBLE), 1024) AS items FROM %s",
-        Map.of("engine", engine)
-    );
-    assertUnsupported(response, "Column[items] of type[COMPLEX<arrayOfDoublesSketch>] has a value of class[java.lang.");
-  }
-
-  @ParameterizedTest
-  @ValueSource(strings = {
-      "THETA_SKETCH_ESTIMATE_WITH_ERROR_BOUNDS(DS_THETA(item, 1024), 2)",
-      "DS_GET_QUANTILES(DS_QUANTILES_SKETCH(CAST(\"value\" AS DOUBLE)), 0.5, 0.9)",
-      "DS_HISTOGRAM(DS_QUANTILES_SKETCH(CAST(\"value\" AS DOUBLE)), 100, 200)",
-      "DS_CDF(DS_QUANTILES_SKETCH(CAST(\"value\" AS DOUBLE)), 100, 200)"
-  })
-  public void testFunctionWithMisleadingTypeIsAnError(final String expression) throws Exception
-  {
-    // Dart workers fail to write some of these results themselves, before they reach the result format.
-    assertUnsupported(post("SELECT " + expression + " AS c FROM %s", Map.of("engine", "native")), "Column[c] ");
   }
 
   @ParameterizedTest

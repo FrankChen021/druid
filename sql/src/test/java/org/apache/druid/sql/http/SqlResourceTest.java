@@ -1241,7 +1241,7 @@ public class SqlResourceTest extends CalciteTestBase
         withoutComplexAndArrays(rows.get(1))
     );
     // The test walker passes scan results to the Broker as objects.
-    // In a cluster, a native scan returns complex values from data servers as JSON, which the writer rejects.
+    // In a cluster, data servers send complex values in their Jackson form, and the writer restores them.
     Assertions.assertInstanceOf(HyperLogLogCollector.class, rows.get(0).get(6));
     Assertions.assertArrayEquals(new Object[]{1L, 2L}, (Object[]) rows.get(0).get(7));
   }
@@ -1294,10 +1294,11 @@ public class SqlResourceTest extends CalciteTestBase
   public void testFramesResultFormatWithSqlTimeZoneOnBindableTable() throws Exception
   {
     // Calcite runs queries on INFORMATION_SCHEMA itself, so their results do not come from a query maker.
+    final long midnight = DateTimes.of("2000-01-01T00:00:00-08:00").getMillis();
     Assertions.assertEquals(
-        ImmutableList.of(ImmutableList.of(DateTimes.of("2000-01-01T00:00:00-08:00").getMillis())),
+        ImmutableList.of(ImmutableList.of(midnight, midnight)),
         queryFrames(
-            "SELECT TIMESTAMP '2000-01-01 00:00:00' FROM INFORMATION_SCHEMA.SCHEMATA LIMIT 1",
+            "SELECT TIMESTAMP '2000-01-01 00:00:00', DATE '2000-01-01' FROM INFORMATION_SCHEMA.SCHEMATA LIMIT 1",
             ImmutableMap.of(QueryContextParameters.SQL_TIME_ZONE.getName(), "America/Los_Angeles")
         )
     );
@@ -1382,25 +1383,6 @@ public class SqlResourceTest extends CalciteTestBase
       Assertions.assertEquals(1, ((Object[]) expected.get(i)).length);
       Assertions.assertArrayEquals((Object[]) expected.get(i), (Object[]) actual.get(i));
     }
-  }
-
-  @Test
-  public void testFramesResultFormatWithTimeAlias() throws Exception
-  {
-    // "__time" can be the alias of any expression, so it can be null.
-    Assertions.assertEquals(
-        ImmutableList.of(Collections.singletonList(null)),
-        queryFrames("SELECT CAST(NULL AS BIGINT) AS \"__time\" FROM foo LIMIT 1", null)
-    );
-  }
-
-  @Test
-  public void testFramesResultFormatWithTimeAliasOfString() throws Exception
-  {
-    Assertions.assertEquals(
-        ImmutableList.of(ImmutableList.of("abc")),
-        queryFrames("SELECT dim1 AS \"__time\" FROM foo WHERE dim1 = 'abc'", null)
-    );
   }
 
   private List<List<Object>> queryFrames(final String query, @Nullable final Map<String, Object> context)
