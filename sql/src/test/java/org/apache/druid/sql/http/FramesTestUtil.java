@@ -25,6 +25,7 @@ import org.apache.druid.frame.Frame;
 import org.apache.druid.frame.channel.ReadableByteChunksFrameChannel;
 import org.apache.druid.frame.read.FrameReader;
 import org.apache.druid.frame.testutil.FrameTestUtil;
+import org.apache.druid.java.util.common.ISE;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
 
@@ -39,6 +40,11 @@ import java.util.Map;
  */
 public class FramesTestUtil
 {
+  /**
+   * Position of the JSON header, which follows the version byte and the header length.
+   */
+  private static final int HEADER_OFFSET = Byte.BYTES + Integer.BYTES;
+
   private FramesTestUtil()
   {
     // No instantiation.
@@ -81,11 +87,24 @@ public class FramesTestUtil
   }
 
   /**
+   * Returns the length of the JSON header, after checking the version byte before it.
+   */
+  private static int headerLength(final byte[] bytes)
+  {
+    final ByteBuffer buffer = ByteBuffer.wrap(bytes);
+    final byte version = buffer.get();
+    if (version != FramesWriter.FORMAT_VERSION) {
+      throw new ISE("Unknown version[%d]", version);
+    }
+    return buffer.getInt();
+  }
+
+  /**
    * Returns the frame file of a response, which is everything after the header.
    */
   public static byte[] frameFileBytes(final byte[] bytes)
   {
-    return Arrays.copyOfRange(bytes, Integer.BYTES + ByteBuffer.wrap(bytes).getInt(), bytes.length);
+    return Arrays.copyOfRange(bytes, HEADER_OFFSET + headerLength(bytes), bytes.length);
   }
 
   /**
@@ -95,9 +114,8 @@ public class FramesTestUtil
    */
   public static Response decode(final byte[] bytes, final ObjectMapper jsonMapper) throws Exception
   {
-    final int headerLength = ByteBuffer.wrap(bytes).getInt();
     final Map<String, Object> header = jsonMapper.readValue(
-        Arrays.copyOfRange(bytes, Integer.BYTES, Integer.BYTES + headerLength),
+        Arrays.copyOfRange(bytes, HEADER_OFFSET, HEADER_OFFSET + headerLength(bytes)),
         new TypeReference<>() {}
     );
 

@@ -65,9 +65,10 @@ import java.util.function.IntFunction;
 /**
  * Writer for {@link ResultFormat#FRAMES}.
  * <p>
- * The response is a 4-byte big-endian length, a UTF-8 JSON header of that length, and then a frame file as
- * {@link FrameFileWriter} writes it.
- * The header has {@code formatVersion}, {@code frameType}, and {@code columns}, a list of objects with the
+ * The response is a version byte, {@link #FORMAT_VERSION}, then a 4-byte big-endian length, a UTF-8 JSON header of
+ * that length, and a frame file as {@link FrameFileWriter} writes it.
+ * The version comes first so that a later version can change everything after it.
+ * The header has {@code frameType} and {@code columns}, a list of objects with the
  * {@code name}, Druid {@code type}, and SQL {@code sqlType} of each column.
  * Column names can repeat, as in other result formats, so readers must find columns by position.
  * The frame file ends with a footer, which is missing if the query fails after the response starts.
@@ -77,7 +78,7 @@ import java.util.function.IntFunction;
  */
 public class FramesWriter implements ResultFormat.Writer
 {
-  public static final int FORMAT_VERSION = 1;
+  public static final byte FORMAT_VERSION = 1;
   public static final FrameType DEFAULT_FRAME_TYPE = FrameType.ROW_BASED_V2;
   public static final List<FrameType> SUPPORTED_FRAME_TYPES = ImmutableList.of(FrameType.ROW_BASED_V2);
 
@@ -121,7 +122,7 @@ public class FramesWriter implements ResultFormat.Writer
   @Nullable
   private RowBasedColumnSelectorFactory<Object[]> columnSelectorFactory;
   /**
-   * Length and JSON header, to be written before the first frame.
+   * Version, length and JSON header, to be written before the first frame.
    */
   @Nullable
   private byte[] headerBytes;
@@ -348,11 +349,11 @@ public class FramesWriter implements ResultFormat.Writer
     this.frameWriter = newFrameWriter();
 
     final Map<String, Object> header = new LinkedHashMap<>();
-    header.put("formatVersion", FORMAT_VERSION);
     header.put("frameType", frameType);
     header.put("columns", columns);
     final byte[] jsonBytes = jsonMapper.writeValueAsBytes(header);
-    this.headerBytes = ByteBuffer.allocate(Integer.BYTES + jsonBytes.length)
+    this.headerBytes = ByteBuffer.allocate(Byte.BYTES + Integer.BYTES + jsonBytes.length)
+                                 .put(FORMAT_VERSION)
                                  .putInt(jsonBytes.length)
                                  .put(jsonBytes)
                                  .array();

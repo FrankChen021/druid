@@ -144,7 +144,6 @@ public class FramesWriterTest
     // writeHeaderFromRowSignature has no SQL types, so the header leaves out sqlType.
     Assertions.assertEquals(
         ImmutableMap.of(
-            "formatVersion", 1,
             "frameType", "ROW_BASED_V2",
             "columns", ImmutableList.of(
                 ImmutableMap.of("name", "t", "type", "LONG"),
@@ -319,6 +318,22 @@ public class FramesWriterTest
       Assertions.assertEquals(DruidException.Category.UNSUPPORTED, e.getCategory());
       Assertions.assertTrue(e.getMessage().startsWith("Column[n] of type[" + type + "] has a value of"), e.getMessage());
     }
+  }
+
+  @Test
+  public void testPrefix() throws Exception
+  {
+    final RowSignature signature = RowSignature.builder().add("n", ColumnType.LONG).build();
+    final byte[] bytes = write(signature, Collections.emptyList());
+
+    final byte[] json = StringUtils.toUtf8(
+        "{\"frameType\":\"ROW_BASED_V2\",\"columns\":[{\"name\":\"n\",\"type\":\"LONG\"}]}"
+    );
+    Assertions.assertArrayEquals(
+        new byte[]{0x01, 0, 0, 0, (byte) json.length},
+        Arrays.copyOf(bytes, 5)
+    );
+    Assertions.assertArrayEquals(json, Arrays.copyOfRange(bytes, 5, 5 + json.length));
   }
 
   @Test
