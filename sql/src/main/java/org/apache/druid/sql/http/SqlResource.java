@@ -34,6 +34,7 @@ import org.apache.druid.query.context.QueryContextConfig;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.server.QueryResource;
 import org.apache.druid.server.QueryResultPusher;
+import org.apache.druid.server.http.HttpMediaType;
 import org.apache.druid.server.initialization.ServerConfig;
 import org.apache.druid.server.security.Action;
 import org.apache.druid.server.security.AuthConfig;
@@ -127,7 +128,13 @@ public class SqlResource
   }
 
   @POST
-  @Produces(MediaType.APPLICATION_JSON)
+  @Produces({
+      // The first type is the default; the resultFormat of the query decides which one the response has.
+      MediaType.APPLICATION_JSON,
+      MediaType.TEXT_PLAIN,
+      HttpMediaType.TEXT_CSV,
+      MediaType.APPLICATION_OCTET_STREAM
+  })
   @Consumes({
       MediaType.APPLICATION_JSON,
       MediaType.TEXT_PLAIN,

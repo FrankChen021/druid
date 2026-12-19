@@ -67,6 +67,7 @@ public abstract class QueryResultPusher
   private final DruidNode selfNode;
   private final QueryResource.QueryMetricCounter counter;
   private final MediaType contentType;
+  private final MediaType errorContentType;
   private final Map<String, String> extraHeaders;
   private final Map<String, Object> queryContext;
   private final Map<String, String> trailerFields;
@@ -87,6 +88,40 @@ public abstract class QueryResultPusher
       Map<String, Object> queryContext
   )
   {
+    this(
+        request,
+        jsonMapper,
+        responseContextConfig,
+        selfNode,
+        counter,
+        queryId,
+        contentType,
+        contentType,
+        extraHeaders,
+        queryContext
+    );
+  }
+
+  /**
+   * Creates a pusher whose results and error responses have different content types.
+   *
+   * @param contentType      content type of a successful response
+   * @param errorContentType content type of an error response sent before any results, which
+   *                         {@link #writeException} writes
+   */
+  public QueryResultPusher(
+      HttpServletRequest request,
+      ObjectMapper jsonMapper,
+      ResponseContextConfig responseContextConfig,
+      DruidNode selfNode,
+      QueryResource.QueryMetricCounter counter,
+      String queryId,
+      MediaType contentType,
+      MediaType errorContentType,
+      Map<String, String> extraHeaders,
+      Map<String, Object> queryContext
+  )
+  {
     this.request = request;
     this.queryId = queryId;
     this.jsonMapper = jsonMapper;
@@ -94,6 +129,7 @@ public abstract class QueryResultPusher
     this.selfNode = selfNode;
     this.counter = counter;
     this.contentType = contentType;
+    this.errorContentType = errorContentType;
     this.extraHeaders = extraHeaders;
     this.queryContext = queryContext;
     this.trailerFields = new HashMap<>();
@@ -265,18 +301,20 @@ public abstract class QueryResultPusher
   private Response handleDruidException(ResultsWriter resultsWriter, DruidException e)
   {
     incrementQueryCounterForException(counter, e);
+    trailerFields.put(QueryResource.RESPONSE_COMPLETE_TRAILER_HEADER, "false");
 
     if (resultsWriter != null) {
       final long bytesWritten = accumulator != null ? accumulator.getNumBytesSent() : 0;
       resultsWriter.recordFailure(e, bytesWritten);
 
-      if (accumulator != null && accumulator.isInitialized()) {
+      if (accumulator != null && accumulator.isResponseStarted()) {
         // We already started sending a response when we got the error message.  In this case we write the exception
         // message as a row, assuming the caller (SqlResource, QueryResource or a custom endpoint) would be able to
         // parse it and throw an exception on their side. It's assumed that if the caller is setting the
         // WRITE_EXCEPTION_BODY_AS_RESPONSE_ROW context value, they are able to handle this kind of response. If it's
         // not set, caller will continue to see a json parsing exception.
-        if (queryContext != null
+        if (accumulator.writer.canWriteException()
+            && queryContext != null
             && Boolean.parseBoolean(String.valueOf(queryContext.get(QueryResource.WRITE_EXCEPTION_BODY_AS_RESPONSE_ROW)))) {
           try {
             accumulator.writer.writeRow(e);
@@ -291,7 +329,6 @@ public abstract class QueryResultPusher
           }
         }
         trailerFields.put(QueryResource.ERROR_MESSAGE_TRAILER_HEADER, e.getMessage());
-        trailerFields.put(QueryResource.RESPONSE_COMPLETE_TRAILER_HEADER, "false");
         return null;
       }
     }
@@ -299,7 +336,7 @@ public abstract class QueryResultPusher
     if (response == null) {
       return handleDruidExceptionBeforeResponseStarted(
           e,
-          contentType,
+          errorContentType,
           ImmutableMap.<String, String>builder()
                       .putAll(extraHeaders)
                       .put(QueryResource.QUERY_ID_RESPONSE_HEADER, queryId)
@@ -311,7 +348,7 @@ public abstract class QueryResultPusher
       }
 
       response.setStatus(e.getStatusCode());
-      response.setHeader("Content-Type", contentType.toString());
+      response.setContentType(errorContentType.toString());
       try (ServletOutputStream out = response.getOutputStream()) {
         writeException(e, out);
       }
@@ -417,9 +454,28 @@ public abstract class QueryResultPusher
     void writeRow(Object obj) throws IOException;
 
     /**
+     * Whether {@link #writeRow} accepts an exception, for {@link QueryResource#WRITE_EXCEPTION_BODY_AS_RESPONSE_ROW}.
+     * If not, a response that fails after it starts is cut off, and only the trailers have the error.
+     */
+    default boolean canWriteException()
+    {
+      return true;
+    }
+
+    /**
      * End of the response. Must allow the user to know that they have read all data successfully.
      */
     void writeResponseEnd() throws IOException;
+
+    /**
+     * Whether the response may have started, so an error can no longer replace it.
+     * Writers that hold back the start of the response can return false until they write something.
+     * Errors until then are reported like errors that happen before the first row.
+     */
+    default boolean isResponseStarted()
+    {
+      return true;
+    }
   }
 
   public class StreamingHttpResponseAccumulator implements Accumulator<Response, Object>, Closeable
@@ -446,9 +502,12 @@ public abstract class QueryResultPusher
       return out == null ? 0 : out.getCount();
     }
 
-    public boolean isInitialized()
+    /**
+     * Whether the response may have started; see {@link Writer#isResponseStarted()}.
+     */
+    public boolean isResponseStarted()
     {
-      return initialized;
+      return initialized && writer.isResponseStarted();
     }
 
     /**

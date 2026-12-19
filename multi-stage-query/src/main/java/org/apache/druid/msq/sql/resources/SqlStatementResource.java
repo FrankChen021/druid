@@ -206,6 +206,7 @@ public class SqlStatementResource
       if (sqlQuery.getContext().containsKey(QueryContextParameters.RESULT_FORMAT.getName())) {
         throw InvalidInput.exception("Query context parameter [%s] is not allowed", QueryContextParameters.RESULT_FORMAT);
       }
+      validateResultFormat(sqlQuery.getResultFormat());
       sqlQueryPlus = SqlResource.makeSqlQueryPlus(
           sqlQuery,
           req,
@@ -372,6 +373,9 @@ public class SqlStatementResource
         return addContentDisposition(Response.ok(), contentDispositionHeaderValue).build();
       }
 
+      // Resolve the format before opening result channels, so a rejected format does not leave them open.
+      final ResultFormat preferredFormat = getPreferredResultFormat(resultFormat, msqControllerTask.getQuerySpec());
+
       // returning results
       final Closer closer = Closer.create();
       final Optional<Yielder<Object[]>> results;
@@ -381,7 +385,6 @@ public class SqlStatementResource
         return addContentDisposition(Response.ok(), contentDispositionHeaderValue).build();
       }
 
-      ResultFormat preferredFormat = getPreferredResultFormat(resultFormat, msqControllerTask.getQuerySpec());
       final Response.ResponseBuilder responseBuilder = Response.ok((StreamingOutput) outputStream -> resultPusher(
           queryId,
           signature,
@@ -752,20 +755,37 @@ public class SqlStatementResource
 
   private ResultFormat getPreferredResultFormat(String resultFormatParam, MSQSpec msqSpec)
   {
+    final ResultFormat resultFormat;
     if (resultFormatParam == null) {
-      return QueryContexts.getAsEnum(
+      resultFormat = QueryContexts.getAsEnum(
           QueryContextParameters.RESULT_FORMAT.getName(),
           msqSpec.getContext().get(QueryContextParameters.RESULT_FORMAT),
           ResultFormat.class,
           ResultFormat.DEFAULT_RESULT_FORMAT
       );
+    } else {
+      resultFormat = QueryContexts.getAsEnum(
+          "resultFormat",
+          resultFormatParam,
+          ResultFormat.class
+      );
     }
 
-    return QueryContexts.getAsEnum(
-        "resultFormat",
-        resultFormatParam,
-        ResultFormat.class
-    );
+    validateResultFormat(resultFormat);
+    return resultFormat;
+  }
+
+  /**
+   * Rejects typed result formats, such as {@link ResultFormat#FRAMES}, which only the SQL API supports.
+   */
+  private static void validateResultFormat(final ResultFormat resultFormat)
+  {
+    if (resultFormat.isTyped()) {
+      throw InvalidInput.exception(
+          "resultFormat[%s] is not supported by the SQL statements API. Use the SQL API at /druid/v2/sql instead.",
+          resultFormat
+      );
+    }
   }
 
   private Optional<Yielder<Object[]>> getResultYielder(

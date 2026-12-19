@@ -19,12 +19,14 @@
 
 package org.apache.druid.msq.sql.resources;
 
+import org.apache.druid.error.ErrorResponse;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.msq.test.MSQTestBase;
 import org.apache.druid.query.DefaultQueryConfig;
 import org.apache.druid.query.http.SqlTaskStatus;
 import org.apache.druid.server.initialization.ServerConfig;
 import org.apache.druid.sql.calcite.util.QueryFrameworkUtils;
+import org.apache.druid.sql.http.ResultFormat;
 import org.apache.druid.sql.http.SqlQuery;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -54,20 +56,35 @@ public class SqlTaskResourceTest extends MSQTestBase
     );
   }
 
+  @Test
+  public void testFramesResultFormatIsNotSupported()
+  {
+    final Response response = makeResource().doPost(
+        new SqlQuery(
+            "INSERT INTO foo1 SELECT * FROM foo PARTITIONED BY ALL",
+            ResultFormat.FRAMES,
+            false,
+            false,
+            false,
+            null,
+            null
+        ),
+        SqlStatementResourceTest.makeOkRequest()
+    );
+    Assertions.assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
+    Assertions.assertEquals(
+        "resultFormat[frames] is not supported by the SQL task API. Use the SQL API at /druid/v2/sql instead.",
+        ((ErrorResponse) response.getEntity()).getUnderlyingException().getMessage()
+    );
+  }
+
   /**
    * Posts an INSERT into a datasource the caller can read but not write, checks that it is a 403, and returns the
    * error message.
    */
   private String postForbiddenQuery()
   {
-    final SqlTaskResource resource = new SqlTaskResource(
-        sqlStatementFactory,
-        DefaultQueryConfig.NIL,
-        objectMapper,
-        new ServerConfig(),
-        QueryFrameworkUtils.TEST_QUERY_CONTEXT_CONFIG
-    );
-    final Response response = resource.doPost(
+    final Response response = makeResource().doPost(
         new SqlQuery(
             StringUtils.format("INSERT INTO %s SELECT * FROM foo PARTITIONED BY ALL", READ_ONLY_DATASOURCE),
             null,
@@ -81,5 +98,16 @@ public class SqlTaskResourceTest extends MSQTestBase
     );
     Assertions.assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response.getStatus());
     return ((SqlTaskStatus) response.getEntity()).getError().getUnderlyingException().getMessage();
+  }
+
+  private SqlTaskResource makeResource()
+  {
+    return new SqlTaskResource(
+        sqlStatementFactory,
+        DefaultQueryConfig.NIL,
+        objectMapper,
+        new ServerConfig(),
+        QueryFrameworkUtils.TEST_QUERY_CONTEXT_CONFIG
+    );
   }
 }
