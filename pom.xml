@@ -109,7 +109,7 @@
         <iceberg.core.version>1.12.0</iceberg.core.version>
         <immutables.version>2.12.3</immutables.version>
         <arrow.version>20.0.0</arrow.version>
-        <jetty.version>12.1.15</jetty.version>
+        <jetty.version>12.1.16</jetty.version>
         <jspecify.version>1.0.1</jspecify.version>
         <jersey.version>1.19.4</jersey.version>
         <jackson.version>2.23.0</jackson.version>
@@ -130,7 +130,7 @@
         <!-- AWS SDK v1 is still used as a transitive dependency by Hadoop and Ranger extensions.
              It should be removed once those extensions are upgraded or dropped (see #19109). -->
         <aws.sdk.v1.version>1.12.797</aws.sdk.v1.version>
-        <aws.sdk.v2.version>2.59.4</aws.sdk.v2.version>
+        <aws.sdk.v2.version>2.60.0</aws.sdk.v2.version>
         <aws.msk.iam.auth.version>2.4.0</aws.msk.iam.auth.version>
         <caffeine.version>3.3.1</caffeine.version>
         <jacoco.version>0.8.16</jacoco.version>
@@ -140,10 +140,10 @@
         <httpcore5.version>5.5</httpcore5.version>
         <okhttp.version>5.5.1</okhttp.version>
         <kubernetes.client.version>25.0.0-legacy</kubernetes.client.version>
-        <zookeeper.version>3.9.7</zookeeper.version>
+        <zookeeper.version>3.10.0</zookeeper.version>
         <checkerframework.version>4.5.0</checkerframework.version>
         <com.google.apis.compute.version>v1-rev20230606-2.0.0</com.google.apis.compute.version>
-        <com.google.cloud.libraries-bom.version>26.94.0</com.google.cloud.libraries-bom.version>
+        <com.google.cloud.libraries-bom.version>26.95.0</com.google.cloud.libraries-bom.version>
         <jdk.strong.encapsulation.argLine>
             <!-- Strong encapsulation parameters -->
             <!-- When updating this list, update all four locations: -->
