@@ -101,16 +101,16 @@ public class DruidTableScan extends TableScan implements DruidLogicalNode, Sourc
   @Override
   public SourceDesc getSourceDesc(PlannerContext plannerContext, List<SourceDesc> sources)
   {
-    final DruidTable druidTable = getDruidTable(plannerContext);
+    final DruidTable druidTable = getDruidTable();
     return new SourceDesc(druidTable.getDataSource(), druidTable.getRowSignature());
   }
 
-  private DruidTable getDruidTable(final PlannerContext plannerContext)
+  private DruidTable getDruidTable()
   {
     final RelOptTable table = getTable();
     DruidTable druidTable = table.unwrap(DruidTable.class);
-    if (druidTable == null && SystemSchema.canUseSystemTableDataSource(table, plannerContext)) {
-      // Native-only system tables are resolved only when the planner has selected native execution for them.
+    if (druidTable == null) {
+      // QueryHandler has already selected native planning; this decoupled stage only needs the native representation.
       druidTable = SystemSchema.getSystemTableDataSourceTable(table);
     }
     Preconditions.checkNotNull(druidTable, "DruidTable may not be null");

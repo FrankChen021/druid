@@ -55,8 +55,7 @@ public class DruidLogicalRules
                 LogicalTableScan.class,
                 Convention.NONE,
                 DruidLogicalConvention.instance(),
-                DruidTableScanRule.class.getSimpleName(),
-                plannerContext
+                DruidTableScanRule.class.getSimpleName()
             ),
             new DruidBindableTableScanRule(),
             new DruidAggregateRule(
