@@ -22,6 +22,7 @@ package org.apache.druid.security.authorization;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.smile.SmileFactory;
 import com.google.common.collect.ImmutableMap;
+import org.apache.druid.error.DruidException;
 import org.apache.druid.metadata.JUnit5TestDerbyConnector;
 import org.apache.druid.metadata.MetadataStorageTablesConfig;
 import org.apache.druid.metadata.TestDerbyConnector;
@@ -37,6 +38,7 @@ import org.apache.druid.server.security.Access;
 import org.apache.druid.server.security.Action;
 import org.apache.druid.server.security.AuthenticationResult;
 import org.apache.druid.server.security.AuthorizerMapper;
+import org.apache.druid.server.security.Grant;
 import org.apache.druid.server.security.Resource;
 import org.apache.druid.server.security.ResourceAction;
 import org.apache.druid.server.security.ResourceType;
@@ -54,6 +56,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 public class BasicRoleBasedAuthorizerTest
 {
@@ -420,5 +423,164 @@ public class BasicRoleBasedAuthorizerTest
         Action.READ
     );
     Assertions.assertFalse(access.isAllowed());
+  }
+
+  @Test
+  public void testListGrants()
+  {
+    updater.createUser(DB_AUTHORIZER_NAME, "druid");
+    updater.createRole(DB_AUTHORIZER_NAME, "analyst");
+    updater.createRole(DB_AUTHORIZER_NAME, "ingest");
+    updater.createRole(DB_AUTHORIZER_NAME, "unassigned");
+    updater.assignUserRole(DB_AUTHORIZER_NAME, "druid", "analyst");
+    updater.assignUserRole(DB_AUTHORIZER_NAME, "druid", "ingest");
+
+    updater.setPermissions(
+        DB_AUTHORIZER_NAME,
+        "analyst",
+        Arrays.asList(
+            new ResourceAction(new Resource(".*", ResourceType.DATASOURCE), Action.READ),
+            new ResourceAction(new Resource("STATE", ResourceType.STATE), Action.READ)
+        )
+    );
+    updater.setPermissions(
+        DB_AUTHORIZER_NAME,
+        "ingest",
+        Arrays.asList(
+            // Also held through the analyst role, and listed once
+            new ResourceAction(new Resource(".*", ResourceType.DATASOURCE), Action.READ),
+            new ResourceAction(new Resource("kttm.*", ResourceType.DATASOURCE), Action.WRITE),
+            new ResourceAction(new Resource("http", ResourceType.EXTERNAL), Action.READ)
+        )
+    );
+    updater.setPermissions(
+        DB_AUTHORIZER_NAME,
+        "unassigned",
+        Collections.singletonList(new ResourceAction(new Resource(".*", ResourceType.CONFIG), Action.WRITE))
+    );
+
+    Assertions.assertEquals(
+        Optional.of(
+            List.of(
+                new Grant(ResourceType.DATASOURCE, ".*", Action.READ),
+                new Grant(ResourceType.STATE, "STATE", Action.READ),
+                new Grant(ResourceType.DATASOURCE, "kttm.*", Action.WRITE),
+                new Grant(ResourceType.EXTERNAL, "http", Action.READ)
+            )
+        ),
+        authorizer.listGrants(new AuthenticationResult("druid", "druid", null, null))
+    );
+  }
+
+  @Test
+  public void testListRolesUsersAndTheirGrants()
+  {
+    final BasicRoleBasedAuthorizer listingAuthorizer = new BasicRoleBasedAuthorizer(
+        new MetadataStoragePollingBasicAuthorizerCacheManager(updater),
+        DB_AUTHORIZER_NAME,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+    );
+    final AuthenticationResult admin = new AuthenticationResult("admin", "druid", null, null);
+
+    updater.createUser(DB_AUTHORIZER_NAME, "druid");
+    updater.createUser(DB_AUTHORIZER_NAME, "noRoles");
+    updater.createRole(DB_AUTHORIZER_NAME, "analyst");
+    updater.createRole(DB_AUTHORIZER_NAME, "ingest");
+    updater.createRole(DB_AUTHORIZER_NAME, "empty");
+    updater.assignUserRole(DB_AUTHORIZER_NAME, "druid", "analyst");
+    updater.assignUserRole(DB_AUTHORIZER_NAME, "druid", "ingest");
+    final ResourceAction readAll = new ResourceAction(new Resource(".*", ResourceType.DATASOURCE), Action.READ);
+    final ResourceAction writeKttm = new ResourceAction(new Resource("kttm.*", ResourceType.DATASOURCE), Action.WRITE);
+    updater.setPermissions(DB_AUTHORIZER_NAME, "analyst", Collections.singletonList(readAll));
+    // The permission to read is also held through the analyst role, and listed once for the user
+    updater.setPermissions(DB_AUTHORIZER_NAME, "ingest", Arrays.asList(readAll, writeKttm));
+
+    // Sorted, and with the roles and users that the authorizer sets up
+    Assertions.assertEquals(
+        Optional.of(List.of("admin", "analyst", "druid_system", "empty", "ingest")),
+        listingAuthorizer.listRoles(admin)
+    );
+    Assertions.assertEquals(
+        Optional.of(List.of("admin", "druid", "druid_system", "noRoles")),
+        listingAuthorizer.listUsers(admin)
+    );
+
+    final Grant readAllGrant = new Grant(ResourceType.DATASOURCE, ".*", Action.READ);
+    final Grant writeKttmGrant = new Grant(ResourceType.DATASOURCE, "kttm.*", Action.WRITE);
+    Assertions.assertEquals(
+        Optional.of(List.of(readAllGrant, writeKttmGrant)),
+        listingAuthorizer.listGrantsOfRole(admin, "ingest")
+    );
+    Assertions.assertEquals(Optional.of(List.of()), listingAuthorizer.listGrantsOfRole(admin, "empty"));
+    Assertions.assertEquals(
+        Optional.of(List.of(readAllGrant, writeKttmGrant)),
+        listingAuthorizer.listGrantsOfUser(admin, "druid")
+    );
+    Assertions.assertEquals(Optional.of(List.of()), listingAuthorizer.listGrantsOfUser(admin, "noRoles"));
+
+    Assertions.assertEquals(
+        "Role [missing] does not exist.",
+        Assertions.assertThrows(DruidException.class, () -> listingAuthorizer.listGrantsOfRole(admin, "missing"))
+                  .getMessage()
+    );
+    Assertions.assertEquals(
+        "User [missing] is not known to authorizer [" + DB_AUTHORIZER_NAME + "].",
+        Assertions.assertThrows(DruidException.class, () -> listingAuthorizer.listGrantsOfUser(admin, "missing"))
+                  .getMessage()
+    );
+  }
+
+  @Test
+  public void testListGrantsOfUserWithoutRoles()
+  {
+    updater.createUser(DB_AUTHORIZER_NAME, "druid");
+
+    Assertions.assertEquals(
+        Optional.of(List.of()),
+        authorizer.listGrants(new AuthenticationResult("druid", "druid", null, null))
+    );
+    Assertions.assertEquals(
+        Optional.of(List.of()),
+        authorizer.listGrants(new AuthenticationResult("unknownUser", "druid", null, null))
+    );
+  }
+
+  @Test
+  public void testListGrantsGroupMapping()
+  {
+    final BasicAuthorizerGroupMapping groupMapping = new BasicAuthorizerGroupMapping(
+        "druidGroupMapping",
+        "CN=admin,OU=Platform,OU=Groupings,DC=corp,DC=apache,DC=org",
+        null
+    );
+    updater.createGroupMapping(LDAP_AUTHORIZER_NAME, groupMapping);
+    updater.createRole(LDAP_AUTHORIZER_NAME, "druidRole");
+    updater.assignGroupMappingRole(LDAP_AUTHORIZER_NAME, "druidGroupMapping", "druidRole");
+    updater.setPermissions(
+        LDAP_AUTHORIZER_NAME,
+        "druidRole",
+        Collections.singletonList(
+            new ResourceAction(new Resource("testResource", ResourceType.DATASOURCE), Action.WRITE)
+        )
+    );
+
+    final Map<String, Object> adminContext = new HashMap<>();
+    adminContext.put(BasicAuthUtils.SEARCH_RESULT_CONTEXT_KEY, adminSearchResult);
+    Assertions.assertEquals(
+        Optional.of(List.of(new Grant(ResourceType.DATASOURCE, "testResource", Action.WRITE))),
+        ldapAuthorizer.listGrants(new AuthenticationResult("druidadmin", "druid", null, adminContext))
+    );
+
+    final Map<String, Object> userContext = new HashMap<>();
+    userContext.put(BasicAuthUtils.SEARCH_RESULT_CONTEXT_KEY, userSearchResult);
+    Assertions.assertEquals(
+        Optional.of(List.of()),
+        ldapAuthorizer.listGrants(new AuthenticationResult("druiduser", "druid", null, userContext))
+    );
   }
 }
