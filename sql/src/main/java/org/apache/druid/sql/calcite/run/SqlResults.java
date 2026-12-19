@@ -90,9 +90,26 @@ public class SqlResults
     } else if (value == null) {
       coercedValue = null;
     } else if (sqlTypeName == SqlTypeName.DATE) {
-      return Calcites.jodaToCalciteDate(coerceDateTime(value, sqlTypeName, fieldName), context.getTimeZone());
+      if (value instanceof DateTime) {
+        return Calcites.jodaToCalciteDate((DateTime) value, context.getTimeZone());
+      } else {
+        return DateTimes.utcMillisToLocalDays(
+            coerceMillis(value, sqlTypeName, fieldName),
+            context.getTimeZone()
+        );
+      }
     } else if (sqlTypeName == SqlTypeName.TIMESTAMP) {
-      return Calcites.jodaToCalciteTimestamp(coerceDateTime(value, sqlTypeName, fieldName), context.getTimeZone());
+      if (value instanceof DateTime) {
+        return Calcites.jodaToCalciteTimestamp((DateTime) value, context.getTimeZone());
+      } else if (value instanceof Long && context.getTimeZone() == DateTimeZone.UTC) {
+        // Calcite style millis are the same as the native millis when the session time zone is UTC.
+        return value;
+      } else {
+        return DateTimes.utcMillisToLocalMillis(
+            coerceMillis(value, sqlTypeName, fieldName),
+            context.getTimeZone()
+        );
+      }
     } else if (sqlTypeName == SqlTypeName.BOOLEAN) {
       if (value instanceof Boolean) {
         coercedValue = value;
@@ -196,20 +213,18 @@ public class SqlResults
     return value;
   }
 
-  private static DateTime coerceDateTime(final Object value, final SqlTypeName sqlType, final String fieldName)
+  /**
+   * Coerces a non-{@link DateTime} value of a DATE or TIMESTAMP field to milliseconds since the epoch.
+   */
+  private static long coerceMillis(final Object value, final SqlTypeName sqlType, final String fieldName)
   {
-    final DateTime dateTime;
-
     if (value instanceof Number) {
-      dateTime = DateTimes.utc(((Number) value).longValue());
+      return ((Number) value).longValue();
     } else if (value instanceof String) {
-      dateTime = DateTimes.utc(Long.parseLong((String) value));
-    } else if (value instanceof DateTime) {
-      dateTime = (DateTime) value;
+      return Long.parseLong((String) value);
     } else {
       throw cannotCoerce(value, sqlType, fieldName);
     }
-    return dateTime;
   }
 
   private static String coerceUsingObjectMapper(

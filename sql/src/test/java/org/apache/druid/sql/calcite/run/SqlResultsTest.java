@@ -25,6 +25,7 @@ import com.google.common.collect.ImmutableSortedSet;
 import nl.jqno.equalsverifier.EqualsVerifier;
 import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.druid.error.DruidException;
+import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.segment.TestHelper;
 import org.apache.druid.testing.InitializedNullHandlingTest;
@@ -217,6 +218,95 @@ public class SqlResultsTest extends InitializedNullHandlingTest
     assertCoerce("[\"abc\"]", new Object[]{"abc"}, SqlTypeName.VARCHAR);
 
     assertCannotCoerce(new Object(), SqlTypeName.VARCHAR);
+  }
+
+  @Test
+  public void testCoerceTimestamp()
+  {
+    final long millis = DateTimes.of("2021-08-01T03:04:05.006").getMillis();
+    final DateTimeZone losAngeles = DateTimes.inferTzFromString("America/Los_Angeles");
+    final SqlResults.Context losAngelesContext = new SqlResults.Context(losAngeles, false);
+    final long losAngelesMillis = DateTimes.of("2021-07-31T20:04:05.006").getMillis();
+
+    assertCoerce(millis, millis, SqlTypeName.TIMESTAMP);
+    assertCoerce(1L, 1, SqlTypeName.TIMESTAMP);
+    assertCoerce(1L, 1.9d, SqlTypeName.TIMESTAMP);
+    assertCoerce(millis, String.valueOf(millis), SqlTypeName.TIMESTAMP);
+    assertCoerce(millis, DateTimes.utc(millis), SqlTypeName.TIMESTAMP);
+    assertCoerce(millis, DateTimes.utc(millis).withZone(losAngeles), SqlTypeName.TIMESTAMP);
+    assertCoerce(null, null, SqlTypeName.TIMESTAMP);
+
+    for (final Object value : new Object[]{
+        millis,
+        (double) millis,
+        String.valueOf(millis),
+        DateTimes.utc(millis),
+        DateTimes.utc(millis).withZone(losAngeles)
+    }) {
+      Assertions.assertEquals(
+          losAngelesMillis,
+          SqlResults.coerce(jsonMapper, losAngelesContext, value, SqlTypeName.TIMESTAMP, "fieldName"),
+          StringUtils.format("Coerce [%s]", value)
+      );
+    }
+    Assertions.assertNull(SqlResults.coerce(jsonMapper, losAngelesContext, null, SqlTypeName.TIMESTAMP, "fieldName"));
+
+    assertCannotCoerce(true, SqlTypeName.TIMESTAMP);
+    assertCannotCoerce(new Object(), SqlTypeName.TIMESTAMP);
+    Assertions.assertThrows(
+        NumberFormatException.class,
+        () -> SqlResults.coerce(jsonMapper, DEFAULT_CONTEXT, "xyz", SqlTypeName.TIMESTAMP, "fieldName")
+    );
+  }
+
+  @Test
+  public void testCoerceDate()
+  {
+    final long millis = DateTimes.of("2021-08-01T03:04:05.006").getMillis();
+    final int date = (int) (DateTimes.of("2021-08-01").getMillis() / 86_400_000L);
+    final DateTimeZone losAngeles = DateTimes.inferTzFromString("America/Los_Angeles");
+    final SqlResults.Context losAngelesContext = new SqlResults.Context(losAngeles, false);
+
+    assertCoerce(date, millis, SqlTypeName.DATE);
+    assertCoerce(0, 1, SqlTypeName.DATE);
+    assertCoerce(-1, -1L, SqlTypeName.DATE);
+    assertCoerce(date, String.valueOf(millis), SqlTypeName.DATE);
+    assertCoerce(date, DateTimes.utc(millis), SqlTypeName.DATE);
+    assertCoerce(null, null, SqlTypeName.DATE);
+
+    for (final Object value : new Object[]{
+        millis,
+        (double) millis,
+        String.valueOf(millis),
+        DateTimes.utc(millis),
+        DateTimes.utc(millis).withZone(losAngeles)
+    }) {
+      Assertions.assertEquals(
+          date - 1,
+          SqlResults.coerce(jsonMapper, losAngelesContext, value, SqlTypeName.DATE, "fieldName"),
+          StringUtils.format("Coerce [%s]", value)
+      );
+    }
+
+    // Before the epoch: 1969-12-31T23:59:59.999Z is still 1969-12-31 in Los Angeles, but 1970-01-01 in Seoul.
+    Assertions.assertEquals(-1, SqlResults.coerce(jsonMapper, losAngelesContext, -1L, SqlTypeName.DATE, "fieldName"));
+    Assertions.assertEquals(
+        0,
+        SqlResults.coerce(
+            jsonMapper,
+            new SqlResults.Context(DateTimes.inferTzFromString("Asia/Seoul"), false),
+            -1L,
+            SqlTypeName.DATE,
+            "fieldName"
+        )
+    );
+
+    assertCannotCoerce(true, SqlTypeName.DATE);
+    assertCannotCoerce(new Object(), SqlTypeName.DATE);
+    Assertions.assertThrows(
+        NumberFormatException.class,
+        () -> SqlResults.coerce(jsonMapper, DEFAULT_CONTEXT, "xyz", SqlTypeName.DATE, "fieldName")
+    );
   }
 
   @Test
