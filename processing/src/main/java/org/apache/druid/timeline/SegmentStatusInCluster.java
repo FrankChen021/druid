@@ -22,6 +22,7 @@ package org.apache.druid.timeline;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 
 import javax.annotation.Nullable;
 import java.util.Objects;
@@ -40,6 +41,7 @@ import java.util.Objects;
  * Objects of this class are used to sync the state of segments from the Coordinator to different services, typically the Broker.
  * The {@link #compareTo} method considers only the {@link SegmentId}.
  */
+@JsonSerialize(using = SegmentStatusInClusterSerializer.class)
 public class SegmentStatusInCluster implements Comparable<SegmentStatusInCluster>
 {
   private final boolean overshadowed;

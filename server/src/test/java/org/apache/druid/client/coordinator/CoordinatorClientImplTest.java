@@ -64,9 +64,11 @@ import org.apache.druid.server.coordinator.CoordinatorDynamicConfig;
 import org.apache.druid.server.coordinator.rules.IntervalLoadRule;
 import org.apache.druid.server.coordinator.rules.Rule;
 import org.apache.druid.timeline.DataSegment;
+import org.apache.druid.timeline.ExcludableSegmentField;
 import org.apache.druid.timeline.PruneLoadSpec;
 import org.apache.druid.timeline.SegmentId;
 import org.apache.druid.timeline.SegmentStatusInCluster;
+import org.apache.druid.timeline.SegmentStatusInClusterSerializer;
 import org.apache.druid.timeline.partition.NumberedShardSpec;
 import org.joda.time.Interval;
 import org.junit.jupiter.api.AfterEach;
@@ -80,6 +82,7 @@ import javax.ws.rs.core.MediaType;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -679,6 +682,61 @@ public class CoordinatorClientImplTest
         actualSegments.stream()
                       .map(SegmentStatusInCluster::getDataSegment)
                       .collect(ImmutableList.toImmutableList())
+    );
+  }
+
+  @Test
+  public void test_fetchAllUsedSegmentsWithOvershadowedStatus_excludeFields() throws Exception
+  {
+    final List<SegmentStatusInCluster> segments = List.of(
+        new SegmentStatusInCluster(SEGMENT1, false, 1, 10L, false, true),
+        new SegmentStatusInCluster(SEGMENT2, true, 0, null, false, true)
+    );
+    final byte[] response = jsonMapper
+        .writer()
+        .withAttribute(
+            SegmentStatusInClusterSerializer.EXCLUDED_FIELDS_ATTRIBUTE,
+            EnumSet.of(ExcludableSegmentField.LOAD_SPEC, ExcludableSegmentField.IDENTIFIER)
+        )
+        .writeValueAsBytes(segments);
+    Assertions.assertFalse(StringUtils.fromUtf8(response).contains("\"identifier\""));
+    Assertions.assertFalse(StringUtils.fromUtf8(response).contains("\"loadSpec\""));
+
+    // fields are named in a fixed order, whatever the order of the given set
+    serviceClient.expectAndRespond(
+        new RequestBuilder(
+            HttpMethod.GET,
+            "/druid/coordinator/v1/metadata/segments?includeOvershadowedStatus&includeRealtimeSegments"
+            + "&excludeFields=loadSpec,identifier"
+        ),
+        HttpResponseStatus.OK,
+        ImmutableMap.of(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON),
+        response
+    );
+
+    final Iterator<SegmentStatusInCluster> iterator = FutureUtils.getUnchecked(
+        coordinatorClient.fetchAllUsedSegmentsWithOvershadowedStatus(
+            null,
+            true,
+            new LinkedHashSet<>(List.of(ExcludableSegmentField.IDENTIFIER, ExcludableSegmentField.LOAD_SPEC))
+        ),
+        true
+    ).get();
+
+    final List<SegmentStatusInCluster> actualSegments = new ArrayList<>();
+    iterator.forEachRemaining(actualSegments::add);
+    Assertions.assertEquals(segments, actualSegments);
+    // segments compare by ID only, so compare what was read, written back the same way
+    Assertions.assertEquals(
+        jsonMapper.readTree(response),
+        jsonMapper.readTree(
+            jsonMapper.writer()
+                      .withAttribute(
+                          SegmentStatusInClusterSerializer.EXCLUDED_FIELDS_ATTRIBUTE,
+                          EnumSet.of(ExcludableSegmentField.LOAD_SPEC, ExcludableSegmentField.IDENTIFIER)
+                      )
+                      .writeValueAsBytes(actualSegments)
+        )
     );
   }
 

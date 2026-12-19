@@ -32,6 +32,7 @@ import org.apache.druid.server.compaction.CompactionStatusResponse;
 import org.apache.druid.server.coordinator.CoordinatorDynamicConfig;
 import org.apache.druid.server.coordinator.rules.Rule;
 import org.apache.druid.timeline.DataSegment;
+import org.apache.druid.timeline.ExcludableSegmentField;
 import org.apache.druid.timeline.SegmentStatusInCluster;
 import org.joda.time.Interval;
 
@@ -134,7 +135,8 @@ public class NoopCoordinatorClient implements CoordinatorClient
   @Override
   public ListenableFuture<ResourceHolder<Iterator<SegmentStatusInCluster>>> fetchAllUsedSegmentsWithOvershadowedStatus(
       @Nullable Set<String> watchedDataSources,
-      boolean includeOvershadowed
+      boolean includeOvershadowed,
+      @Nullable Set<ExcludableSegmentField> excludedFields
   )
   {
     throw new UnsupportedOperationException();
