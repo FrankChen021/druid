@@ -20,6 +20,7 @@
 package org.apache.druid.server.system.table;
 
 import org.apache.druid.java.util.common.Intervals;
+import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.SystemTableAccess;
 import org.apache.druid.segment.CloseableShapeshifter;
 import org.apache.druid.segment.CursorFactory;
@@ -41,23 +42,28 @@ public class SystemTableSegment implements Segment
   private final RowSignature rowSignature;
   private final Set<String> authorizationColumns;
   private final SystemTableAccess access;
+  private final QueryContext queryContext;
   private final SystemTableCursorFactory cursorFactory;
 
   /**
    * @param authorizationColumns columns that the access reads, which are read whatever columns the query reads
+   * @param queryContext         context of the query that reads the segment, for the rows read without a cursor
    */
   public SystemTableSegment(
       final SystemTableDataProvider provider,
       final RowSignature rowSignature,
       final Set<String> authorizationColumns,
-      final SystemTableAccess access
+      final SystemTableAccess access,
+      final QueryContext queryContext
   )
   {
     this.provider = provider;
     this.rowSignature = rowSignature;
     this.authorizationColumns = authorizationColumns;
     this.access = access;
-    this.cursorFactory = new SystemTableCursorFactory(provider, rowSignature, authorizationColumns, access);
+    this.queryContext = queryContext;
+    this.cursorFactory =
+        new SystemTableCursorFactory(provider, rowSignature, authorizationColumns, access, queryContext);
   }
 
   @Nullable
@@ -83,11 +89,13 @@ public class SystemTableSegment implements Segment
     } else if (CloseableShapeshifter.class.equals(clazz)) {
       // Window queries read the segment as RowsAndColumns. The rows are read once the leaf operators have said which
       // rows and columns they read.
+      // A cursor's build spec carries the query's context, so these rows take it from the segment instead.
       return (T) new SystemTableRowsAndColumns(
           provider,
           rowSignature,
           authorizationColumns,
           access,
+          queryContext,
           null
       );
     }
