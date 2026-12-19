@@ -49,6 +49,9 @@ import org.apache.druid.client.cache.CacheProvider;
 import org.apache.druid.client.cache.CaffeineCacheConfig;
 import org.apache.druid.discovery.NodeRole;
 import org.apache.druid.guice.DruidGuiceExtensions;
+import org.apache.druid.guice.DruidSecondaryModule;
+import org.apache.druid.guice.GuiceAnnotationIntrospector;
+import org.apache.druid.guice.GuiceInjectableValues;
 import org.apache.druid.guice.JsonConfigProvider;
 import org.apache.druid.guice.JsonConfigurator;
 import org.apache.druid.initialization.ServerInjectorBuilder;
@@ -1050,15 +1053,21 @@ public class ConfigurationTableDataProviderTest
     Assertions.assertThrows(ForbiddenException.class, () -> authorizer.authorize(AUTH, stateOnly));
   }
 
+  /**
+   * Creates an injector whose objects the mapper injects into configurations, as in a Druid service.
+   */
   private Injector injector(final Module module)
   {
-    return Guice.createInjector(new DruidGuiceExtensions(), binder -> {
+    final Injector injector = Guice.createInjector(new DruidGuiceExtensions(), binder -> {
       binder.bind(Properties.class).toInstance(properties);
       binder.bind(JsonConfigurator.class).toInstance(new JsonConfigurator(
           mapper,
           Validation.buildDefaultValidatorFactory().getValidator()
       ));
     }, module);
+    mapper.setInjectableValues(new GuiceInjectableValues(injector));
+    DruidSecondaryModule.setupAnnotationIntrospector(mapper, new GuiceAnnotationIntrospector());
+    return injector;
   }
 
   private ConfigurationTableDataProvider provider(final Injector injector)

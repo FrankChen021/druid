@@ -38,6 +38,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import com.fasterxml.jackson.databind.introspect.AnnotatedMember;
 import com.fasterxml.jackson.databind.introspect.BeanPropertyDefinition;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.jsontype.TypeSerializer;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -51,6 +52,7 @@ import com.google.inject.spi.InstanceBinding;
 import com.google.inject.spi.ProviderInstanceBinding;
 import jakarta.validation.Validator;
 import org.apache.druid.discovery.NodeRole;
+import org.apache.druid.error.DruidException;
 import org.apache.druid.guice.JsonConfigProvider;
 import org.apache.druid.guice.JsonConfigurator;
 import org.apache.druid.guice.annotations.Self;
@@ -153,11 +155,14 @@ public class ConfigurationTableDataProvider implements SystemTableDataProvider
   {
     this.injector = injector;
     this.mapper = mapper;
-    this.accessorMapper = mapper.copy()
-                                .configure(MapperFeature.AUTO_DETECT_GETTERS, true)
-                                .configure(MapperFeature.AUTO_DETECT_IS_GETTERS, true)
-                                .setVisibility(PropertyAccessor.GETTER, JsonAutoDetect.Visibility.PUBLIC_ONLY)
-                                .setVisibility(PropertyAccessor.IS_GETTER, JsonAutoDetect.Visibility.PUBLIC_ONLY);
+    if (!(mapper instanceof JsonMapper jsonMapper)) {
+      throw DruidException.defensive("Expected a JsonMapper, but got [%s]", mapper.getClass().getName());
+    }
+    this.accessorMapper = jsonMapper.rebuild()
+                                    .enable(MapperFeature.AUTO_DETECT_GETTERS, MapperFeature.AUTO_DETECT_IS_GETTERS)
+                                    .visibility(PropertyAccessor.GETTER, JsonAutoDetect.Visibility.PUBLIC_ONLY)
+                                    .visibility(PropertyAccessor.IS_GETTER, JsonAutoDetect.Visibility.PUBLIC_ONLY)
+                                    .build();
     this.properties = properties;
     this.node = node;
     this.nodeRoles = nodeRoles.stream().map(NodeRole::getJsonName).sorted().toList().toString();
