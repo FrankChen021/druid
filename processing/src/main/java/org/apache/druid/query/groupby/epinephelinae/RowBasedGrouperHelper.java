@@ -26,6 +26,7 @@ import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonDeserializer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.module.SimpleModule;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Supplier;
 import com.google.common.primitives.Ints;
@@ -104,6 +105,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.ToIntFunction;
 import java.util.function.ToLongFunction;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -116,6 +118,17 @@ public class RowBasedGrouperHelper
   private static final int SINGLE_THREAD_CONCURRENCY_HINT = -1;
   private static final int UNKNOWN_THREAD_PRIORITY = -1;
   private static final long UNKNOWN_TIMEOUT = -1L;
+
+  /**
+   * Upper limit for the estimated size of the aggregated values in the rows that one {@link BufferingAccumulator}
+   * holds on to, and separately for the estimated size of the strings in the keys of these rows.
+   */
+  static final long MAX_BUFFERED_BYTES = 1024 * 1024;
+
+  /**
+   * If a {@link BufferingAccumulator} could hold on to fewer rows than this, rows are aggregated one by one instead.
+   */
+  static final int MIN_BUFFERED_ROWS = 64;
 
   private RowBasedGrouperHelper()
   {
@@ -203,6 +216,129 @@ public class RowBasedGrouperHelper
       final long queryTimeoutAt,
       final int mergeBufferSize,
       final GroupByStatsProvider.PerQueryStats perQueryStats
+  )
+  {
+    final Pair<Grouper<RowBasedKey>, Supplier<BufferingAccumulator>> pair = createGrouperAccumulatorSupplierPair(
+        query,
+        subquery,
+        config,
+        processingConfig,
+        bufferSupplier,
+        combineBufferHolder,
+        concurrencyHint,
+        temporaryStorage,
+        spillMapper,
+        grouperSorter,
+        priority,
+        hasQueryTimeout,
+        queryTimeoutAt,
+        mergeBufferSize,
+        perQueryStats,
+        false
+    );
+
+    // Without buffering, the supplier always returns the same thread-safe accumulator, which never needs a flush.
+    return new Pair<>(pair.lhs, pair.rhs.get());
+  }
+
+  /**
+   * Like {@link #createGrouperAccumulatorPair}, for callers that accumulate many sequences of rows concurrently into
+   * the same grouper, such as {@link GroupByMergingQueryRunner}.
+   * <p>
+   * The returned supplier must be called once for each sequence of rows, by the thread that accumulates that
+   * sequence. The accumulator it returns is not thread-safe and may hold on to rows instead of aggregating them
+   * immediately, so that it can aggregate many rows while taking each lock of the grouper once. Rows passed to it must
+   * therefore not be modified afterwards, and {@link BufferingAccumulator#flush} must be called after the last row.
+   */
+  public static Pair<Grouper<RowBasedKey>, Supplier<BufferingAccumulator>> createGrouperBufferingAccumulatorPair(
+      final GroupByQuery query,
+      final GroupByQueryConfig config,
+      final DruidProcessingConfig processingConfig,
+      final Supplier<ByteBuffer> bufferSupplier,
+      @Nullable final ReferenceCountingResourceHolder<ByteBuffer> combineBufferHolder,
+      final int concurrencyHint,
+      final LimitedTemporaryStorage temporaryStorage,
+      final ObjectMapper spillMapper,
+      final ListeningExecutorService grouperSorter,
+      final int priority,
+      final boolean hasQueryTimeout,
+      final long queryTimeoutAt,
+      final int mergeBufferSize,
+      final GroupByStatsProvider.PerQueryStats perQueryStats
+  )
+  {
+    return createGrouperAccumulatorSupplierPair(
+        query,
+        null,
+        config,
+        processingConfig,
+        bufferSupplier,
+        combineBufferHolder,
+        concurrencyHint,
+        temporaryStorage,
+        spillMapper,
+        grouperSorter,
+        priority,
+        hasQueryTimeout,
+        queryTimeoutAt,
+        mergeBufferSize,
+        perQueryStats,
+        true
+    );
+  }
+
+  /**
+   * Number of rows that a {@link BufferingAccumulator} can hold on to, such that the aggregated values in these rows
+   * are not expected to take more than {@link #MAX_BUFFERED_BYTES}. Rows used to be aggregated into the
+   * off-heap merge buffer as soon as they were read, so holding on to rows with large aggregated values, like
+   * sketches, would use much more heap than before.
+   */
+  @VisibleForTesting
+  static int computeMaxBufferedRows(final AggregatorFactory[] aggregatorFactories)
+  {
+    long bytesPerRow = 0;
+    for (final AggregatorFactory aggregatorFactory : aggregatorFactories) {
+      bytesPerRow += aggregatorFactory.getMaxIntermediateSizeWithNulls();
+    }
+
+    return (int) Math.min(Integer.MAX_VALUE, MAX_BUFFERED_BYTES / Math.max(1, bytesPerRow));
+  }
+
+  /**
+   * An accumulator of rows into a grouper that may hold on to rows instead of aggregating them immediately.
+   * Not thread-safe.
+   */
+  public interface BufferingAccumulator extends Accumulator<AggregateResult, ResultRow>
+  {
+    /**
+     * Aggregates the rows that were accumulated but not aggregated yet. Must be called after the last row, by the
+     * thread that accumulated the rows.
+     *
+     * @param priorResult result of accumulating the last row
+     *
+     * @return "priorResult" if it is not ok, otherwise a result that is not ok if a resource limit was hit while
+     * aggregating the remaining rows
+     */
+    AggregateResult flush(AggregateResult priorResult);
+  }
+
+  private static Pair<Grouper<RowBasedKey>, Supplier<BufferingAccumulator>> createGrouperAccumulatorSupplierPair(
+      final GroupByQuery query,
+      @Nullable final GroupByQuery subquery,
+      final GroupByQueryConfig config,
+      final DruidProcessingConfig processingConfig,
+      final Supplier<ByteBuffer> bufferSupplier,
+      @Nullable final ReferenceCountingResourceHolder<ByteBuffer> combineBufferHolder,
+      final int concurrencyHint,
+      final LimitedTemporaryStorage temporaryStorage,
+      final ObjectMapper spillMapper,
+      @Nullable final ListeningExecutorService grouperSorter,
+      final int priority,
+      final boolean hasQueryTimeout,
+      final long queryTimeoutAt,
+      final int mergeBufferSize,
+      final GroupByStatsProvider.PerQueryStats perQueryStats,
+      final boolean allowBuffering
   )
   {
     // concurrencyHint >= 1 for concurrent groupers, -1 for single-threaded
@@ -335,6 +471,92 @@ public class RowBasedGrouperHelper
       rowPredicate = getResultRowPredicate(query, subquery);
     }
 
+    final int maxBufferedRows = allowBuffering && combining ? computeMaxBufferedRows(aggregatorFactories) : 0;
+
+    if (maxBufferedRows >= MIN_BUFFERED_ROWS
+        && grouper instanceof ConcurrentGrouper
+        && ((ConcurrentGrouper<RowBasedKey>) grouper).isBatchAggregationUseful()) {
+      // Filters are not applied in combining mode, and keys are read from the row itself, so the row only needs to
+      // be visible to the column selectors while it is aggregated.
+      final ConcurrentGrouper<RowBasedKey> concurrentGrouper = (ConcurrentGrouper<RowBasedKey>) grouper;
+      final ToIntFunction<RowBasedKey> hashFunction = concurrentGrouper.hashFunction();
+
+      return new Pair<>(
+          grouper,
+          () -> {
+            final ConcurrentGrouper<RowBasedKey>.Batch<ResultRow> batch = concurrentGrouper.createBatch(
+                row -> {
+                  if (row != null) {
+                    // Check before each row is aggregated, like when rows are aggregated one by one, so a task of
+                    // a query that was canceled stops writing to the merge buffer as soon as possible.
+                    BaseQuery.checkInterrupted();
+                  }
+                  columnSelectorRow.set(row);
+                },
+                maxBufferedRows
+            );
+
+            return new BufferingAccumulator()
+            {
+              /**
+               * Estimated size of the strings in the keys of the rows that the batch holds.
+               */
+              private long bufferedStringBytes = 0;
+
+              @Override
+              public AggregateResult accumulate(final AggregateResult priorResult, final ResultRow row)
+              {
+                BaseQuery.checkInterrupted();
+
+                if (priorResult != null && !priorResult.isOk()) {
+                  // Pass-through error returns without doing more work.
+                  return priorResult;
+                }
+
+                if (!grouper.isInitialized()) {
+                  grouper.init();
+                }
+
+                final Object[] key = new Object[keySize];
+                valueExtractFn.apply(row, key);
+
+                final RowBasedKey rowBasedKey = new RowBasedKey(key);
+                final AggregateResult result = batch.add(row, rowBasedKey, hashFunction.applyAsInt(rowBasedKey));
+
+                if (batch.size() <= 1) {
+                  // The batch was empty, or aggregated its rows, before this row was added. A batch holds at least
+                  // MIN_BUFFERED_ROWS rows, so it never has one row for another reason.
+                  bufferedStringBytes = 0;
+                }
+
+                for (final Object keyPart : key) {
+                  if (keyPart instanceof String) {
+                    bufferedStringBytes += estimateStringKeySize((String) keyPart);
+                  }
+                }
+
+                if (bufferedStringBytes > MAX_BUFFERED_BYTES && result.isOk()) {
+                  // Rows used to be aggregated as soon as they were read. Do not hold on to many large strings.
+                  return batch.flush();
+                }
+
+                return result;
+              }
+
+              @Override
+              public AggregateResult flush(final AggregateResult priorResult)
+              {
+                if (priorResult != null && !priorResult.isOk()) {
+                  return priorResult;
+                }
+
+                return batch.flush();
+              }
+            };
+          }
+      );
+    }
+
     final Accumulator<AggregateResult, ResultRow> accumulator = (priorResult, row) -> {
       BaseQuery.checkInterrupted();
 
@@ -364,7 +586,22 @@ public class RowBasedGrouperHelper
       }
     };
 
-    return new Pair<>(grouper, accumulator);
+    final BufferingAccumulator unbufferedAccumulator = new BufferingAccumulator()
+    {
+      @Override
+      public AggregateResult accumulate(final AggregateResult priorResult, final ResultRow row)
+      {
+        return accumulator.accumulate(priorResult, row);
+      }
+
+      @Override
+      public AggregateResult flush(final AggregateResult priorResult)
+      {
+        return priorResult;
+      }
+    };
+
+    return new Pair<>(grouper, () -> unbufferedAccumulator);
   }
 
   /**
