@@ -21,6 +21,7 @@ package org.apache.druid.msq.exec;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
+import org.apache.druid.error.DruidExceptionMatcher;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.msq.test.MSQTestBase;
 import org.apache.druid.query.QueryContext;
@@ -29,6 +30,7 @@ import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.sql.calcite.util.CalciteTests;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -56,6 +58,23 @@ public class MSQExportTest extends MSQTestBase
         {SUPERUSER, SUPERUSER_MSQ_CONTEXT}
     };
     return Arrays.asList(data);
+  }
+
+  @Test
+  public void testExportAsFramesIsNotSupported() throws IOException
+  {
+    final File exportDir = newTempFolder("export");
+    testIngestQuery()
+        .setSql(
+            StringUtils.format(
+                "insert into extern(local(exportPath=>'%s')) as frames select cnt, dim1 from foo",
+                exportDir.getAbsolutePath()
+            )
+        )
+        .setExpectedValidationErrorMatcher(
+            DruidExceptionMatcher.invalidInput().expectMessageIs("Exporting to format[frames] is not supported")
+        )
+        .verifyPlanningErrors();
   }
 
   @MethodSource("data")

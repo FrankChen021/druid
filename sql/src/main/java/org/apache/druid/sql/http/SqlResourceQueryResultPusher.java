@@ -69,6 +69,7 @@ class SqlResourceQueryResultPusher extends QueryResultPusher
         selfNode,
         SqlResource.QUERY_METRIC_COUNTER,
         stmt.sqlQueryId(),
+        MediaType.valueOf(sqlQuery.getResultFormat().contentType()),
         MediaType.APPLICATION_JSON_TYPE,
         headers,
         sqlQuery.getContext()
@@ -92,6 +93,9 @@ class SqlResourceQueryResultPusher extends QueryResultPusher
       @Nullable
       public Response.ResponseBuilder start()
       {
+        if (sqlQuery.getResultFormat().isTyped()) {
+          stmt.setTypedResults(true);
+        }
         thePlan = stmt.plan();
         queryResponse = thePlan.run();
         return null;
@@ -107,8 +111,10 @@ class SqlResourceQueryResultPusher extends QueryResultPusher
       @Override
       public Writer makeWriter(OutputStream out) throws IOException
       {
-        ResultFormat.Writer writer = sqlQuery.getResultFormat().createFormatter(out, jsonMapper);
+        final ResultFormat resultFormat = sqlQuery.getResultFormat();
+        final ResultFormat.Writer writer = resultFormat.createFormatter(out, jsonMapper, sqlQuery);
         final SqlRowTransformer rowTransformer = thePlan.createRowTransformer();
+        final boolean typed = resultFormat.isTyped();
 
         return new Writer()
         {
@@ -118,7 +124,7 @@ class SqlResourceQueryResultPusher extends QueryResultPusher
           {
             writer.writeResponseStart();
 
-            if (sqlQuery.includeHeader()) {
+            if (sqlQuery.includeHeader() || typed) {
               writer.writeHeader(
                   rowTransformer.getRowType(),
                   sqlQuery.includeTypesHeader(),
@@ -134,16 +140,29 @@ class SqlResourceQueryResultPusher extends QueryResultPusher
 
             writer.writeRowStart();
             for (int i = 0; i < rowTransformer.getFieldList().size(); i++) {
-              final Object value = rowTransformer.transform(row, i);
+              final Object value = typed ? rowTransformer.transformTyped(row, i) : rowTransformer.transform(row, i);
               writer.writeRowField(rowTransformer.getFieldList().get(i), value);
             }
             writer.writeRowEnd();
           }
 
           @Override
+          public boolean canWriteException()
+          {
+            // Rows of SQL results are arrays with a value for each column.
+            return false;
+          }
+
+          @Override
           public void writeResponseEnd() throws IOException
           {
             writer.writeResponseEnd();
+          }
+
+          @Override
+          public boolean isResponseStarted()
+          {
+            return writer.isResponseStarted();
           }
 
           @Override

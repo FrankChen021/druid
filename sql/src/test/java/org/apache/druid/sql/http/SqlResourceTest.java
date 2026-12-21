@@ -39,7 +39,9 @@ import org.apache.druid.error.DruidException;
 import org.apache.druid.error.DruidExceptionMatcher;
 import org.apache.druid.error.ErrorResponse;
 import org.apache.druid.error.QueryExceptionCompat;
+import org.apache.druid.hll.HyperLogLogCollector;
 import org.apache.druid.jackson.DefaultObjectMapper;
+import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.ISE;
 import org.apache.druid.java.util.common.NonnullPair;
 import org.apache.druid.java.util.common.Pair;
@@ -52,6 +54,8 @@ import org.apache.druid.java.util.common.guava.Sequences;
 import org.apache.druid.java.util.common.io.Closer;
 import org.apache.druid.java.util.metrics.StubServiceEmitter;
 import org.apache.druid.math.expr.ExprMacroTable;
+import org.apache.druid.math.expr.ExpressionProcessing;
+import org.apache.druid.math.expr.ExpressionProcessingConfig;
 import org.apache.druid.query.DefaultQueryConfig;
 import org.apache.druid.query.DruidMetrics;
 import org.apache.druid.query.Query;
@@ -105,6 +109,7 @@ import org.apache.druid.sql.calcite.util.CalciteTestBase;
 import org.apache.druid.sql.calcite.util.CalciteTests;
 import org.apache.druid.sql.calcite.util.QueryFrameworkUtils;
 import org.apache.druid.sql.hook.DruidHookDispatcher;
+import org.eclipse.jetty.http.HttpHeader;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -112,6 +117,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -128,6 +135,7 @@ import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -1197,6 +1205,333 @@ public class SqlResourceTest extends CalciteTestBase
   }
 
   @Test
+  public void testFramesResultFormat() throws Exception
+  {
+    final String query = """
+        SELECT __time, dim1, dim3, cnt, m1, m2, unique_dim1, ARRAY[cnt, cnt + 1], CAST(__time AS DATE), dim1 = ''
+        FROM foo
+        LIMIT 2""";
+    final FramesTestUtil.Response response = FramesTestUtil.decode(
+        doPostBytes(new SqlQuery(query, ResultFormat.FRAMES, false, false, false, null, null)),
+        JSON_MAPPER
+    );
+
+    Assertions.assertEquals(
+        ImmutableList.of(
+            ImmutableMap.of("name", "__time", "type", "LONG", "sqlType", "TIMESTAMP"),
+            ImmutableMap.of("name", "dim1", "type", "STRING", "sqlType", "VARCHAR"),
+            ImmutableMap.of("name", "dim3", "type", "STRING", "sqlType", "VARCHAR"),
+            ImmutableMap.of("name", "cnt", "type", "LONG", "sqlType", "BIGINT"),
+            ImmutableMap.of("name", "m1", "type", "FLOAT", "sqlType", "FLOAT"),
+            ImmutableMap.of("name", "m2", "type", "DOUBLE", "sqlType", "DOUBLE"),
+            ImmutableMap.of("name", "unique_dim1", "type", "COMPLEX<hyperUnique>", "sqlType", "OTHER"),
+            ImmutableMap.of("name", "EXPR$7", "type", "ARRAY<LONG>", "sqlType", "ARRAY", "elementSqlType", "BIGINT"),
+            ImmutableMap.of("name", "EXPR$8", "type", "LONG", "sqlType", "DATE"),
+            ImmutableMap.of("name", "EXPR$9", "type", "LONG", "sqlType", "BOOLEAN")
+        ),
+        response.getHeader().get("columns")
+    );
+
+    // Values keep their types: timestamps and dates are UTC milliseconds, multi-value strings are lists,
+    // and complex values are objects rather than JSON text.
+    final List<List<Object>> rows = response.getRows();
+    Assertions.assertEquals(2, rows.size());
+    Assertions.assertEquals(
+        Arrays.asList(946684800000L, "", ImmutableList.of("a", "b"), 1L, 1.0f, 1.0, null, null, 946684800000L, 1L),
+        withoutComplexAndArrays(rows.get(0))
+    );
+    Assertions.assertEquals(
+        Arrays.asList(946771200000L, "10.1", ImmutableList.of("b", "c"), 1L, 2.0f, 2.0, null, null, 946771200000L, 0L),
+        withoutComplexAndArrays(rows.get(1))
+    );
+    // The test walker passes scan results to the Broker as objects.
+    // In a cluster, data servers send complex values in their Jackson form, so selecting them fails.
+    Assertions.assertInstanceOf(HyperLogLogCollector.class, rows.get(0).get(6));
+    Assertions.assertArrayEquals(new Object[]{1L, 2L}, (Object[]) rows.get(0).get(7));
+  }
+
+  @Test
+  public void testFramesResultFormatWithSqlTimeZone() throws Exception
+  {
+    // Typed results are always UTC milliseconds, whatever the sqlTimeZone.
+    final FramesTestUtil.Response response = FramesTestUtil.decode(
+        doPostBytes(
+            new SqlQuery(
+                "SELECT __time, CAST(__time AS DATE) FROM foo LIMIT 1",
+                ResultFormat.FRAMES,
+                false,
+                false,
+                false,
+                ImmutableMap.of(QueryContextParameters.SQL_TIME_ZONE.getName(), "America/Los_Angeles"),
+                null
+            )
+        ),
+        JSON_MAPPER
+    );
+
+    // 2000-01-01T00:00:00Z is 1999-12-31 in Los Angeles, so the date is midnight of 1999-12-31 in that zone.
+    Assertions.assertEquals(
+        ImmutableList.of(Arrays.asList(946684800000L, DateTimes.of("1999-12-31T00:00:00-08:00").getMillis())),
+        response.getRows()
+    );
+  }
+
+  @Test
+  public void testFramesResultFormatInRepeatedHour() throws Exception
+  {
+    // Daylight saving time ends between these instants, and both are 01:30 in Los Angeles.
+    // The timestamps depend on a column, so they are computed at runtime rather than planned as literals.
+    final long first = DateTimes.of("2024-11-03T08:30:00Z").getMillis();
+    final long second = DateTimes.of("2024-11-03T09:30:00Z").getMillis();
+    final String query = StringUtils.format(
+        "SELECT MILLIS_TO_TIMESTAMP(%d + cnt), MILLIS_TO_TIMESTAMP(%d + cnt) FROM foo LIMIT 1",
+        first - 1,
+        second - 1
+    );
+    Assertions.assertEquals(
+        ImmutableList.of(ImmutableList.of(first, second)),
+        queryFrames(query, ImmutableMap.of(QueryContextParameters.SQL_TIME_ZONE.getName(), "America/Los_Angeles"))
+    );
+  }
+
+  @Test
+  public void testFramesResultFormatWithSqlTimeZoneOnBindableTable() throws Exception
+  {
+    // Calcite runs queries on INFORMATION_SCHEMA itself, so their results do not come from a query maker.
+    final long midnight = DateTimes.of("2000-01-01T00:00:00-08:00").getMillis();
+    Assertions.assertEquals(
+        ImmutableList.of(ImmutableList.of(midnight, midnight)),
+        queryFrames(
+            "SELECT TIMESTAMP '2000-01-01 00:00:00', DATE '2000-01-01' FROM INFORMATION_SCHEMA.SCHEMATA LIMIT 1",
+            ImmutableMap.of(QueryContextParameters.SQL_TIME_ZONE.getName(), "America/Los_Angeles")
+        )
+    );
+  }
+
+  @Test
+  public void testFramesResultFormatErrorInFirstFrame() throws Exception
+  {
+    // The first row succeeds, and the second fails in the writer, before anything is sent.
+    // The client must get a regular error rather than a truncated response.
+    final String query = """
+        SELECT dim1, CASE WHEN dim1 = 'abc' THEN dim1 || U&'\\0000' ELSE dim1 END AS "bad"
+        FROM foo
+        WHERE dim1 IN ('def', 'abc')""";
+    final MockHttpServletRequest request = makeRegularUserReq();
+    request.headers.put(HttpHeader.TE.asString(), "trailers");
+    final MockHttpServletResponse response = postForAsyncResponse(
+        new SqlQuery(query, ResultFormat.FRAMES, false, false, false, null, null),
+        request
+    );
+    Assertions.assertEquals(Status.BAD_REQUEST.getStatusCode(), response.getStatus());
+    Assertions.assertEquals("application/json", response.getContentType());
+    Assertions.assertEquals(
+        "false",
+        response.getTrailerFields().get().get(QueryResource.RESPONSE_COMPLETE_TRAILER_HEADER)
+    );
+    Assertions.assertEquals(
+        "Column[bad] has a string with a NUL character (U+0000), which resultFormat[frames] cannot store."
+        + " Remove the character in the query, or use another resultFormat.",
+        deserializeResponse(response, ErrorResponse.class).getUnderlyingException().getMessage()
+    );
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testFramesResultFormatErrorAfterFirstFrame(final boolean writeExceptionAsRow) throws Exception
+  {
+    // Frames cannot have an exception as a row, so writeExceptionBodyAsResponseRow has no effect.
+    // Each row but the last needs most of a frame, so the first frame is sent before the last row fails.
+    final String query = """
+        SELECT CASE WHEN dim1 = 'abc' THEN U&'\\0000' ELSE RPAD(dim1, 700000, 'x') END AS "bad"
+        FROM foo
+        WHERE dim1 IN ('1', 'def', 'abc')""";
+    final MockHttpServletRequest request = makeRegularUserReq();
+    request.headers.put(HttpHeader.TE.asString(), "trailers");
+    final Map<String, Object> context =
+        QueryContext.ofMap(QueryContextParameters.WRITE_EXCEPTION_BODY_AS_RESPONSE_ROW, writeExceptionAsRow);
+    final MockHttpServletResponse response = postForAsyncResponse(
+        new SqlQuery(query, ResultFormat.FRAMES, false, false, false, context, null),
+        request
+    );
+    Assertions.assertEquals(Status.OK.getStatusCode(), response.getStatus());
+    Assertions.assertEquals("application/octet-stream", response.getContentType());
+    final Map<String, String> trailers = response.getTrailerFields().get();
+    Assertions.assertEquals("false", trailers.get(QueryResource.RESPONSE_COMPLETE_TRAILER_HEADER));
+    Assertions.assertTrue(trailers.get(QueryResource.ERROR_MESSAGE_TRAILER_HEADER).startsWith("Column[bad] has"));
+
+    // The response is cut off, and the error is not appended to it.
+    final byte[] bytes = response.baos.toByteArray();
+    Assertions.assertThrows(ISE.class, () -> FramesTestUtil.decode(bytes, JSON_MAPPER));
+    Assertions.assertFalse(StringUtils.fromUtf8(bytes).contains("errorMessage"));
+  }
+
+  @Test
+  public void testFramesResultFormatWithTimesInArrays() throws Exception
+  {
+    // Calcite runs queries on INFORMATION_SCHEMA itself, and must return the same values as a query maker.
+    final Map<String, Object> context =
+        ImmutableMap.of(QueryContextParameters.SQL_TIME_ZONE.getName(), "America/Los_Angeles");
+    // The date depends on a column, because Druid cannot plan an array of constant dates.
+    // The filters allow two values, because Calcite would replace a column that has only one with a constant.
+    final String query = """
+        SELECT
+          ARRAY[TIMESTAMP '2000-01-01 00:00:00'],
+          ARRAY[CAST(TIMESTAMPADD(DAY, CHAR_LENGTH(%s) * 0, TIMESTAMP '2000-01-01 00:00:00') AS DATE)]
+        FROM %s
+        WHERE %s""";
+    final List<Object> expected =
+        queryFrames(StringUtils.format(query, "dim1", "foo", "dim1 = 'abc' OR dim1 = 'abcd'"), context).get(0);
+    final List<Object> actual =
+        queryFrames(
+            StringUtils.format(query, "SCHEMA_NAME", "INFORMATION_SCHEMA.SCHEMATA", "SCHEMA_NAME = 'druid' OR SCHEMA_NAME = 'none'"),
+            context
+        ).get(0);
+    for (int i = 0; i < 2; i++) {
+      Assertions.assertEquals(1, ((Object[]) expected.get(i)).length);
+      Assertions.assertArrayEquals((Object[]) expected.get(i), (Object[]) actual.get(i));
+    }
+  }
+
+  @Test
+  public void testFramesResultFormatWithElementTypes() throws Exception
+  {
+    // Druid stores all of these elements as LONG, so only the SQL type tells them apart.
+    final String query = """
+        SELECT
+          ARRAY[__time] AS "timestamps",
+          ARRAY[CAST(__time AS DATE)] AS "dates",
+          ARRAY[dim1 = 'abc'] AS "booleans",
+          ARRAY[cnt] AS "longs"
+        FROM foo
+        LIMIT 1""";
+    final FramesTestUtil.Response response = FramesTestUtil.decode(
+        doPostBytes(new SqlQuery(query, ResultFormat.FRAMES, false, false, false, null, null)),
+        JSON_MAPPER
+    );
+    Assertions.assertEquals(
+        ImmutableList.of(
+            arrayColumn("timestamps", "TIMESTAMP"),
+            arrayColumn("dates", "DATE"),
+            arrayColumn("booleans", "BOOLEAN"),
+            arrayColumn("longs", "BIGINT")
+        ),
+        response.getHeader().get("columns")
+    );
+  }
+
+  @Test
+  public void testFramesResultFormatWithSingleElementMultiValueString() throws Exception
+  {
+    // A multi-value string with one element reads as a string, and MV_TO_ARRAY keeps it as an array.
+    final List<Object> row = queryFrames("SELECT dim3, MV_TO_ARRAY(dim3) FROM foo WHERE dim1 = '2'", null).get(0);
+    Assertions.assertEquals("d", row.get(0));
+    Assertions.assertArrayEquals(new Object[]{"d"}, (Object[]) row.get(1));
+  }
+
+  private static Map<String, Object> arrayColumn(final String name, final String elementSqlType)
+  {
+    return ImmutableMap.of(
+        "name", name,
+        "type", "ARRAY<LONG>",
+        "sqlType", "ARRAY",
+        "elementSqlType", elementSqlType
+    );
+  }
+
+  @Test
+  public void testFramesResultFormatWithArraysAsMultiValueStrings() throws Exception
+  {
+    // In this mode Druid turns the numbers into strings, so the query must fail rather than return them.
+    final String property = ExpressionProcessingConfig.PROCESS_ARRAYS_AS_MULTIVALUE_STRINGS_CONFIG_STRING;
+    System.setProperty(property, "true");
+    ExpressionProcessing.initializeForTests();
+    try {
+      final MockHttpServletResponse response = postForAsyncResponse(
+          new SqlQuery("SELECT ARRAY[cnt] AS \"a\" FROM foo LIMIT 1", ResultFormat.FRAMES, false, false, false, null, null),
+          makeRegularUserReq()
+      );
+      Assertions.assertEquals(501, response.getStatus());
+      Assertions.assertEquals(
+          "Column[a] is an array, which resultFormat[frames] does not support when"
+          + " druid.expressions.processArraysAsMultiValueStrings is true",
+          deserializeResponse(response, ErrorResponse.class).getUnderlyingException().getMessage()
+      );
+    }
+    finally {
+      System.clearProperty(property);
+      ExpressionProcessing.initializeForTests();
+    }
+  }
+
+  private List<List<Object>> queryFrames(final String query, @Nullable final Map<String, Object> context)
+      throws Exception
+  {
+    return FramesTestUtil.decode(
+        doPostBytes(new SqlQuery(query, ResultFormat.FRAMES, false, false, false, context, null)),
+        JSON_MAPPER
+    ).getRows();
+  }
+
+  @Test
+  public void testFramesResultFormatWithRepeatedColumnNames() throws Exception
+  {
+    // SQL allows repeated output names, even with different types, and each column must keep its own values.
+    final FramesTestUtil.Response response = FramesTestUtil.decode(
+        doPostBytes(
+            new SqlQuery(
+                "SELECT dim1 AS x, dim2 AS x, cnt AS x FROM foo WHERE dim1 = 'abc'",
+                ResultFormat.FRAMES,
+                false,
+                false,
+                false,
+                null,
+                null
+            )
+        ),
+        JSON_MAPPER
+    );
+    Assertions.assertEquals(
+        ImmutableList.of(
+            ImmutableMap.of("name", "x", "type", "STRING", "sqlType", "VARCHAR"),
+            ImmutableMap.of("name", "x", "type", "STRING", "sqlType", "VARCHAR"),
+            ImmutableMap.of("name", "x", "type", "LONG", "sqlType", "BIGINT")
+        ),
+        response.getHeader().get("columns")
+    );
+    Assertions.assertEquals(ImmutableList.of(Arrays.asList("abc", null, 1L)), response.getRows());
+  }
+
+  @Test
+  public void testFramesResultFormatEmpty() throws Exception
+  {
+    final MockHttpServletResponse httpResponse = postForAsyncResponse(
+        new SqlQuery("SELECT dim1 FROM foo WHERE dim1 = 'nonexistent'", ResultFormat.FRAMES, false, false, false, null, null),
+        req
+    );
+    Assertions.assertEquals(200, httpResponse.getStatus());
+
+    final FramesTestUtil.Response response = FramesTestUtil.decode(httpResponse.baos.toByteArray(), JSON_MAPPER);
+    Assertions.assertEquals(
+        ImmutableList.of(ImmutableMap.of("name", "dim1", "type", "STRING", "sqlType", "VARCHAR")),
+        response.getHeader().get("columns")
+    );
+    Assertions.assertEquals(Collections.emptyList(), response.getRows());
+  }
+
+  /**
+   * Replaces the complex and array values of a row from {@link #testFramesResultFormat} with nulls, so the rest
+   * can be compared with {@link Assertions#assertEquals}.
+   */
+  private static List<Object> withoutComplexAndArrays(final List<Object> row)
+  {
+    final List<Object> retVal = new ArrayList<>(row);
+    retVal.set(6, null);
+    retVal.set(7, null);
+    return retVal;
+  }
+
+  @Test
   public void testArrayLinesResultFormatWithHeader() throws Exception
   {
     final String query = "SELECT *, CASE dim2 WHEN '' THEN dim2 END FROM foo LIMIT 2";
@@ -1523,6 +1858,42 @@ public class SqlResourceTest extends CalciteTestBase
 
     Assertions.assertEquals("", lines.get(2));
     Assertions.assertEquals("", lines.get(3));
+  }
+
+  @Test
+  public void testResultFormatContentType()
+  {
+    final Map<ResultFormat, String> expected = ImmutableMap.<ResultFormat, String>builder()
+        .put(ResultFormat.OBJECT, "application/json")
+        .put(ResultFormat.ARRAY, "application/json")
+        .put(ResultFormat.OBJECTLINES, "text/plain; charset=UTF-8")
+        .put(ResultFormat.ARRAYLINES, "text/plain; charset=UTF-8")
+        .put(ResultFormat.CSV, "text/csv; charset=UTF-8")
+        .put(ResultFormat.FRAMES, "application/octet-stream")
+        .build();
+    Assertions.assertEquals(EnumSet.allOf(ResultFormat.class), expected.keySet());
+
+    for (final Map.Entry<ResultFormat, String> entry : expected.entrySet()) {
+      final MockHttpServletResponse response = postForAsyncResponse(
+          new SqlQuery("SELECT dim1 FROM foo LIMIT 1", entry.getKey(), false, false, false, null, null),
+          makeRegularUserReq()
+      );
+      Assertions.assertEquals(200, response.getStatus(), entry.getKey().toString());
+      Assertions.assertEquals(entry.getValue(), response.getContentType(), entry.getKey().toString());
+    }
+  }
+
+  @Test
+  public void testErrorIsJsonForNonJsonResultFormat() throws Exception
+  {
+    // Errors are written as JSON, so they keep the JSON content type whatever the result format is.
+    for (final ResultFormat resultFormat : ImmutableList.of(ResultFormat.CSV, ResultFormat.FRAMES)) {
+      final ErrorResponse errorResponse = postSyncForException(
+          new SqlQuery("SELECT dim4 FROM druid.foo", resultFormat, false, false, false, null, null),
+          Status.BAD_REQUEST.getStatusCode()
+      );
+      validateInvalidSqlError(errorResponse, "Column 'dim4' not found in any table");
+    }
   }
 
   @Test
@@ -2540,6 +2911,20 @@ public class SqlResourceTest extends CalciteTestBase
   private Pair<ErrorResponse, String> doPostRaw(final SqlQuery query) throws Exception
   {
     return doPostRaw(query, req);
+  }
+
+  /**
+   * Returns the bytes of a successful response.
+   */
+  private byte[] doPostBytes(final SqlQuery query)
+  {
+    final MockHttpServletResponse response = postForAsyncResponse(query, makeRegularUserReq());
+    Assertions.assertEquals(
+        200,
+        response.getStatus(),
+        () -> new String(response.baos.toByteArray(), StandardCharsets.UTF_8)
+    );
+    return response.baos.toByteArray();
   }
 
   // Returns either an error or a result, assuming the result is a JSON object.

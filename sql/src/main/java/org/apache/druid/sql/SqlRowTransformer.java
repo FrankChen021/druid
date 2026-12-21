@@ -22,6 +22,7 @@ package org.apache.druid.sql;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.druid.sql.calcite.planner.Calcites;
+import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.joda.time.DateTimeZone;
 import org.joda.time.format.ISODateTimeFormat;
 
@@ -81,6 +82,23 @@ public class SqlRowTransformer
       return ISODateTimeFormat.dateTime().print(
           Calcites.calciteDateToJoda((int) row[i], timeZone)
       );
+    } else {
+      return row[i];
+    }
+  }
+
+  /**
+   * Like {@link #transform}, but for typed result formats, which use UTC milliseconds rather than ISO-8601 strings for
+   * {@code TIMESTAMP} and {@code DATE} values.
+   * {@code TIMESTAMP} values are already UTC milliseconds; see {@link PlannerContext#isTypedResults()}.
+   */
+  @Nullable
+  public Object transformTyped(final Object[] row, final int i)
+  {
+    if (row[i] == null) {
+      return null;
+    } else if (dateColumns[i]) {
+      return Calcites.calciteDateToJoda((int) row[i], timeZone).getMillis();
     } else {
       return row[i];
     }

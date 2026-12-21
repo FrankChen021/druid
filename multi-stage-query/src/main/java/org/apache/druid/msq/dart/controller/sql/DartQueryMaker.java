@@ -273,6 +273,11 @@ public class DartQueryMaker implements QueryMaker
           controllerThreadPool
       ).get();
 
+      if (plannerContext.isTypedResults()) {
+        // Typed result formats cannot store the report itself, and the SQL type of the column is VARCHAR.
+        return Sequences.simple(List.<Object[]>of(new Object[]{StringUtils.fromUtf8(baos.toByteArray())}));
+      }
+
       // Return a sequence with just one row (the report).
       final TaskReport.ReportMap reportMap =
           plannerContext.getJsonMapper().readValue(baos.toByteArray(), TaskReport.ReportMap.class);

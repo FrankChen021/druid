@@ -25,6 +25,7 @@ import com.google.common.io.CountingOutputStream;
 import com.google.inject.Inject;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.error.ErrorResponse;
+import org.apache.druid.error.InvalidInput;
 import org.apache.druid.error.QueryExceptionCompat;
 import org.apache.druid.indexer.TaskState;
 import org.apache.druid.java.util.common.guava.Sequence;
@@ -134,6 +135,12 @@ public class SqlTaskResource
     final SqlQueryPlus sqlQueryPlus;
     final HttpStatement stmt;
     try {
+      if (sqlQuery.getResultFormat().isTyped()) {
+        throw InvalidInput.exception(
+            "resultFormat[%s] is not supported by the SQL task API. Use the SQL API at /druid/v2/sql instead.",
+            sqlQuery.getResultFormat()
+        );
+      }
       sqlQueryPlus = SqlResource.makeSqlQueryPlus(
           sqlQuery,
           req,
