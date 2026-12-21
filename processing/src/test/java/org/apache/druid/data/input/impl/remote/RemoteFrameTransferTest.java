@@ -368,6 +368,28 @@ public class RemoteFrameTransferTest
     }
   }
 
+  @Test
+  public void testRejectsArrayWithUnreadableElementType() throws IOException
+  {
+    // Frames are read without converting their values, so string elements cannot be read as planned numbers.
+    final byte[] header = RemoteFrameTestUtil.header(mapper, SIGNATURE);
+    final byte[] json = StringUtils.toUtf8(
+        StringUtils.replace(
+            StringUtils.fromUtf8(Arrays.copyOfRange(header, 5, header.length)),
+            "\"ARRAY<LONG>\"",
+            "\"ARRAY<STRING>\""
+        )
+    );
+    final byte[] response =
+        ByteBuffer.allocate(5 + json.length).put((byte) 1).putInt(json.length).put(json).array();
+    final DruidException e = assertFailsWithoutRetry(new Response(200, response));
+    Assertions.assertEquals(DruidException.Category.INVALID_INPUT, e.getCategory());
+    Assertions.assertTrue(
+        e.getMessage().contains("type[ARRAY<STRING>] for column[arr], but type[ARRAY<LONG>] was planned"),
+        e.getMessage()
+    );
+  }
+
   private DruidException assertFailsWithoutRetry(final Response response) throws IOException
   {
     sqlRequests.clear();

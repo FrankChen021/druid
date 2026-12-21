@@ -246,12 +246,18 @@ final class RemoteFrameReader implements RemoteResultReader
   /**
    * Whether the target can convert values of type {@code actual} to {@code planned}. Versions of Druid can differ in
    * the numeric types of results, but a complex value is only readable as its own type.
+   * Arrays are readable when their elements are, since frames are read without converting their values.
    */
   private static boolean isReadableAs(final ColumnType actual, final ColumnType planned)
   {
-    return actual.equals(planned)
-           || (actual.isNumeric() && planned.isNumeric())
-           || (actual.isPrimitiveArray() && planned.isPrimitiveArray());
+    if (actual.equals(planned) || (actual.isNumeric() && planned.isNumeric())) {
+      return true;
+    }
+    return actual.isArray()
+           && planned.isArray()
+           && actual.getElementType() != null
+           && planned.getElementType() != null
+           && isReadableAs((ColumnType) actual.getElementType(), (ColumnType) planned.getElementType());
   }
 
   private byte[] readFully(final int length) throws IOException
