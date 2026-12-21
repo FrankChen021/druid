@@ -39,6 +39,8 @@ import org.apache.druid.java.util.common.URIs;
 import org.apache.druid.java.util.http.client.Request;
 import org.apache.druid.java.util.http.client.response.BytesFullResponseHandler;
 import org.apache.druid.java.util.http.client.response.BytesFullResponseHolder;
+import org.apache.druid.query.DefaultQueryMetrics;
+import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.aggregation.datasketches.hll.HllSketchBuildAggregatorFactory;
 import org.apache.druid.query.aggregation.datasketches.hll.HllSketchHolder;
 import org.apache.druid.query.aggregation.datasketches.hll.HllSketchModule;
@@ -74,6 +76,7 @@ import org.apache.druid.query.aggregation.tdigestsketch.TDigestSketchAggregatorF
 import org.apache.druid.query.aggregation.tdigestsketch.TDigestSketchModule;
 import org.apache.druid.query.aggregation.variance.VarianceAggregatorCollector;
 import org.apache.druid.query.aggregation.variance.VarianceAggregatorFactory;
+import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.filter.BloomKFilter;
 import org.apache.druid.segment.NestedDataColumnSchema;
 import org.apache.druid.segment.nested.StructuredData;
@@ -83,6 +86,7 @@ import org.apache.druid.testing.embedded.EmbeddedClusterApis;
 import org.apache.druid.testing.embedded.EmbeddedDruidCluster;
 import org.apache.druid.testing.embedded.indexing.MoreResources;
 import org.apache.druid.testing.embedded.indexing.Resources;
+import org.hamcrest.Matchers;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -459,13 +463,25 @@ public class FramesResultFormatTest extends QueryTestBase
     );
   }
 
+  /**
+   * Cases of post-aggregators, whose values the result-level cache does not restore, unlike those of aggregators.
+   */
+  private static Stream<ComplexCase> sketchUnionCases()
+  {
+    return aggregationCases().stream().filter(c -> c.expression.contains("_UNION("));
+  }
+
+  private static Stream<Arguments> columnArguments()
+  {
+    return Stream.of("native", "msq-dart").flatMap(engine -> columnCases().stream().map(c -> Arguments.of(engine, c)));
+  }
+
   private static Stream<Arguments> aggregationArguments()
   {
     // Dart workers cannot write bloom filters, whatever the result format.
-    // The native engine keeps them serialized, so the Broker does not have them as objects.
     return Stream.of("native", "msq-dart")
                  .flatMap(engine -> aggregationCases().stream().map(c -> Arguments.of(engine, c)))
-                 .filter(args -> !args.get()[1].toString().startsWith("BLOOM_FILTER"));
+                 .filter(args -> !("msq-dart".equals(args.get()[0]) && args.get()[1].toString().startsWith("BLOOM_FILTER")));
   }
 
   @ParameterizedTest
@@ -493,35 +509,44 @@ public class FramesResultFormatTest extends QueryTestBase
   }
 
   @ParameterizedTest
-  @MethodSource("columnCases")
-  public void testComplexColumn(final ComplexCase complexCase) throws Exception
+  @MethodSource("sketchUnionCases")
+  public void testSketchUnionFromResultLevelCache(final ComplexCase complexCase) throws Exception
   {
-    // Dart workers send these values to the controller in frames, so they keep their types.
+    final Map<String, Object> context = QueryContext.ofMap(
+        QueryContextParameters.USE_RESULT_LEVEL_CACHE,
+        true,
+        QueryContextParameters.POPULATE_RESULT_LEVEL_CACHE,
+        true
+    );
+    final String sql = "SELECT " + complexCase.expression + " AS c FROM %s";
+    assertComplexValue(complexCase, query(sql, context));
+    // The cache keeps results as JSON, so results of set operations come back from it as Base64 text.
+    broker.latchableEmitter().flush();
+    assertComplexValue(complexCase, query(sql, context));
+    broker.latchableEmitter().waitForEvent(
+        event -> event.hasMetricName(DefaultQueryMetrics.QUERY_RESULT_CACHE_HIT).hasValueMatching(Matchers.hasToString("1"))
+    );
+  }
+
+  @ParameterizedTest
+  @MethodSource("columnArguments")
+  public void testComplexColumn(final String engine, final ComplexCase complexCase) throws Exception
+  {
+    // With the native engine, data servers send these values to the Broker as Smile, and the writer restores them.
     final FramesTestUtil.Response response = query(
         "SELECT \"" + complexCase.expression + "\" AS c FROM " + complexDataSource + " WHERE item = 'toys'",
-        Map.of("engine", "msq-dart")
+        Map.of("engine", engine)
     );
     assertComplexValue(complexCase, response);
   }
 
   @ParameterizedTest
-  @MethodSource("columnCases")
-  public void testComplexColumnWithNativeIsAnError(final ComplexCase complexCase) throws Exception
-  {
-    // With the native engine, data servers send these values to the Broker as Smile, which does not keep their types.
-    final BytesFullResponseHolder response = post(
-        "SELECT \"" + complexCase.expression + "\" AS c FROM " + complexDataSource + " WHERE item = 'toys'",
-        Map.of("engine", "native")
-    );
-    assertUnsupported(response, "Column[c] of type[" + complexCase.type + "] has a value of class[");
-  }
-
-  @Test
-  public void testJsonColumn() throws Exception
+  @ValueSource(strings = {"native", "msq-dart"})
+  public void testJsonColumn(final String engine) throws Exception
   {
     final FramesTestUtil.Response response = query(
         "SELECT j FROM " + jsonDataSource + " ORDER BY __time",
-        Map.of("engine", "msq-dart")
+        Map.of("engine", engine)
     );
     Assertions.assertEquals(
         List.of(ImmutableMap.of("name", "j", "type", "COMPLEX<json>", "sqlType", "OTHER")),
