@@ -44,7 +44,7 @@ import java.util.Map;
 /**
  * Writes SQL API responses with {@code resultFormat: frames}, for tests of their reader.
  */
-final class RemoteFrameTestUtil
+public final class RemoteFrameTestUtil
 {
   private RemoteFrameTestUtil()
   {
@@ -54,7 +54,7 @@ final class RemoteFrameTestUtil
   /**
    * Returns a complete response with at most {@code rowsPerFrame} rows in each frame.
    */
-  static byte[] response(
+  public static byte[] response(
       final ObjectMapper mapper,
       final RowSignature signature,
       final int rowsPerFrame,
@@ -83,7 +83,7 @@ final class RemoteFrameTestUtil
   /**
    * Returns the part of a response before its frame file.
    */
-  static byte[] header(final ObjectMapper mapper, final RowSignature signature) throws IOException
+  public static byte[] header(final ObjectMapper mapper, final RowSignature signature) throws IOException
   {
     final List<Map<String, String>> columns = new ArrayList<>();
     for (int i = 0; i < signature.size(); i++) {

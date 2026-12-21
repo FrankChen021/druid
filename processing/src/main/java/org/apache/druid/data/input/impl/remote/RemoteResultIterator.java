@@ -26,6 +26,7 @@ import com.google.common.base.Preconditions;
 import org.apache.druid.data.input.InputStats;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.error.InvalidInput;
+import org.apache.druid.frame.Frame;
 import org.apache.druid.java.util.common.logger.Logger;
 import org.apache.druid.java.util.common.parsers.CloseableIterator;
 import org.apache.druid.segment.column.RowSignature;
@@ -43,7 +44,7 @@ import java.util.UUID;
  * Streams one source result. Transient failures are retried only before the first row is returned, since rows
  * already handed to the caller cannot be taken back.
  */
-class RemoteResultIterator implements CloseableIterator<Map<String, Object>>
+class RemoteResultIterator<T> implements CloseableIterator<T>
 {
   /**
    * Explains the usual cause of a result that ends early: the source stops a query at its query timeout.
@@ -66,6 +67,7 @@ class RemoteResultIterator implements CloseableIterator<Map<String, Object>>
   private final RowSignature signature;
   @Nullable
   private final InputStats inputStats;
+  private final ItemReader<T> itemReader;
   private final RemoteHttpClient httpClient;
   @Nullable
   private RemoteHttpClient.Response response;
@@ -75,24 +77,67 @@ class RemoteResultIterator implements CloseableIterator<Map<String, Object>>
   private String sqlQueryId;
   private boolean sourceRunning;
   @Nullable
-  private Map<String, Object> nextRow;
+  private T nextItem;
+  @Nullable
+  private RowSignature frameSignature;
   private int attempts;
-  private long rowsReturned;
+  private long itemsReturned;
   private boolean done;
   private boolean closed;
 
-  RemoteResultIterator(
+  private RemoteResultIterator(
       final RemoteInputSource source,
       final ObjectMapper mapper,
-      @Nullable final InputStats inputStats
+      @Nullable final InputStats inputStats,
+      final ItemReader<T> itemReader
   )
   {
     this.source = source;
+    this.itemReader = itemReader;
     this.connection = source.getConnection();
     this.mapper = mapper;
     this.signature = Preconditions.checkNotNull(source.getSignature(), "signature");
     this.inputStats = inputStats;
     this.httpClient = connection.createClient(connection.getReadTimeout());
+  }
+
+  /**
+   * Returns the rows of the result, with a value for each planned column.
+   */
+  static RemoteResultIterator<Map<String, Object>> rows(
+      final RemoteInputSource source,
+      final ObjectMapper mapper,
+      @Nullable final InputStats inputStats
+  )
+  {
+    return new RemoteResultIterator<>(source, mapper, inputStats, RemoteResultReader::nextRow);
+  }
+
+  /**
+   * Returns the frames of a result in the {@code frames} transfer format.
+   * Their signature is {@link #getFrameSignature()}.
+   */
+  static RemoteResultIterator<Frame> frames(
+      final RemoteInputSource source,
+      final ObjectMapper mapper,
+      @Nullable final InputStats inputStats
+  )
+  {
+    Preconditions.checkArgument(
+        RemoteInputSource.TRANSFER_FORMAT_FRAMES.equals(source.getTransferFormat()),
+        "Frames require transferFormat[%s]",
+        RemoteInputSource.TRANSFER_FORMAT_FRAMES
+    );
+    return new RemoteResultIterator<>(source, mapper, inputStats, reader -> ((RemoteFrameReader) reader).nextFrame());
+  }
+
+  /**
+   * Returns the signature of the frames of a {@code frames} result: the planned column names, with the types that the
+   * source wrote. Available once {@link #hasNext()} has read the start of the result.
+   */
+  RowSignature getFrameSignature()
+  {
+    return Preconditions.checkNotNull(frameSignature, "frameSignature");
   }
 
   @Override
@@ -101,7 +146,7 @@ class RemoteResultIterator implements CloseableIterator<Map<String, Object>>
     if (closed || done) {
       return false;
     }
-    if (nextRow != null) {
+    if (nextItem != null) {
       return true;
     }
     while (true) {
@@ -109,8 +154,8 @@ class RemoteResultIterator implements CloseableIterator<Map<String, Object>>
         if (reader == null) {
           open();
         }
-        nextRow = reader.nextRow();
-        if (nextRow == null) {
+        nextItem = itemReader.next(reader);
+        if (nextItem == null) {
           done = true;
           closeResponse(true);
           return false;
@@ -119,7 +164,7 @@ class RemoteResultIterator implements CloseableIterator<Map<String, Object>>
       }
       catch (IOException e) {
         closeResponse(false);
-        if (rowsReturned > 0 || !isRetryable(e) || attempts > connection.getMaxRetries()) {
+        if (itemsReturned > 0 || !isRetryable(e) || attempts > connection.getMaxRetries()) {
           close();
           throw readFailure(e);
         }
@@ -135,15 +180,15 @@ class RemoteResultIterator implements CloseableIterator<Map<String, Object>>
   }
 
   @Override
-  public Map<String, Object> next()
+  public T next()
   {
     if (!hasNext()) {
       throw new NoSuchElementException();
     }
-    final Map<String, Object> row = nextRow;
-    nextRow = null;
-    rowsReturned++;
-    return row;
+    final T item = nextItem;
+    nextItem = null;
+    itemsReturned++;
+    return item;
   }
 
   @Override
@@ -185,9 +230,26 @@ class RemoteResultIterator implements CloseableIterator<Map<String, Object>>
           RemoteStatusException.readMessage(response.body(), mapper)
       );
     }
-    reader = frames
-             ? new RemoteFrameReader(response.body(), mapper, signature, inputStats)
-             : new RemoteJsonReader(response.body(), mapper, signature, source.getTimestampColumns(), inputStats);
+    if (frames) {
+      final RemoteFrameReader frameReader = new RemoteFrameReader(response.body(), mapper, signature, inputStats);
+      frameSignature = frameReader.getFrameSignature();
+      reader = frameReader;
+    } else {
+      reader = new RemoteJsonReader(response.body(), mapper, signature, source.getTimestampColumns(), inputStats);
+    }
+  }
+
+  /**
+   * Reads the next item of a result.
+   */
+  @FunctionalInterface
+  private interface ItemReader<T>
+  {
+    /**
+     * Returns the next item, or null at the end of a complete result.
+     */
+    @Nullable
+    T next(RemoteResultReader reader) throws IOException;
   }
 
   private void closeResponse(final boolean complete)

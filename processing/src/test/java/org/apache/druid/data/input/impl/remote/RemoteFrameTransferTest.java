@@ -264,7 +264,8 @@ public class RemoteFrameTransferTest
     final Response response = frames(ROW);
     sqlResponses.add(response);
     final InputStatsImpl inputStats = new InputStatsImpl();
-    try (final RemoteResultIterator iterator = new RemoteResultIterator(source(false, null, null), mapper, inputStats)) {
+    try (final RemoteResultIterator<Map<String, Object>> iterator =
+             RemoteResultIterator.rows(source(false, null, null), mapper, inputStats)) {
       iterator.forEachRemaining(row -> {});
     }
     Assertions.assertEquals(response.body.length, inputStats.getProcessedBytes());

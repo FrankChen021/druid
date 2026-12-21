@@ -40,6 +40,7 @@ import org.apache.druid.data.input.impl.HttpInputSourceConfig;
 import org.apache.druid.data.input.impl.MapInputRowParser;
 import org.apache.druid.data.input.impl.SplittableInputSource;
 import org.apache.druid.error.InvalidInput;
+import org.apache.druid.frame.Frame;
 import org.apache.druid.guice.annotations.Json;
 import org.apache.druid.java.util.common.Intervals;
 import org.apache.druid.java.util.common.JodaUtils;
@@ -548,7 +549,8 @@ public class RemoteInputSource extends AbstractInputSource implements Splittable
       @Override
       public CloseableIterator<InputRow> read(@Nullable final InputStats inputStats)
       {
-        final RemoteResultIterator results = new RemoteResultIterator(RemoteInputSource.this, mapper, inputStats);
+        final RemoteResultIterator<Map<String, Object>> results =
+            RemoteResultIterator.rows(RemoteInputSource.this, mapper, inputStats);
         return new CloseableIterator<>()
         {
           @Override
@@ -574,7 +576,8 @@ public class RemoteInputSource extends AbstractInputSource implements Splittable
       @Override
       public CloseableIterator<InputRowListPlusRawValues> sample()
       {
-        final RemoteResultIterator results = new RemoteResultIterator(RemoteInputSource.this, mapper, null);
+        final RemoteResultIterator<Map<String, Object>> results =
+            RemoteResultIterator.rows(RemoteInputSource.this, mapper, null);
         return new CloseableIterator<>()
         {
           @Override
@@ -596,6 +599,46 @@ public class RemoteInputSource extends AbstractInputSource implements Splittable
             results.close();
           }
         };
+      }
+    };
+  }
+
+  /**
+   * Reads the result in the {@code frames} transfer format as frames, without converting them to rows.
+   * Like {@link #reader}, the read is retried until the first frame is returned.
+   */
+  public RemoteFrameIterator readFrames(@Nullable final InputStats inputStats)
+  {
+    checkPlanned();
+    Preconditions.checkState(
+        !timeRangeParameters || range != null,
+        "A time-range remote Druid read must be bound to a split"
+    );
+    final RemoteResultIterator<Frame> frames = RemoteResultIterator.frames(this, mapper, inputStats);
+    return new RemoteFrameIterator()
+    {
+      @Override
+      public RowSignature getFrameSignature()
+      {
+        return frames.getFrameSignature();
+      }
+
+      @Override
+      public boolean hasNext()
+      {
+        return frames.hasNext();
+      }
+
+      @Override
+      public Frame next()
+      {
+        return frames.next();
+      }
+
+      @Override
+      public void close()
+      {
+        frames.close();
       }
     };
   }

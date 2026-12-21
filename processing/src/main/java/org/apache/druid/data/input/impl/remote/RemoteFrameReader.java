@@ -59,6 +59,7 @@ final class RemoteFrameReader implements RemoteResultReader
   @Nullable
   private final InputStats inputStats;
   private final String[] columnNames;
+  private final RowSignature frameSignature;
   private final FrameReader frameReader;
   private final ReadableByteChunksFrameChannel channel =
       ReadableByteChunksFrameChannel.create("remote-druid", false, null);
@@ -84,7 +85,16 @@ final class RemoteFrameReader implements RemoteResultReader
     this.inputStats = inputStats;
     this.columnNames = plannedSignature.getColumnNames().toArray(new String[0]);
     this.selectors = new ColumnValueSelector<?>[columnNames.length];
-    this.frameReader = FrameReader.create(readHeader(mapper, plannedSignature));
+    this.frameSignature = readHeader(mapper, plannedSignature);
+    this.frameReader = FrameReader.create(frameSignature);
+  }
+
+  /**
+   * Returns the signature of the frames: the planned column names, with the types that the source wrote.
+   */
+  RowSignature getFrameSignature()
+  {
+    return frameSignature;
   }
 
   @Nullable
@@ -92,9 +102,12 @@ final class RemoteFrameReader implements RemoteResultReader
   public Map<String, Object> nextRow() throws IOException
   {
     while (cursor == null || cursor.isDone()) {
-      if (!nextFrame()) {
+      closeFrame();
+      final Frame frame = nextFrame();
+      if (frame == null) {
         return null;
       }
+      openFrame(frame);
     }
     try {
       final Map<String, Object> row = new LinkedHashMap<>();
@@ -117,15 +130,24 @@ final class RemoteFrameReader implements RemoteResultReader
     channel.close();
   }
 
-  private boolean nextFrame() throws IOException
+  /**
+   * Returns the next frame, or null at the end of a complete result.
+   * Each frame has its own memory, so it stays valid after later calls.
+   *
+   * @throws IOException if the result ends before its completion marker
+   */
+  @Nullable
+  Frame nextFrame() throws IOException
   {
-    closeFrame();
     while (true) {
       RemoteResultIterator.checkInterrupted();
       try {
         if (channel.canRead()) {
-          openFrame(channel.read().as(Frame.class));
-          return true;
+          final Frame frame = channel.read().as(Frame.class);
+          if (frame == null) {
+            throw new ISE("Expected a frame");
+          }
+          return frame;
         }
       }
       catch (RuntimeException e) {
@@ -139,24 +161,21 @@ final class RemoteFrameReader implements RemoteResultReader
       } else {
         channel.doneWriting();
         if (channel.isFinished()) {
-          return false;
+          return null;
         }
         throw new IOException("Remote Druid result ended without its completion marker" + RemoteResultIterator.TRUNCATED_HINT);
       }
     }
   }
 
-  private void openFrame(@Nullable final Frame frame)
+  private void openFrame(final Frame frame)
   {
-    if (frame == null) {
-      throw new ISE("Expected a frame");
-    }
     cursorHolder = frameReader.makeCursorFactory(frame).makeCursorHolder(CursorBuildSpec.FULL_SCAN);
     cursor = cursorHolder.asCursor();
     if (cursor != null) {
       final ColumnSelectorFactory factory = cursor.getColumnSelectorFactory();
       for (int i = 0; i < selectors.length; i++) {
-        selectors[i] = factory.makeColumnValueSelector(frameColumnName(i));
+        selectors[i] = factory.makeColumnValueSelector(columnNames[i]);
       }
     }
   }
@@ -208,8 +227,7 @@ final class RemoteFrameReader implements RemoteResultReader
             + planned + "] was planned"
         );
       }
-      // Positional names, since a frame column named __time would be treated specially.
-      builder.add(frameColumnName(i), actual);
+      builder.add(names.get(i), actual);
     }
     return builder.build();
   }
@@ -234,11 +252,6 @@ final class RemoteFrameReader implements RemoteResultReader
     return actual.equals(planned)
            || (actual.isNumeric() && planned.isNumeric())
            || (actual.isPrimitiveArray() && planned.isPrimitiveArray());
-  }
-
-  private static String frameColumnName(final int column)
-  {
-    return "c" + column;
   }
 
   private byte[] readFully(final int length) throws IOException

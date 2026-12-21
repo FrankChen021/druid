@@ -27,11 +27,9 @@ import org.apache.druid.data.input.InputFormat;
 import org.apache.druid.data.input.InputRowSchema;
 import org.apache.druid.data.input.InputSource;
 import org.apache.druid.data.input.InputSourceReader;
-import org.apache.druid.data.input.impl.DimensionSchema;
 import org.apache.druid.data.input.impl.DimensionsSpec;
 import org.apache.druid.data.input.impl.InlineInputSource;
 import org.apache.druid.data.input.impl.LocalInputSource;
-import org.apache.druid.data.input.impl.StringDimensionSchema;
 import org.apache.druid.data.input.impl.TimestampSpec;
 import org.apache.druid.data.input.impl.remote.RemoteInputSource;
 import org.apache.druid.java.util.common.DateTimes;
@@ -56,15 +54,12 @@ import org.apache.druid.query.SegmentDescriptor;
 import org.apache.druid.segment.ReferenceCountedSegmentProvider;
 import org.apache.druid.segment.RowBasedSegment;
 import org.apache.druid.segment.column.ColumnHolder;
-import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
-import org.apache.druid.segment.column.ValueType;
 import org.apache.druid.segment.loading.AcquireSegmentResult;
 import org.apache.druid.segment.loading.external.CachedFile;
 import org.apache.druid.segment.loading.external.VirtualStorageManager;
 import org.apache.druid.utils.CloseableUtils;
 
-import javax.annotation.Nullable;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -129,23 +124,6 @@ public class ExternalInputSliceReader implements InputSliceReader
   }
 
   /**
-   * Returns the schema of a column for the reader of an input source.
-   */
-  private static DimensionSchema makeDimensionSchema(
-      final InputSource inputSource,
-      final String column,
-      @Nullable final ColumnType type
-  )
-  {
-    if (inputSource instanceof RemoteInputSource && type != null && type.is(ValueType.COMPLEX)) {
-      // A remote read returns values that already have their types, so its reader only needs the column names.
-      // Types such as sketches are stored by aggregators and have no dimension schema.
-      return new StringDimensionSchema(column);
-    }
-    return DimensionSchemaUtils.createDimensionSchemaForExtern(column, type);
-  }
-
-  /**
    * Creates a lazy segment that fetches external data when a cursor is created.
    */
   private LoadableSegment makeExternalSegment(
@@ -157,11 +135,29 @@ public class ExternalInputSliceReader implements InputSliceReader
       final Consumer<Throwable> warningPublisher
   )
   {
+    final String description = StringUtils.format("external[%s]", inputSource.toString());
+    final SegmentDescriptor descriptor = new SegmentDescriptor(Intervals.ETERNITY, "0", 0);
+
+    if (inputSource instanceof RemoteInputSource remote
+        && RemoteInputSource.TRANSFER_FORMAT_FRAMES.equals(remote.getTransferFormat())) {
+      // Frames are read as the source wrote them, without converting their rows to input rows.
+      return AdaptedLoadableSegment.fromUnmanagedSegment(
+          new RemoteFrameSegment(remote, signature),
+          descriptor,
+          description,
+          channelCounters
+      );
+    }
+
     final InputRowSchema schema = new InputRowSchema(
         new TimestampSpec(ColumnHolder.TIME_COLUMN_NAME, "auto", DateTimes.utc(0)),
         new DimensionsSpec(
             signature.getColumnNames().stream().map(
-                column -> makeDimensionSchema(inputSource, column, signature.getColumnType(column).orElse(null))
+                column ->
+                    DimensionSchemaUtils.createDimensionSchemaForExtern(
+                        column,
+                        signature.getColumnType(column).orElse(null)
+                    )
             ).collect(Collectors.toList())
         ),
         ColumnsFilter.all()
@@ -176,8 +172,6 @@ public class ExternalInputSliceReader implements InputSliceReader
       throw new RuntimeException(e);
     }
 
-    final String description = StringUtils.format("external[%s]", inputSource.toString());
-    final SegmentDescriptor descriptor = new SegmentDescriptor(Intervals.ETERNITY, "0", 0);
     final List<InputFilePointer> filePointers = inputSource.asFilePointers();
 
     if (filePointers != null && backgroundFetchExternalFiles) {
