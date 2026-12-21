@@ -52,6 +52,16 @@ public class NestedDataComplexTypeSerde extends ComplexMetricSerde
     return TYPE_NAME;
   }
 
+  /**
+   * Restores JSON values, which are sent as plain maps, lists, or primitives.
+   */
+  @Nullable
+  @Override
+  public Object fromTransferredValue(@Nullable final Object value)
+  {
+    return StructuredData.wrap(value);
+  }
+
   @Override
   public ComplexMetricExtractor getExtractor()
   {
