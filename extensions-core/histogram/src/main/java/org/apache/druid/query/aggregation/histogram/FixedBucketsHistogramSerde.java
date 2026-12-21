@@ -69,10 +69,19 @@ public class FixedBucketsHistogramSerde extends ComplexMetricSerde
         throw new UnsupportedOperationException("extractValue without an aggregator factory is not supported.");
       }
 
+      @Nullable
       @Override
       public FixedBucketsHistogram extractValue(InputRow inputRow, String metricName, AggregatorFactory agg)
       {
         Object rawValue = inputRow.getRaw(metricName);
+
+        // Copying a histogram column, such as in an MSQ ingestion without rollup, uses another aggregator.
+        if (rawValue instanceof FixedBucketsHistogram) {
+          return (FixedBucketsHistogram) rawValue;
+        }
+        if (rawValue == null && !(agg instanceof FixedBucketsHistogramAggregatorFactory)) {
+          return null;
+        }
 
         FixedBucketsHistogramAggregatorFactory aggregatorFactory = (FixedBucketsHistogramAggregatorFactory) agg;
 
@@ -94,8 +103,6 @@ public class FixedBucketsHistogramSerde extends ComplexMetricSerde
           );
           fbh.add(((Number) rawValue).doubleValue());
           return fbh;
-        } else if (rawValue instanceof FixedBucketsHistogram) {
-          return (FixedBucketsHistogram) rawValue;
         } else if (rawValue instanceof String) {
           Number numberAttempt;
           try {

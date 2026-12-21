@@ -878,6 +878,9 @@ Column types depend on how the schema is given:
   so pushed-down filters and aggregations use those types.
 - A column declared as `VARCHAR` must be a string column on the source.
 - A discovered schema uses the source's own types.
+- Complex columns, such as sketches and nested columns, are declared with their type name, for example
+  `EXTEND (__time BIGINT, users TYPE('COMPLEX<HLLSketch>'), attributes TYPE('COMPLEX<json>'))`.
+  A declared complex type must be the source column's own type, and requires `transferFormat => 'frames'`.
 
 |Parameter|Description|Required|
 |---------|-----------|--------|
@@ -887,6 +890,7 @@ Column types depend on how the schema is given:
 |`splitDuration`|ISO-8601 period without negative fields, such as `P1D`. Reads without a pushed aggregation are split into time ranges of this length, aligned to UTC period boundaries, that target workers read in parallel.|no|
 |`intervals`|Array of ISO-8601 intervals restricting the source read. Overlapping intervals are combined.|no|
 |`includeSegmentSource`|With `engine => 'msq-dart'`, whether the source also reads segments that realtime tasks are still ingesting: `NONE` (default) reads only published segments, and `REALTIME` reads both. Not accepted with `engine => 'native'`, which always reads realtime segments.|no|
+|`transferFormat`|Format that transfers rows from the source: `json` (default) or `frames`. It does not affect the rows themselves. See [Transfer formats](#transfer-formats).|no|
 |`authType`|`none` (default) or `basic`. `none` rejects credentials; `basic` requires both `userName` and `password`.|no|
 |`userName`|HTTP Basic authentication user name.|for `basic`|
 |`password`|HTTP Basic authentication password.|for `basic`|
@@ -901,7 +905,8 @@ projections, filters, expressions, `GROUP BY`, aggregates, and `HAVING`.
 `LOOKUP` calls, window functions, `ORDER BY`, `LIMIT`, joins, and unions run on the target.
 Filters above a join are pushed into the remote side when possible.
 A pushed aggregation returns finalized values, not intermediate ones such as sketches,
-so planning fails if `finalizeAggregations` is `false`.
+so planning fails if `finalizeAggregations` is `false`,
+unless the transfer format is `frames` and every aggregation returns a complex type, such as `DS_HLL`.
 The web console sets it to `false` for ingestion, so set it to `true` in the query context.
 The source uses the target query's `sqlTimeZone`, current timestamp, and approximate-aggregation settings.
 
@@ -910,6 +915,33 @@ Without a pushed aggregation, selected expressions over string columns, such as 
 Filters still run on the source, where a multi-value row matches if any of its values does, as on the target.
 A matching row keeps all of its values,
 whereas the same query on a Druid table may keep only the value that an equality filter such as `tags = 'a'` matched.
+
+### Transfer formats
+
+- `json` works with any source that has the SQL API. It does not support complex types.
+- `frames` transfers rows in Druid's binary frame format and supports complex types.
+  The SQL API of the source must support the [`frames` result format](../api-reference/sql-api.md).
+  There is no fallback to `json`: a source without `frames` rejects the query when the ingestion reads it.
+
+Use `frames` only after every Broker and task service of the target cluster runs a version that supports `transferFormat`,
+since older services ignore it.
+
+### Complex types
+
+Complex types require `transferFormat => 'frames'`.
+Complex values, such as sketches, histograms, and nested `COMPLEX<json>` columns, are copied without being finalized.
+The extension that defines a type must be loaded on both clusters,
+and on the target by the Broker and by the services that run its tasks.
+With `engine => 'native'`, the source returns complex values computed by aggregations, but not stored complex columns
+or complex values computed by expressions, such as `JSON_QUERY`.
+Use `engine => 'msq-dart'` to read those.
+
+Aggregations that build a sketch, such as `DS_HLL` and `DS_THETA`, run on the source, which returns the sketch.
+They run on the target instead, over the rows that the source returns, in these cases:
+
+- The query applies a function to the sketch that cannot be pushed down together with the aggregation.
+- The aggregation is `DS_TUPLE_DOUBLES`.
+- `sqlFinalizeOuterSketches` is `true`.
 
 ### Splitting
 
@@ -949,9 +981,11 @@ every range reads the same published segments unless the source publishes or rep
 ### Limitations
 
 - The source returns stored rows, including any rollup, rather than original events.
-- Complex metrics, such as sketches, and nested columns are not supported.
-- Schema discovery supports only primitive and primitive-array columns.
-- `finalizeAggregations` set to `false` is not supported for aggregations pushed to the source.
+- Arrays of complex values, such as the result of `JSON_QUERY_ARRAY`, are computed on the target.
+- Schema discovery fails for a column whose complex type is not known to the target.
+  Load the extension that defines the type, or leave out the column with an explicit `EXTEND` schema.
+- The source cannot return complex types that the `frames` result format does not support.
+- `finalizeAggregations` set to `false` is supported for pushed aggregations only as described in [Pushdown](#pushdown).
 
 ### Security
 

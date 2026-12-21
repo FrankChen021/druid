@@ -93,6 +93,7 @@ import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.segment.column.ColumnHolder;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
+import org.apache.druid.segment.column.ValueType;
 import org.apache.druid.sql.calcite.expression.builtin.MultiValueStringOperatorConversions;
 import org.apache.druid.sql.calcite.expression.builtin.MultiValueStringToArrayOperatorConversion;
 import org.apache.druid.sql.calcite.expression.builtin.TimestampToMillisOperatorConversion;
@@ -113,6 +114,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * Plans reads of remote Druid tables by pushing as much of the query as possible to the source cluster.
@@ -127,12 +129,14 @@ import java.util.Set;
  * <li>Collects the longest chain of {@link Project}, {@link Filter}, and {@link Aggregate} operators directly above
  * the remote scan that the source can evaluate. The chain stops at operators that must run on the target: joins,
  * sorts, {@code LIMIT}, window functions, subqueries, {@code LOOKUP} calls, which depend on the cluster's lookups,
- * planner-generated aggregates such as {@code SINGLE_VALUE} that older sources may not support, and, without
- * aggregation, expressions over string columns, which the source evaluates differently for multi-value inputs.</li>
+ * planner-generated aggregates such as {@code SINGLE_VALUE} that older sources may not support, aggregations to
+ * complex values that the query computes on further or finalizes on the target, and, without aggregation, expressions
+ * over string columns, which the source evaluates differently for multi-value inputs.</li>
  * <li>Converts the chain to one source SELECT in Druid SQL. With an {@code EXTEND} schema, numeric columns are cast
  * to their declared types. Reads without aggregation filter {@code __time} on two parameters, so that they can be
- * split into time ranges, and request plain string columns with {@code MV_TO_ARRAY}, so that multi-value strings
- * survive. Reads with aggregation run as one query, with any requested intervals as literal filters.</li>
+ * split into time ranges, and with JSON transfer request plain string columns with {@code MV_TO_ARRAY}, so that
+ * multi-value strings survive. Reads with aggregation run as one query, with any requested intervals as literal
+ * filters.</li>
  * <li>Replaces the chain with an ordinary {@link ExternalTableScan} of the same {@link RemoteInputSource}, now
  * carrying the source SQL, its output signature, and the source query context. Ingestion then streams that SELECT's
  * result from the source's SQL API, and the operators above the scan run on the target as usual.</li>
@@ -170,6 +174,8 @@ public class RemotePushdownProgram implements Program
     }
   };
 
+  private static final String TUPLE_SKETCH_FUNCTION = "DS_TUPLE_DOUBLES";
+
   private final PlannerContext plannerContext;
 
   public RemotePushdownProgram(final PlannerContext plannerContext)
@@ -187,7 +193,7 @@ public class RemotePushdownProgram implements Program
   )
   {
     validateRemoteScans(rel);
-    return containsRemoteScan(rel) ? rewrite(rel) : rel;
+    return containsRemoteScan(rel) ? rewrite(rel, false) : rel;
   }
 
   /**
@@ -339,7 +345,7 @@ public class RemotePushdownProgram implements Program
             "A remote table in EXTERN must not set sql, which SQL planning sets; give only its connection and dataSource"
         );
       }
-      RemoteOperatorConversion.validateSignature(dataSource.getSignature());
+      RemoteOperatorConversion.validateSignature(dataSource.getSignature(), remote);
     }
     for (final RelNode input : rel.getInputs()) {
       validateRemoteScans(input);
@@ -365,20 +371,30 @@ public class RemotePushdownProgram implements Program
     return false;
   }
 
-  private RelNode rewrite(final RelNode node)
+  /**
+   * Replaces the remote tables under {@code node}.
+   *
+   * @param computesOnComplex whether an operator above, with no aggregation in between, computes on a complex output of
+   *                          {@code node}. Functions of sketches, such as {@code DS_GET_QUANTILES}, only run in the same
+   *                          query as the aggregation that builds the sketch, so then both must run on the target.
+   */
+  private RelNode rewrite(final RelNode node, final boolean computesOnComplex)
   {
     final List<RelNode> chain = pushableChain(node);
-    if (chain != null) {
-      if (chain.stream().anyMatch(rel -> rel instanceof Aggregate)) {
-        checkFinalizedAggregations();
+    if (chain != null && !(computesOnComplex && hasComplexType(node.getRowType()) && hasAggregate(chain))) {
+      if (hasAggregate(chain)) {
+        checkFinalizedAggregations(chain);
       }
       return pushDown(chain);
     }
 
+    final boolean inputsComputeOnComplex =
+        !(node instanceof Aggregate) && (computesOnComplex || computesOn(node, RemotePushdownProgram::isComplex));
+
     boolean changed = false;
     final List<RelNode> newInputs = new ArrayList<>(node.getInputs().size());
     for (final RelNode input : node.getInputs()) {
-      final RelNode newInput = rewrite(input);
+      final RelNode newInput = rewrite(input, inputsComputeOnComplex);
       changed |= newInput != input;
       newInputs.add(newInput);
     }
@@ -389,19 +405,36 @@ public class RemotePushdownProgram implements Program
    * Rejects a pushed aggregation when the query asks for intermediate values, such as sketches.
    * With {@code finalizeAggregations} false, MSQ stores intermediate values, but the source returns only finalized
    * ones, so the stored result would silently differ from the same query over a local table.
+   * With {@code frames}, aggregations that output a complex type, such as {@code DS_HLL}, return the same sketch either
+   * way, so they are allowed when every aggregation of the chain outputs one.
    */
-  private void checkFinalizedAggregations()
+  private void checkFinalizedAggregations(final List<RelNode> chain)
   {
-    if (!plannerContext.queryContext().getOrDefault(QueryContextParameters.FINALIZE_AGGREGATIONS)) {
+    if (!plannerContext.queryContext().getOrDefault(QueryContextParameters.FINALIZE_AGGREGATIONS)
+        && !(isFrames(chain) && allAggregationsOutputComplex(chain))) {
       throw InvalidInput.exception("finalizeAggregations of false is not supported now for aggregations over REMOTE");
     }
+  }
+
+  private static boolean isFrames(final List<RelNode> chain)
+  {
+    final RemoteInputSource remote = remoteInputSource((ExternalTableScan) chain.get(chain.size() - 1));
+    return RemoteInputSource.TRANSFER_FORMAT_FRAMES.equals(remote.getTransferFormat());
+  }
+
+  private static boolean allAggregationsOutputComplex(final List<RelNode> chain)
+  {
+    return chain.stream()
+                .filter(rel -> rel instanceof Aggregate)
+                .flatMap(rel -> ((Aggregate) rel).getAggCallList().stream())
+                .allMatch(call -> isComplex(call.getType()));
   }
 
   /**
    * Returns the operators from {@code node} down to a remote scan, top first, if all of them can run on the source.
    */
   @Nullable
-  private static List<RelNode> pushableChain(final RelNode node)
+  private List<RelNode> pushableChain(final RelNode node)
   {
     final List<RelNode> chain = new ArrayList<>();
     RelNode current = node;
@@ -413,7 +446,11 @@ public class RemotePushdownProgram implements Program
       current = current.getInput(0);
     }
     chain.add(current);
-    if (chain.stream().noneMatch(rel -> rel instanceof Aggregate)
+    final RemoteInputSource remote = remoteInputSource(current);
+    if (!chain.stream().allMatch(rel -> hasSupportedTypes(rel.getRowType(), remote))) {
+      return null;
+    }
+    if (!hasAggregate(chain)
         && chain.stream().anyMatch(RemotePushdownProgram::computesFromString)) {
       // Rewriting starts again below this node, so the expression over a string column runs on the target.
       return null;
@@ -423,26 +460,62 @@ public class RemotePushdownProgram implements Program
 
   /**
    * Whether a projection computes a value from a string column. Without aggregation, a multi-value input would reach
-   * the expression as several values: the source returns a string result as JSON-encoded text and fails to coerce
-   * other results, while the target evaluates the expression as Druid does for multi-value strings.
+   * the expression as several values: the source fails to coerce results other than strings, and returns a string result
+   * as JSON-encoded text when it transfers JSON, while the target evaluates the expression as Druid does for multi-value
+   * strings.
    */
   private static boolean computesFromString(final RelNode node)
   {
-    if (!(node instanceof Project project)) {
+    return node instanceof Project && computesOn(node, SqlTypeUtil::isCharacter);
+  }
+
+  /**
+   * Whether a projection or filter has an expression, other than a plain column, over an input of a matching type.
+   */
+  private static boolean computesOn(final RelNode node, final Predicate<RelDataType> type)
+  {
+    final List<RexNode> expressions;
+    if (node instanceof Project project) {
+      expressions = project.getProjects();
+    } else if (node instanceof Filter filter) {
+      expressions = List.of(filter.getCondition());
+    } else {
       return false;
     }
-    final List<RelDataTypeField> inputFields = project.getInput().getRowType().getFieldList();
-    for (final RexNode expression : project.getProjects()) {
+    final List<RelDataTypeField> inputFields = node.getInput(0).getRowType().getFieldList();
+    for (final RexNode expression : expressions) {
       if (expression instanceof RexInputRef) {
         continue;
       }
       for (final int index : RelOptUtil.InputFinder.bits(expression)) {
-        if (SqlTypeUtil.isCharacter(inputFields.get(index).getType())) {
+        if (type.test(inputFields.get(index).getType())) {
           return true;
         }
       }
     }
     return false;
+  }
+
+  private static boolean hasAggregate(final List<RelNode> chain)
+  {
+    return chain.stream().anyMatch(node -> node instanceof Aggregate);
+  }
+
+  private static boolean isComplex(final RelDataType type)
+  {
+    final ColumnType columnType = Calcites.getColumnTypeForRelDataType(type);
+    return columnType != null && columnType.is(ValueType.COMPLEX);
+  }
+
+  private static boolean hasComplexType(final RelDataType rowType)
+  {
+    return rowType.getFieldList().stream().anyMatch(field -> isComplex(field.getType()));
+  }
+
+  private static RemoteInputSource remoteInputSource(final RelNode remoteScan)
+  {
+    final ExternalTableScan scan = (ExternalTableScan) remoteScan;
+    return (RemoteInputSource) ((ExternalDataSource) scan.getDruidTable().getDataSource()).getInputSource();
   }
 
   private static boolean isRemoteScan(final RelNode node)
@@ -454,7 +527,7 @@ public class RemotePushdownProgram implements Program
            && remote.getSql() == null;
   }
 
-  private static boolean isPushable(final RelNode node)
+  private boolean isPushable(final RelNode node)
   {
     final List<RexNode> expressions;
     if (node instanceof Project project) {
@@ -475,6 +548,17 @@ public class RemotePushdownProgram implements Program
         if (kind == SqlKind.SINGLE_VALUE || kind == SqlKind.SUM0) {
           return false;
         }
+
+        // The SQL API returns an estimate rather than the sketch that this function declares.
+        if (TUPLE_SKETCH_FUNCTION.equalsIgnoreCase(call.getAggregation().getName())) {
+          return false;
+        }
+
+        // The source always returns sketches, so finalized ones must be built on the target.
+        if (isComplex(call.getType())
+            && plannerContext.queryContext().getOrDefault(QueryContextParameters.SQL_FINALIZE_OUTER_SKETCHES)) {
+          return false;
+        }
       }
       expressions = List.of();
     } else {
@@ -486,7 +570,7 @@ public class RemotePushdownProgram implements Program
         return false;
       }
     }
-    return hasSupportedTypes(node.getRowType());
+    return true;
   }
 
   private static boolean isPushable(final RexNode expression)
@@ -535,12 +619,12 @@ public class RemotePushdownProgram implements Program
     return pushable[0];
   }
 
-  private static boolean hasSupportedTypes(final RelDataType rowType)
+  private static boolean hasSupportedTypes(final RelDataType rowType, final RemoteInputSource remote)
   {
     final RowSignature signature = RowSignatures.fromRelDataType(rowType.getFieldNames(), rowType);
     for (final String column : signature.getColumnNames()) {
       final ColumnType type = signature.getColumnType(column).orElse(null);
-      if (type == null || !(type.isPrimitive() || type.isPrimitiveArray())) {
+      if (!remote.supportsType(type)) {
         return false;
       }
     }
@@ -550,12 +634,12 @@ public class RemotePushdownProgram implements Program
   private RelNode pushDown(final List<RelNode> chain)
   {
     final ExternalTableScan remoteScan = (ExternalTableScan) chain.get(chain.size() - 1);
-    final RemoteInputSource remote =
-        (RemoteInputSource) ((ExternalDataSource) remoteScan.getDruidTable().getDataSource()).getInputSource();
+    final RemoteInputSource remote = remoteInputSource(remoteScan);
+    final boolean frames = RemoteInputSource.TRANSFER_FORMAT_FRAMES.equals(remote.getTransferFormat());
     final RelNode top = chain.get(0);
 
     // Without aggregation, results for disjoint time ranges can be read independently and concatenated.
-    final boolean timeRangeParameters = chain.stream().noneMatch(node -> node instanceof Aggregate);
+    final boolean timeRangeParameters = !hasAggregate(chain);
 
     RelNode source = sourceLeaf(remoteScan, remote, timeRangeParameters);
     for (int i = chain.size() - 2; i >= 0; i--) {
@@ -564,19 +648,21 @@ public class RemotePushdownProgram implements Program
     source = flatten(source);
     final RelDataType rowType = top.getRowType();
     final String sql = toSql(
-        withFieldNames(withResultEncodings(source, timeRangeParameters), rowType.getFieldNames()),
+        withFieldNames(
+            frames ? source : withResultEncodings(source, timeRangeParameters),
+            rowType.getFieldNames()
+        ),
         remoteScan.getRowType()
     );
 
     final RowSignature signature = RowSignatures.fromRelDataType(rowType.getFieldNames(), rowType);
-
-    // The source returns timestamps as epoch milliseconds, so there are no timestamp strings to parse.
     final RemoteInputSource inputSource = remote.withPlannedQuery(
         sql,
         timeRangeParameters,
         signature,
+        // Timestamps are returned as epoch milliseconds, so there are no timestamp strings to parse.
         List.of(),
-        sourceContext(),
+        sourceContext(frames),
         timeRangeParameters ? filteredTimeRange(source) : null
     );
     final ExternalTable table = new RemoteSqlTable(
@@ -749,7 +835,8 @@ public class RemotePushdownProgram implements Program
   }
 
   /**
-   * Converts outputs to the forms that the reader reads cheaply and without loss:
+   * Converts outputs to the forms that the reader of JSON results reads cheaply and without loss. Frames need neither, since
+   * they have typed values.
    * <ul>
    * <li>Timestamps and dates are returned as epoch milliseconds with {@code TIMESTAMP_TO_MILLIS}, since Druid SQL
    * would otherwise format them as ISO-8601 text that the reader must parse.</li>
@@ -925,7 +1012,7 @@ public class RemotePushdownProgram implements Program
           // columns, which are what the converter means, to keep them from referring to an alias.
           select.setHaving(qualifyColumns(select.getHaving(), fromName(select.getFrom())));
         }
-        return super.visit(call);
+        return super.visit(withParseableJsonFunction(call));
       }
 
       @Override
@@ -945,6 +1032,22 @@ public class RemotePushdownProgram implements Program
       }
     });
     return expanded.toSqlString(DIALECT).getSql();
+  }
+
+  /**
+   * Druid's {@code JSON_QUERY} and {@code JSON_OBJECT} print the operands that the parser adds for clauses such as
+   * {@code NULL ON ERROR} as plain arguments, which cannot be parsed again. Druid ignores these operands.
+   */
+  private static SqlCall withParseableJsonFunction(final SqlCall call)
+  {
+    final String name = call.getOperator().getName();
+    if ("JSON_QUERY".equals(name) && call.operandCount() > 2) {
+      return call.getOperator().createCall(call.getParserPosition(), call.getOperandList().subList(0, 2));
+    }
+    if ("JSON_OBJECT".equals(name)) {
+      return SqlStdOperatorTable.JSON_OBJECT.createCall(call.getParserPosition(), call.getOperandList());
+    }
+    return call;
   }
 
   private static boolean isTableReference(@Nullable final SqlNode from)
@@ -1010,7 +1113,7 @@ public class RemotePushdownProgram implements Program
     return node instanceof SqlIdentifier identifier && identifier.isStar();
   }
 
-  private Map<String, Object> sourceContext()
+  private Map<String, Object> sourceContext(final boolean frames)
   {
     final Map<String, Object> context = new HashMap<>();
     for (final String key : FORWARDED_CONTEXT_KEYS) {
@@ -1028,6 +1131,11 @@ public class RemotePushdownProgram implements Program
         PlannerConfig.CTX_KEY_USE_GROUPING_SET_FOR_EXACT_DISTINCT,
         plannerConfig.isUseGroupingSetForExactDistinct()
     );
+
+    if (frames) {
+      // A finalized sketch is not a value of its declared type, so the source cannot return it.
+      context.put(QueryContextParameters.SQL_FINALIZE_OUTER_SKETCHES.getName(), false);
+    }
 
     // Evaluate time functions and CURRENT_TIMESTAMP on the source as the target would.
     context.put(PlannerContext.CTX_SQL_TIME_ZONE, plannerContext.getTimeZone().getID());

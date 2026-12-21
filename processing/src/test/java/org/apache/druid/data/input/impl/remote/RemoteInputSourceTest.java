@@ -51,6 +51,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
 import javax.annotation.Nullable;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
@@ -177,6 +178,7 @@ public class RemoteInputSourceTest
         intervals,
         null,
         splitDuration,
+        null,
         null,
         true,
         new HttpInputSourceConfig(null, null),
@@ -456,20 +458,16 @@ public class RemoteInputSourceTest
    */
   private Map<String, Object> decode(final String line) throws IOException
   {
-    final RemoteInputSource source = RemoteInputSource.table(
-        connection,
-        "events",
-        null,
-        null,
-        null,
-        null,
-        true,
-        new HttpInputSourceConfig(null, null),
-        mapper
-    ).withPlannedQuery("SELECT 1", false, TYPED_SIGNATURE, List.of("__time"), Map.of(), null);
-    try (final RemoteResultIterator iterator = new RemoteResultIterator(source, mapper, null)) {
+    final byte[] header = StringUtils.toUtf8(mapper.writeValueAsString(TYPED_SIGNATURE.getColumnNames()) + "\n");
+    try (final RemoteJsonReader reader = new RemoteJsonReader(
+        new ByteArrayInputStream(header),
+        mapper,
+        TYPED_SIGNATURE,
+        List.of("__time"),
+        null
+    )) {
       final byte[] bytes = StringUtils.toUtf8("x" + line + "y");
-      return iterator.decodeRow(bytes, 1, bytes.length - 2);
+      return reader.decodeRow(bytes, 1, bytes.length - 2);
     }
   }
 
