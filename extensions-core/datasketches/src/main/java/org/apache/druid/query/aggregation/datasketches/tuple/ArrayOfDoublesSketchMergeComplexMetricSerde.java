@@ -25,8 +25,6 @@ import org.apache.druid.segment.data.ObjectStrategy;
 import org.apache.druid.segment.serde.ComplexMetricExtractor;
 import org.apache.druid.segment.serde.ComplexMetricSerde;
 
-import javax.annotation.Nullable;
-
 public class ArrayOfDoublesSketchMergeComplexMetricSerde extends ComplexMetricSerde
 {
 
@@ -34,16 +32,6 @@ public class ArrayOfDoublesSketchMergeComplexMetricSerde extends ComplexMetricSe
   public String getTypeName()
   {
     return ArrayOfDoublesSketchModule.ARRAY_OF_DOUBLES_SKETCH;
-  }
-
-  /**
-   * Also restores Base64 text, which results of set operations become in the result-level cache of the Broker.
-   */
-  @Nullable
-  @Override
-  public Object fromTransferredValue(@Nullable final Object value)
-  {
-    return value instanceof String ? ArrayOfDoublesSketchOperations.deserializeSafe(value) : super.fromTransferredValue(value);
   }
 
   @Override

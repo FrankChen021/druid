@@ -51,18 +51,6 @@ public class FixedBucketsHistogramSerde extends ComplexMetricSerde
     return FixedBucketsHistogramAggregator.TYPE_NAME;
   }
 
-  /**
-   * Restores histograms, which are sent as Base64 text.
-   */
-  @Nullable
-  @Override
-  public Object fromTransferredValue(@Nullable final Object value)
-  {
-    return value instanceof String
-           ? FixedBucketsHistogram.fromBase64((String) value)
-           : super.fromTransferredValue(value);
-  }
-
   @Override
   public ComplexMetricExtractor getExtractor()
   {

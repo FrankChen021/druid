@@ -59,12 +59,6 @@ public class SerializablePairLongFloatComplexMetricSerde extends AbstractSeriali
   }
 
   @Override
-  SerializablePairLongFloat makePair(final long lhs, @Nullable final Number rhs)
-  {
-    return new SerializablePairLongFloat(lhs, rhs == null ? null : rhs.floatValue());
-  }
-
-  @Override
   public GenericColumnSerializer<SerializablePairLongFloat> getSerializer(
       SegmentWriteOutMedium segmentWriteOutMedium,
       String column,

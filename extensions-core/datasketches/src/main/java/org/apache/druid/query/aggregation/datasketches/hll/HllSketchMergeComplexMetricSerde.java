@@ -26,8 +26,6 @@ import org.apache.druid.segment.data.SafeWritableMemory;
 import org.apache.druid.segment.serde.ComplexMetricExtractor;
 import org.apache.druid.segment.serde.ComplexMetricSerde;
 
-import javax.annotation.Nullable;
-
 public class HllSketchMergeComplexMetricSerde extends ComplexMetricSerde
 {
 
@@ -41,16 +39,6 @@ public class HllSketchMergeComplexMetricSerde extends ComplexMetricSerde
   public ObjectStrategy getObjectStrategy()
   {
     return HllSketchHolderObjectStrategy.STRATEGY;
-  }
-
-  /**
-   * Also restores Base64 text, which results of set operations become in the result-level cache of the Broker.
-   */
-  @Nullable
-  @Override
-  public Object fromTransferredValue(@Nullable final Object value)
-  {
-    return value instanceof String ? HllSketchHolder.fromObj(value) : super.fromTransferredValue(value);
   }
 
   @Override

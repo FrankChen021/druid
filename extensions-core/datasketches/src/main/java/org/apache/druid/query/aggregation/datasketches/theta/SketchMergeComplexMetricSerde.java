@@ -36,16 +36,6 @@ public class SketchMergeComplexMetricSerde extends ComplexMetricSerde
     return SketchModule.THETA_SKETCH;
   }
 
-  /**
-   * Also restores Base64 text, which results of set operations become in the result-level cache of the Broker.
-   */
-  @Nullable
-  @Override
-  public Object fromTransferredValue(@Nullable final Object value)
-  {
-    return value instanceof String ? SketchHolder.deserializeSafe(value) : super.fromTransferredValue(value);
-  }
-
   @Override
   public ComplexMetricExtractor<?> getExtractor()
   {

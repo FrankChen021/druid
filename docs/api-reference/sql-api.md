@@ -89,8 +89,9 @@ The request body takes the following properties:
      The header is always included, so the `header`, `typesHeader`, and `sqlTypesHeader` properties don't apply to this format.
      This format is supported by the `native` and `msq-dart` engines.
      The [SQL statements API](#query-from-deep-storage), the SQL task API, and exports don't support it.
-     Complex values can come from stored columns or from aggregations.
-     With the `native` engine, selecting a stored column fails if its type is sent between servers in a form that the Broker can't restore, such as `COMPLEX<compressedBigDecimal>`.
+     Complex values can come from aggregations with both engines, and from stored columns with the `msq-dart` engine.
+     With the `native` engine, selecting a stored complex column fails, because it reaches the Broker without its type.
+     So does `BLOOM_FILTER`, which the `msq-dart` engine can't run in any result format.
      Finalizing sketches with `sqlFinalizeOuterSketches` fails, because the result is not a sketch.
      Returning the result of `DS_TUPLE_DOUBLES` or `THETA_SKETCH_ESTIMATE_WITH_ERROR_BOUNDS` directly fails, because they return estimates rather than sketches.
      Returning the result of `DS_GET_QUANTILES`, `DS_HISTOGRAM`, or `DS_CDF` directly fails, because Druid SQL doesn't know the type of their results.

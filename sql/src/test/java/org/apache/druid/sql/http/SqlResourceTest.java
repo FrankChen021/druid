@@ -1245,7 +1245,7 @@ public class SqlResourceTest extends CalciteTestBase
         withoutComplexAndArrays(rows.get(1))
     );
     // The test walker passes scan results to the Broker as objects.
-    // In a cluster, data servers send complex values in their Jackson form, and the writer restores them.
+    // In a cluster, data servers send complex values in their Jackson form, so selecting them fails.
     Assertions.assertInstanceOf(HyperLogLogCollector.class, rows.get(0).get(6));
     Assertions.assertArrayEquals(new Object[]{1L, 2L}, (Object[]) rows.get(0).get(7));
   }

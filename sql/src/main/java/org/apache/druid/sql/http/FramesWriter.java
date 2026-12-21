@@ -527,48 +527,34 @@ public class FramesWriter implements ResultFormat.Writer
         }
         return value;
       case COMPLEX:
-        return restoreComplexValue(columnNumber, columnType, value);
+        return checkComplexValue(columnNumber, columnType, value);
       default:
         return value;
     }
   }
 
   /**
-   * Returns a complex value as an object of its type.
-   * Values that were not aggregated, such as from scan queries, reach the Broker in the form that Jackson gave them.
+   * Returns a complex value, after checking that it is an object of its type.
+   * Values that were not aggregated, such as from scan queries, reach the Broker in the form that Jackson gave them,
+   * so they are not objects of their type.
    */
-  @Nullable
-  private Object restoreComplexValue(final int columnNumber, final ColumnType columnType, final Object value)
+  private Object checkComplexValue(final int columnNumber, final ColumnType columnType, final Object value)
   {
-    final ComplexMetricSerde serde = complexSerdes[columnNumber];
-    Object restored = null;
-    Exception cause = null;
-    try {
-      restored = serde.fromTransferredValue(value);
-    }
-    catch (Exception e) {
-      cause = e;
-    }
-
-    // Some types restore an empty value as null.
-    final boolean isRestored =
-        cause == null && (restored == null || serde.getObjectStrategy().getClazz().isInstance(restored));
-    if (!isRestored) {
+    if (!complexSerdes[columnNumber].getObjectStrategy().getClazz().isInstance(value)) {
       throw DruidException.forPersona(DruidException.Persona.USER)
                           .ofCategory(DruidException.Category.UNSUPPORTED)
                           .build(
-                              cause,
                               "Column[%s] of type[%s] has a value of class[%s], which resultFormat[%s] cannot write."
                               + " This happens when a function returns an estimate rather than a sketch, when sketches"
                               + " are finalized, such as by sqlFinalizeOuterSketches, or when the native engine"
-                              + " returns a complex column whose type cannot be restored from JSON.",
+                              + " returns a stored complex column, which reaches the Broker without its type.",
                               columnNames.get(columnNumber),
                               columnType.asTypeString(),
                               value.getClass().getName(),
                               ResultFormat.FRAMES
                           );
     }
-    return restored;
+    return value;
   }
 
   /**

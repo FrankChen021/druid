@@ -41,7 +41,6 @@ import org.apache.druid.segment.writeout.SegmentWriteOutMedium;
 import javax.annotation.Nullable;
 import java.nio.ByteBuffer;
 import java.util.Comparator;
-import java.util.Map;
 
 /**
  * The SerializablePairLongStringSerde serializes a Long-String pair (SerializablePairLongString).
@@ -98,21 +97,6 @@ public class SerializablePairLongStringComplexMetricSerde extends ComplexMetricS
   public String getTypeName()
   {
     return TYPE_NAME;
-  }
-
-  /**
-   * Restores pairs, which are sent as maps because they have no Jackson serializer of their own.
-   */
-  @Nullable
-  @Override
-  public Object fromTransferredValue(@Nullable final Object value)
-  {
-    if (value instanceof Map) {
-      final Map<?, ?> map = (Map<?, ?>) value;
-      return new SerializablePairLongString(((Number) map.get("lhs")).longValue(), (String) map.get("rhs"));
-    } else {
-      return super.fromTransferredValue(value);
-    }
   }
 
   @Override
