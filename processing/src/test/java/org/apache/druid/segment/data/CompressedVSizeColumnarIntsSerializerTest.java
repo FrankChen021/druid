@@ -26,6 +26,7 @@ import com.google.common.collect.Sets;
 import com.google.common.primitives.Ints;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import org.apache.commons.io.IOUtils;
+import org.apache.druid.java.util.common.IAE;
 import org.apache.druid.java.util.common.io.smoosh.FileSmoosher;
 import org.apache.druid.java.util.common.io.smoosh.Smoosh;
 import org.apache.druid.java.util.common.io.smoosh.SmooshedFileMapper;
@@ -52,6 +53,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
@@ -183,6 +185,51 @@ public class CompressedVSizeColumnarIntsSerializerTest
     }
   }
 
+
+  @Test
+  public void testReadValues() throws Exception
+  {
+    for (int maxValue : MAX_VALUES) {
+      final int chunkSize = 1000;
+      // The last chunk is partially filled, full, or absent.
+      for (int numValues : new int[]{0, 1, chunkSize - 1, chunkSize, chunkSize + 1, 3 * chunkSize, 3 * chunkSize + 7}) {
+        generateVals(numValues + 1, maxValue);
+        final CompressedVSizeColumnarIntsSerializer serializer = new CompressedVSizeColumnarIntsSerializer(
+            "test",
+            segmentWriteOutMedium,
+            "test",
+            maxValue,
+            chunkSize,
+            byteOrder,
+            compressionStrategy,
+            GenericIndexedWriter.MAX_FILE_SIZE,
+            segmentWriteOutMedium.getCloser()
+        );
+        serializer.open();
+        for (int i = 0; i < numValues; i++) {
+          serializer.addValue(vals[i]);
+        }
+        assertReadValues(serializer, numValues);
+
+        // Reading does not get in the way of adding more values, or of writing them out.
+        serializer.addValue(vals[numValues]);
+        assertReadValues(serializer, numValues + 1);
+        assertReadValues(serializer, numValues / 2);
+        final long serializedSize = serializer.getSerializedSize();
+        assertReadValues(serializer, numValues + 1);
+        Assertions.assertEquals(serializedSize, serializer.getSerializedSize());
+
+        Assertions.assertThrows(IAE.class, () -> serializer.readValues(new int[numValues + 2]));
+      }
+    }
+  }
+
+  private void assertReadValues(CompressedVSizeColumnarIntsSerializer serializer, int numValues) throws IOException
+  {
+    final int[] actual = new int[numValues];
+    serializer.readValues(actual);
+    Assertions.assertArrayEquals(Arrays.copyOf(vals, numValues), actual);
+  }
 
   // this test takes ~18 minutes to run
   @Disabled

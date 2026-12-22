@@ -70,6 +70,7 @@ import java.nio.ByteOrder;
 import java.nio.IntBuffer;
 import java.nio.channels.WritableByteChannel;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 
@@ -408,9 +409,21 @@ public abstract class DictionaryEncodedColumnMerger<T extends Comparable<T>> imp
 
     IndexSeeker[] dictIdSeeker = toIndexSeekers(adapters, dimConversions, dimensionName);
 
+    // The first dictionary id always goes through mergeBitmaps, which adds the null rows to it.
+    final RowsByDictId rowsByDictId =
+        dictionarySize > 1
+        && extendedIndexesMerger == null
+        && encodedValueSerializer instanceof CompressedVSizeColumnarIntsSerializer
+        ? new RowsByDictId((CompressedVSizeColumnarIntsSerializer) encodedValueSerializer, rowCount, dictionarySize)
+        : null;
+
     //Iterate all dim values's dictionary id in ascending order which in line with dim values's compare result.
     for (int dictId = 0; dictId < dictionarySize; dictId++) {
       progress.progress();
+      if (dictId > 0 && rowsByDictId != null) {
+        bitmapWriter.write(rowsByDictId.makeBitmap(dictId, bitmapFactory));
+        continue;
+      }
       MutableBitmap mergedIndexes = mergeBitmaps(
           segmentRowNumConversions,
           bitmapFactory,
@@ -690,6 +703,53 @@ public abstract class DictionaryEncodedColumnMerger<T extends Comparable<T>> imp
       } else {
         return NOT_EXIST;
       }
+    }
+  }
+
+  /**
+   * The rows of each dictionary id of a merged single-valued column, taken from the ids that were written per row.
+   * This is much cheaper than merging the bitmaps of all adapters for each dictionary id.
+   * Uses 4 bytes of heap per row and per dictionary id.
+   */
+  private static class RowsByDictId
+  {
+    private static final int NO_ROW = -1;
+
+    /**
+     * First row of each dictionary id.
+     */
+    private final int[] firstRows;
+
+    /**
+     * For each row, the next row that has the same dictionary id.
+     */
+    private final int[] nextRows;
+
+    RowsByDictId(CompressedVSizeColumnarIntsSerializer encodedValues, int rowCount, int dictionarySize)
+        throws IOException
+    {
+      firstRows = new int[dictionarySize];
+      Arrays.fill(firstRows, NO_ROW);
+
+      // Each element is the dictionary id of the row, until the row is linked.
+      nextRows = new int[rowCount];
+      encodedValues.readValues(nextRows);
+
+      // Link the last row first, so that the rows of each dictionary id are in ascending order.
+      for (int row = rowCount - 1; row >= 0; row--) {
+        final int dictId = nextRows[row];
+        nextRows[row] = firstRows[dictId];
+        firstRows[dictId] = row;
+      }
+    }
+
+    MutableBitmap makeBitmap(int dictId, BitmapFactory bitmapFactory)
+    {
+      final MutableBitmap bitmap = bitmapFactory.makeEmptyMutableBitmap();
+      for (int row = firstRows[dictId]; row != NO_ROW; row = nextRows[row]) {
+        bitmap.add(row);
+      }
+      return bitmap;
     }
   }
 

@@ -20,6 +20,7 @@
 package org.apache.druid.segment.data;
 
 import org.apache.druid.common.utils.ByteUtils;
+import org.apache.druid.java.util.common.IAE;
 import org.apache.druid.java.util.common.io.Closer;
 import org.apache.druid.segment.IndexIO;
 import org.apache.druid.segment.file.SegmentFileBuilder;
@@ -166,6 +167,40 @@ public class CompressedVSizeColumnarIntsSerializer extends SingleValueColumnarIn
     if (numInserted < 0) {
       throw new ColumnCapacityExceededException(columnName);
     }
+  }
+
+  /**
+   * Reads back the first {@code values.length} values that were added. More values can be added afterwards.
+   */
+  public void readValues(int[] values) throws IOException
+  {
+    if (values.length > numInserted) {
+      throw new IAE("Cannot read [%d] values, only [%d] were added", values.length, numInserted);
+    }
+
+    int numRead = 0;
+    for (int chunk = 0; numRead < values.length && chunk < flattener.getCardinality(); chunk++) {
+      numRead = readChunk(flattener.get(chunk), values, numRead);
+    }
+    if (numRead < values.length) {
+      // The remaining values have not been compressed yet.
+      final ByteBuffer pending = endBuffer.duplicate();
+      pending.flip();
+      readChunk(pending, values, numRead);
+    }
+  }
+
+  private int readChunk(ByteBuffer chunk, int[] values, int position)
+  {
+    while (position < values.length && chunk.hasRemaining()) {
+      int value = 0;
+      for (int i = 0; i < numBytes; i++) {
+        final int nextByte = chunk.get() & 0xFF;
+        value |= nextByte << Byte.SIZE * (isBigEndian ? numBytes - 1 - i : i);
+      }
+      values[position++] = value;
+    }
+    return position;
   }
 
   @Override
