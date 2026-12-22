@@ -65,7 +65,9 @@ public class DistinctKeyCollectorFactory implements KeyCollectorFactory<Distinct
   public DistinctKeyCollector fromSnapshot(final DistinctKeySnapshot snapshot)
   {
     final Object2LongRBTreeMap<RowKey> retainedKeys = new Object2LongRBTreeMap<>(comparator);
-    retainedKeys.putAll(snapshot.getKeysAsMap());
+    for (final SerializablePair<RowKey, Long> keyWeight : snapshot.getKeys()) {
+      retainedKeys.put(keyWeight.lhs, keyWeight.rhs.longValue());
+    }
     return new DistinctKeyCollector(comparator, retainedKeys, snapshot.getSpaceReductionFactor());
   }
 }

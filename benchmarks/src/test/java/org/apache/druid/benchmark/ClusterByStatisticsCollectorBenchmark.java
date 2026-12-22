@@ -59,8 +59,8 @@ import java.util.Random;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Benchmark for {@link ClusterByStatisticsCollectorImpl}, with keys like those of a rollup ingestion job:
- * a time bucket followed by several string dimensions.
+ * Benchmark for {@link ClusterByStatisticsCollectorImpl}, with keys made of a time bucket and several string dimensions.
+ * Nearly all keys are distinct, as for GROUP BY on dimensions with many combinations of values.
  */
 @State(Scope.Benchmark)
 @Fork(value = 1)

@@ -222,9 +222,12 @@ public class FrameComparisonWidgetImpl implements FrameComparisonWidget
       keyBytes[Integer.BYTES * i + 3] = (byte) (adjustedFieldEndPosition >> 24);
     }
 
-    for (int i = 0; i < keyLength; i++) {
-      keyBytes[keyFieldPointersEndInRow + i] = dataRegion.getByte(rowPosition + firstFieldPosition + i);
-    }
+    dataRegion.getByteArray(
+        rowPosition + firstFieldPosition,
+        keyBytes,
+        keyFieldPointersEndInRow,
+        Ints.checkedCast(keyLength)
+    );
 
     return RowKey.wrap(keyBytes);
   }

@@ -33,11 +33,16 @@ import org.apache.druid.segment.column.RowSignature;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.NavigableMap;
 import java.util.NoSuchElementException;
+import java.util.Random;
+import java.util.TreeMap;
 
 public class DistinctKeyCollectorTest
 {
@@ -97,6 +102,84 @@ public class DistinctKeyCollectorTest
     distinctKeyCollector.add(pairs.get(1).lhs, pairs.get(1).rhs);
     distinctKeyCollector.downSample();
     distinctKeyCollector.add(pairs.get(0).lhs, pairs.get(0).rhs);
+  }
+
+  @Test
+  public void test_add_keepsFirstWeightOfEachKey()
+  {
+    final Random random = new Random(0);
+    final List<Pair<RowKey, Integer>> distinctKeys = KeyCollectorTestUtils.sequentialKeys(1000);
+    final DistinctKeyCollector collector = DistinctKeyCollectorFactory.create(clusterBy, signature).newKeyCollector();
+    final NavigableMap<RowKey, Long> expected = new TreeMap<>(comparator);
+
+    for (int i = 0; i < 10_000; i++) {
+      final RowKey key = distinctKeys.get(random.nextInt(distinctKeys.size())).lhs;
+      final long weight = 1 + random.nextInt(3);
+      collector.add(key, weight);
+      expected.putIfAbsent(key, weight);
+    }
+
+    assertRetainedKeys(expected, collector);
+    Assertions.assertEquals(
+        expected.values().stream().mapToLong(Long::longValue).sum(),
+        collector.estimatedTotalWeight()
+    );
+    Assertions.assertEquals(
+        expected.keySet().stream().mapToLong(RowKey::estimatedObjectSizeBytes).sum(),
+        collector.estimatedRetainedBytes()
+    );
+  }
+
+  @Test
+  public void test_addAll_intoEmptyCollector_copiesKeys()
+  {
+    final DistinctKeyCollectorFactory factory = DistinctKeyCollectorFactory.create(clusterBy, signature);
+    final List<Pair<RowKey, Integer>> keys = KeyCollectorTestUtils.sequentialKeys(numKeys);
+    final RowKey minKey = keys.get(0).lhs;
+    final DistinctKeyCollector source = factory.newKeyCollector();
+    for (int i = 1; i < numKeys; i++) {
+      source.add(keys.get(i).lhs, 1 + i % 5);
+    }
+    while (source.getSpaceReductionFactor() == 0) {
+      Assertions.assertTrue(source.downSample());
+    }
+
+    final DistinctKeyCollector target = factory.newKeyCollector();
+    target.addAll(source);
+    assertRetainedKeys(source.getRetainedKeys(), target);
+    Assertions.assertEquals(source.getSpaceReductionFactor(), target.getSpaceReductionFactor());
+    Assertions.assertEquals(source.getMaxBytes(), target.getMaxBytes());
+    Assertions.assertEquals(source.estimatedTotalWeight(), target.estimatedTotalWeight());
+
+    // Later changes to one collector must not affect the other.
+    final Map<RowKey, Long> sourceKeys = new LinkedHashMap<>(source.getRetainedKeys());
+    target.add(minKey, 6);
+    Assertions.assertEquals(minKey, target.minKey());
+    Assertions.assertEquals(keys.get(1).lhs, source.minKey());
+    assertRetainedKeys(sourceKeys, source);
+  }
+
+  @Test
+  public void test_snapshot_roundTrip()
+  {
+    final DistinctKeyCollectorFactory factory = DistinctKeyCollectorFactory.create(clusterBy, signature);
+    final DistinctKeyCollector collector = factory.newKeyCollector();
+    int weight = 0;
+    for (final Pair<RowKey, Integer> key : KeyCollectorTestUtils.uniformRandomKeys(numKeys)) {
+      collector.add(key.lhs, 1 + weight++ % 5);
+    }
+    while (collector.getSpaceReductionFactor() == 0) {
+      Assertions.assertTrue(collector.downSample());
+    }
+
+    final DistinctKeyCollector copy = factory.fromSnapshot(factory.toSnapshot(collector));
+    assertRetainedKeys(collector.getRetainedKeys(), copy);
+    Assertions.assertEquals(collector.getSpaceReductionFactor(), copy.getSpaceReductionFactor());
+    Assertions.assertEquals(collector.estimatedTotalWeight(), copy.estimatedTotalWeight());
+    Assertions.assertEquals(
+        collector.generatePartitionsWithTargetWeight(1000),
+        copy.generatePartitionsWithTargetWeight(1000)
+    );
   }
 
   @Test
@@ -239,6 +322,17 @@ public class DistinctKeyCollectorTest
           );
           verifyCollector(collector, clusterBy, comparator, sortedKeyWeights);
         }
+    );
+  }
+
+  /**
+   * Checks keys, their order, and their weights.
+   */
+  private static void assertRetainedKeys(final Map<RowKey, Long> expected, final DistinctKeyCollector collector)
+  {
+    Assertions.assertEquals(
+        new ArrayList<>(expected.entrySet()),
+        new ArrayList<>(collector.getRetainedKeys().entrySet())
     );
   }
 
