@@ -510,6 +510,11 @@ public abstract class DictionaryEncodedColumnMerger<T extends Comparable<T>> imp
     }
   }
 
+  /**
+   * Merges the bitmaps that the adapters have for a dictionary id, and adds the null rows if it is the id of null.
+   * Not called for every dictionary id: compressed single-valued columns without an {@link ExtendedIndexesMerger}
+   * only use it for the first one, and build the other bitmaps with {@link RowsByDictId}.
+   */
   protected MutableBitmap mergeBitmaps(
       @Nullable List<IntBuffer> segmentRowNumConversions,
       BitmapFactory bmpFactory,

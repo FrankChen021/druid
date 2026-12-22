@@ -553,7 +553,7 @@ public class GeneratorBasicSchemas
 
   static {
     // schema that resembles raw event data, with single-valued string dimensions from low to very high cardinality
-    List<GeneratorColumnSchema> eventsSchemaColumns = ImmutableList.of(
+    final List<GeneratorColumnSchema> eventsSchemaColumns = ImmutableList.of(
         GeneratorColumnSchema.makeZipf("country", ValueType.STRING, false, 1, null, 1, 200, 1.0),
         GeneratorColumnSchema.makeLazyDiscreteUniform("city", ValueType.STRING, false, 1, null, 1, 5_000),
         GeneratorColumnSchema.makeLazyDiscreteUniform("url", ValueType.STRING, false, 1, null, 1, 50_000),
@@ -564,12 +564,12 @@ public class GeneratorBasicSchemas
         GeneratorColumnSchema.makeLazyDiscreteUniform("latency", ValueType.LONG, true, 1, null, 0, 10_000)
     );
 
-    List<AggregatorFactory> eventsSchemaIngestAggs = ImmutableList.of(
+    final List<AggregatorFactory> eventsSchemaIngestAggs = ImmutableList.of(
         new CountAggregatorFactory("rows"),
         new LongSumAggregatorFactory("sumLatency", "latency")
     );
 
-    GeneratorSchemaInfo eventsSchema = new GeneratorSchemaInfo(
+    final GeneratorSchemaInfo eventsSchema = new GeneratorSchemaInfo(
         eventsSchemaColumns,
         eventsSchemaIngestAggs,
         Intervals.of("2000-01-01/P1D"),

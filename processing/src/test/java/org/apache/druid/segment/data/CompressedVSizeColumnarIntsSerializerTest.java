@@ -346,7 +346,7 @@ public class CompressedVSizeColumnarIntsSerializerTest
     final File columnDir = newSubDir();
     final String columnName = "column";
     final int maxValue = Integer.MAX_VALUE;
-    final long numRows = 500_000; // enough values that we expect to switch into large-column mode
+    final int numRows = 500_000; // enough values that we expect to switch into large-column mode
 
     try (
         SegmentWriteOutMedium segmentWriteOutMedium =
@@ -368,9 +368,12 @@ public class CompressedVSizeColumnarIntsSerializerTest
       );
       serializer.open();
 
+      vals = new int[numRows];
       for (int i = 0; i < numRows; i++) {
-        serializer.addValue(random.nextInt() ^ Integer.MIN_VALUE);
+        vals[i] = random.nextInt() ^ Integer.MIN_VALUE;
+        serializer.addValue(vals[i]);
       }
+      assertReadValues(serializer, numRows);
 
       try (SegmentFileChannel primaryWriter = smoosher.addWithChannel(columnName, serializer.getSerializedSize())) {
         serializer.writeTo(primaryWriter, smoosher);

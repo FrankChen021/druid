@@ -303,7 +303,7 @@ public class WrappedRoaringBitmap implements MutableBitmap
 
   /**
    * Serializes {@link #smallArray} without building a bitmap first.
-   * The result has the same bytes as the serialized form of an equal bitmap that was built by {@link #writer}.
+   * The bytes are the ones that {@link #writer} produces for these values if it is only read after the last one was added.
    *
    * @return null if {@link #writer} is in use, or if a run container is the smallest form of some of the values
    */

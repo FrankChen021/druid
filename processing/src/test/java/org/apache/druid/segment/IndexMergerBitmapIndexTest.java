@@ -20,9 +20,11 @@
 package org.apache.druid.segment;
 
 import com.google.common.collect.Lists;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
 import org.apache.druid.data.input.InputRow;
 import org.apache.druid.data.input.MapBasedInputRow;
 import org.apache.druid.data.input.impl.AggregateProjectionSpec;
+import org.apache.druid.data.input.impl.ClusteredValueGroupsBaseTableProjectionSpec;
 import org.apache.druid.data.input.impl.DimensionsSpec;
 import org.apache.druid.data.input.impl.LongDimensionSchema;
 import org.apache.druid.data.input.impl.StringDimensionSchema;
@@ -41,10 +43,13 @@ import org.apache.druid.segment.incremental.IncrementalIndex;
 import org.apache.druid.segment.incremental.IncrementalIndexSchema;
 import org.apache.druid.segment.incremental.OnheapIncrementalIndex;
 import org.apache.druid.segment.index.semantic.DictionaryEncodedStringValueIndex;
+import org.apache.druid.segment.writeout.SegmentWriteOutMediumFactory;
 import org.apache.druid.segment.writeout.TmpFileSegmentWriteOutMediumFactory;
 import org.apache.druid.testing.InitializedNullHandlingTest;
 import org.apache.druid.testing.TemporaryFolderExtension;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.Parameter;
@@ -57,12 +62,11 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.BitSet;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.function.Function;
 import java.util.stream.Stream;
 
 /**
@@ -84,11 +88,12 @@ public class IndexMergerBitmapIndexTest extends InitializedNullHandlingTest
   public static Stream<Object[]> constructorFeeder()
   {
     return Stream.of(
-        new Object[]{RoaringBitmapSerdeFactory.getInstance(), CompressionStrategy.LZ4, false},
-        new Object[]{RoaringBitmapSerdeFactory.getInstance(), CompressionStrategy.LZ4, true},
-        new Object[]{RoaringBitmapSerdeFactory.getInstance(), CompressionStrategy.LZF, false},
-        new Object[]{RoaringBitmapSerdeFactory.getInstance(), CompressionStrategy.ZSTD, false},
-        new Object[]{new ConciseBitmapSerdeFactory(), CompressionStrategy.LZ4, true}
+        new Object[]{RoaringBitmapSerdeFactory.getInstance(), CompressionStrategy.LZ4, false, false},
+        new Object[]{RoaringBitmapSerdeFactory.getInstance(), CompressionStrategy.LZ4, true, false},
+        new Object[]{RoaringBitmapSerdeFactory.getInstance(), CompressionStrategy.LZF, false, false},
+        new Object[]{RoaringBitmapSerdeFactory.getInstance(), CompressionStrategy.ZSTD, false, false},
+        new Object[]{new ConciseBitmapSerdeFactory(), CompressionStrategy.LZ4, true, false},
+        new Object[]{RoaringBitmapSerdeFactory.getInstance(), CompressionStrategy.LZ4, false, true}
     );
   }
 
@@ -98,6 +103,8 @@ public class IndexMergerBitmapIndexTest extends InitializedNullHandlingTest
   public CompressionStrategy dimensionCompression;
   @Parameter(2)
   public boolean rollup;
+  @Parameter(3)
+  public boolean useV10;
 
   @RegisterExtension
   public final TemporaryFolderExtension temporaryFolder = TemporaryFolderExtension.testCaseScoped();
@@ -106,8 +113,16 @@ public class IndexMergerBitmapIndexTest extends InitializedNullHandlingTest
   public final CloserExtension closer = new CloserExtension(false);
 
   private final IndexIO indexIO = TestHelper.getTestIndexIO();
-  private final IndexMergerV9 indexMerger =
-      TestHelper.getTestIndexMergerV9(TmpFileSegmentWriteOutMediumFactory.instance());
+  private IndexMerger indexMerger;
+
+  @BeforeEach
+  public void setUp()
+  {
+    final SegmentWriteOutMediumFactory writeOutMediumFactory = TmpFileSegmentWriteOutMediumFactory.instance();
+    indexMerger = useV10
+                  ? new IndexMergerV10(TestHelper.JSON_MAPPER, indexIO, writeOutMediumFactory)
+                  : TestHelper.getTestIndexMergerV9(writeOutMediumFactory);
+  }
 
   @Test
   public void testDiscoveredDimensions() throws IOException
@@ -157,7 +172,7 @@ public class IndexMergerBitmapIndexTest extends InitializedNullHandlingTest
       hydrants.add(makeIncrementalIndex(schema, rows));
     }
 
-    final QueryableIndex merged = assertSameBitmaps(hydrants, Collections.emptyList());
+    final QueryableIndex merged = assertSameBitmaps(hydrants, List::of);
     Assertions.assertEquals(rollup ? 75_100 : 75_300, merged.getNumRows());
     Assertions.assertFalse(merged.getColumnHolder("high").getCapabilities().hasMultipleValues().isTrue());
     Assertions.assertTrue(merged.getColumnHolder("multiValue").getCapabilities().hasMultipleValues().isTrue());
@@ -207,7 +222,60 @@ public class IndexMergerBitmapIndexTest extends InitializedNullHandlingTest
       hydrants.add(makeIncrementalIndex(schema, rows));
     }
 
-    assertSameBitmaps(hydrants, List.of("by_a", "by_b_a", "by_multi_value"));
+    assertSameBitmaps(
+        hydrants,
+        index -> List.of(
+            index,
+            index.getProjectionQueryableIndex("by_a"),
+            index.getProjectionQueryableIndex("by_b_a"),
+            index.getProjectionQueryableIndex("by_multi_value")
+        )
+    );
+  }
+
+  @Test
+  public void testClusterGroups() throws IOException
+  {
+    Assumptions.assumeTrue(useV10, "Only V10 segments have cluster groups");
+
+    final ClusteredValueGroupsBaseTableProjectionSpec clusterSpec =
+        ClusteredValueGroupsBaseTableProjectionSpec.builder()
+                                                   .columns(
+                                                       new StringDimensionSchema("tenant"),
+                                                       new StringDimensionSchema("a"),
+                                                       new StringDimensionSchema("multiValue"),
+                                                       new LongDimensionSchema("__time")
+                                                   )
+                                                   .clusteringColumns("tenant")
+                                                   .build();
+    final IncrementalIndexSchema schema = IncrementalIndexSchema.builder()
+                                                                .withDimensionsSpec(clusterSpec.getDimensionsSpec())
+                                                                .withRollup(rollup)
+                                                                .withClusterSpec(clusterSpec)
+                                                                .build();
+    final List<IncrementalIndex> hydrants = new ArrayList<>();
+    for (int i = 0; i < 3; i++) {
+      final Random random = new Random(i);
+      final List<InputRow> rows = new ArrayList<>();
+      for (int row = 0; row < 3_000; row++) {
+        final Map<String, Object> event = new HashMap<>();
+        // The first inputs do not have all groups.
+        event.put("tenant", "tenant" + random.nextInt(i + 1));
+        event.put("a", random.nextInt(5) == 0 ? null : "a" + random.nextInt(500));
+        event.put("multiValue", randomValues(random));
+        rows.add(new MapBasedInputRow(START + random.nextInt(10_000), dimensionsOf(event), event));
+      }
+      hydrants.add(makeIncrementalIndex(schema, rows));
+    }
+
+    final QueryableIndex merged = assertSameBitmaps(
+        hydrants,
+        index -> index.getClusterGroupSchemas()
+                      .stream()
+                      .map(group -> index.getClusterGroupQueryableIndex(group, false))
+                      .toList()
+    );
+    Assertions.assertEquals(3, merged.getClusterGroupSchemas().size());
   }
 
   @Test
@@ -225,26 +293,29 @@ public class IndexMergerBitmapIndexTest extends InitializedNullHandlingTest
       );
     }
 
-    assertSameBitmaps(hydrants, Collections.emptyList());
+    assertSameBitmaps(hydrants, List::of);
   }
 
   /**
    * Persists and merges the hydrants with and without compressed dimensions, and compares the bitmaps after each step.
+   *
+   * @param tables returns the tables of a segment that have bitmaps to compare
    */
-  private QueryableIndex assertSameBitmaps(List<IncrementalIndex> hydrants, List<String> projections)
-      throws IOException
+  private QueryableIndex assertSameBitmaps(
+      List<IncrementalIndex> hydrants,
+      Function<QueryableIndex, List<QueryableIndex>> tables
+  ) throws IOException
   {
     final List<QueryableIndex> actual = persistAndMerge(hydrants, dimensionCompression);
     final List<QueryableIndex> expected = persistAndMerge(hydrants, CompressionStrategy.UNCOMPRESSED);
     for (int i = 0; i < expected.size(); i++) {
-      assertSameBitmaps(expected.get(i), actual.get(i));
-      assertBitmapsMatchRows(actual.get(i));
-      for (String projection : projections) {
-        assertSameBitmaps(
-            expected.get(i).getProjectionQueryableIndex(projection),
-            actual.get(i).getProjectionQueryableIndex(projection)
-        );
-        assertBitmapsMatchRows(actual.get(i).getProjectionQueryableIndex(projection));
+      final List<QueryableIndex> expectedTables = tables.apply(expected.get(i));
+      final List<QueryableIndex> actualTables = tables.apply(actual.get(i));
+      Assertions.assertFalse(expectedTables.isEmpty());
+      Assertions.assertEquals(expectedTables.size(), actualTables.size());
+      for (int table = 0; table < expectedTables.size(); table++) {
+        assertSameBitmaps(expectedTables.get(table), actualTables.get(table));
+        assertBitmapsMatchRows(actualTables.get(table));
       }
     }
     return Lists.reverse(actual).get(0);
@@ -283,29 +354,29 @@ public class IndexMergerBitmapIndexTest extends InitializedNullHandlingTest
       if (bitmaps == null) {
         continue;
       }
-      final BitSet[] expected = new BitSet[bitmaps.getCardinality()];
-      Arrays.setAll(expected, dictId -> new BitSet());
+      final IntArrayList[] expected = new IntArrayList[bitmaps.getCardinality()];
+      Arrays.setAll(expected, dictId -> new IntArrayList());
       try (StringUtf8DictionaryEncodedColumn column =
                (StringUtf8DictionaryEncodedColumn) index.getColumnHolder(dimension).getColumn()) {
         for (int row = 0; row < index.getNumRows(); row++) {
           if (column.hasMultipleValues()) {
             final IndexedInts values = column.getMultiValueRow(row);
             for (int i = 0; i < values.size(); i++) {
-              expected[values.get(i)].set(row);
+              addRow(expected[values.get(i)], row);
             }
             if (values.size() == 0 && column.lookupName(0) == null) {
-              expected[0].set(row);
+              addRow(expected[0], row);
             }
           } else {
-            expected[column.getSingleValueRow(row)].set(row);
+            addRow(expected[column.getSingleValueRow(row)], row);
           }
         }
       }
       for (int dictId = 0; dictId < expected.length; dictId++) {
-        final BitSet actual = new BitSet();
+        final IntArrayList actual = new IntArrayList();
         final IntIterator rows = bitmaps.getBitmap(dictId).iterator();
         while (rows.hasNext()) {
-          actual.set(rows.next());
+          actual.add(rows.next());
         }
         Assertions.assertEquals(expected[dictId], actual, dimension + ":" + dictId);
       }
@@ -313,8 +384,18 @@ public class IndexMergerBitmapIndexTest extends InitializedNullHandlingTest
   }
 
   /**
-   * Returns the persisted hydrants, the result of merging the first two of them, and the result of merging that with
-   * the remaining ones.
+   * Adds the row, unless it was already added for an earlier value of the same row.
+   */
+  private static void addRow(IntArrayList rows, int row)
+  {
+    if (rows.isEmpty() || rows.getInt(rows.size() - 1) != row) {
+      rows.add(row);
+    }
+  }
+
+  /**
+   * Returns the persisted hydrants, the result of merging the first two of them,
+   * and the result of merging that with the remaining ones.
    */
   private List<QueryableIndex> persistAndMerge(List<IncrementalIndex> hydrants, CompressionStrategy compression)
       throws IOException
