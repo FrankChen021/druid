@@ -505,6 +505,15 @@ public class AutoTypeColumnIndexer implements DimensionIndexer<StructuredData, S
   }
 
   @Override
+  public boolean isHashCodeConsistentWithCompare(@Nullable StructuredData key)
+  {
+    // The hashcode of arrays and objects needs their serialized form, and is not the same for all values that are equal.
+    // For example, NaN has more than one binary representation.
+    final Object value = StructuredData.unwrap(key);
+    return value == null || value instanceof String || value instanceof Number;
+  }
+
+  @Override
   public Object convertUnsortedEncodedKeyComponentToActualList(StructuredData key)
   {
     return key;

@@ -274,6 +274,9 @@ public abstract class IncrementalIndex implements IncrementalIndexRowSelector, C
    * timePosition is 1.
    */
   protected final int timePosition;
+  /**
+   * Elements of {@link #dimensionDescs}. Readers may compare rows with it while a new dimension is added.
+   */
   private final List<DimensionDesc> dimensionDescsList;
   // dimension capabilities are provided by the indexers
   private final Map<String, ColumnCapabilities> timeAndMetricsColumnCapabilities;
@@ -348,7 +351,7 @@ public abstract class IncrementalIndex implements IncrementalIndexRowSelector, C
 
     this.dimensionsSpec = incrementalIndexSchema.getDimensionsSpec();
 
-    this.dimensionDescsList = new ArrayList<>();
+    this.dimensionDescsList = new CopyOnWriteArrayList<>();
 
     int foundTimePosition = -1;
     final List<DimensionSchema> dimSchemas = dimensionsSpec.getDimensions();

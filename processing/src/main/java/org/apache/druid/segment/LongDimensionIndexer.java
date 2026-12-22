@@ -19,6 +19,7 @@
 
 package org.apache.druid.segment;
 
+import it.unimi.dsi.fastutil.HashCommon;
 import org.apache.druid.collections.bitmap.BitmapFactory;
 import org.apache.druid.collections.bitmap.MutableBitmap;
 import org.apache.druid.java.util.common.guava.Comparators;
@@ -184,7 +185,14 @@ public class LongDimensionIndexer implements DimensionIndexer<Long, Long, Long>
   @Override
   public int getUnsortedEncodedKeyComponentHashCode(@Nullable Long key)
   {
-    return DimensionHandlerUtils.nullToZero(key).hashCode();
+    // Long.hashCode is the same for n and -n - 1, for example for 0 and -1.
+    return (int) HashCommon.murmurHash3(DimensionHandlerUtils.nullToZero(key).longValue());
+  }
+
+  @Override
+  public boolean isHashCodeConsistentWithCompare(@Nullable Long key)
+  {
+    return true;
   }
 
   @Override
