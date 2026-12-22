@@ -76,7 +76,7 @@ import java.util.stream.Stream;
  * Checks the bitmap indexes of merged string columns.
  * Single-valued columns build them from the compressed dictionary id of each row.
  * With uncompressed dimensions, all bitmaps are merged from the bitmaps of the inputs instead,
- * so both ways must result in the same bytes.
+ * and both ways must result in the same bytes.
  */
 @ParameterizedClass
 @MethodSource("constructorFeeder")
@@ -140,13 +140,14 @@ public class IndexMergerBitmapIndexTest extends InitializedNullHandlingTest
       final List<InputRow> rows = new ArrayList<>();
       // Together more than 65536 rows, so that bitmaps have more than one container.
       for (int row = 0; row < 25_000; row++) {
+        final int time = random.nextInt(10_000);
         final Map<String, Object> event = new HashMap<>();
         event.put("constant", "value");
         event.put("low", "v" + random.nextInt(10));
         event.put("medium", "v" + random.nextInt(2_000));
         event.put("high", "v" + random.nextInt(1_000_000));
-        // Same value for consecutive rows, which ends up in run containers.
-        event.put("runs", "v" + row / 4);
+        // Same value for rows that are close in time, which ends up in run containers.
+        event.put("runs", "v" + time / 4);
         event.put("emptyOrValue", random.nextBoolean() ? "" : "v" + random.nextInt(100));
         if (random.nextBoolean()) {
           event.put("missingInSomeRows", "v" + random.nextInt(100));
@@ -165,7 +166,7 @@ public class IndexMergerBitmapIndexTest extends InitializedNullHandlingTest
           event.put("multiValueInOneInput", "v" + random.nextInt(20));
         }
         event.put("metric", 1L);
-        rows.add(new MapBasedInputRow(START + random.nextInt(10_000), dimensionsOf(event), event));
+        rows.add(new MapBasedInputRow(START + time, dimensionsOf(event), event));
       }
       // Rows that are combined with a row of another input if rollup is enabled.
       for (int row = 0; row < 100; row++) {

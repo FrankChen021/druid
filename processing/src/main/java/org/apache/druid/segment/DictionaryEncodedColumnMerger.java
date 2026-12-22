@@ -409,7 +409,7 @@ public abstract class DictionaryEncodedColumnMerger<T extends Comparable<T>> imp
 
     IndexSeeker[] dictIdSeeker = toIndexSeekers(adapters, dimConversions, dimensionName);
 
-    // The first dictionary id always goes through mergeBitmaps, which adds the null rows to it.
+    // The first dictionary id can be the one of null, so it always goes through mergeBitmaps, which adds the null rows.
     final RowsByDictId rowsByDictId =
         dictionarySize > 1
         && extendedIndexesMerger == null
@@ -511,7 +511,7 @@ public abstract class DictionaryEncodedColumnMerger<T extends Comparable<T>> imp
   }
 
   /**
-   * Merges the bitmaps that the adapters have for a dictionary id, and adds the null rows if it is the id of null.
+   * Merges and writes the bitmaps that the adapters have for a dictionary id, and adds the null rows if it is the id of null.
    * Compressed single-valued columns without an {@link ExtendedIndexesMerger} only use it for the first dictionary id,
    * and build the bitmaps of the other ones with {@link RowsByDictId}.
    */
@@ -714,7 +714,7 @@ public abstract class DictionaryEncodedColumnMerger<T extends Comparable<T>> imp
   /**
    * The rows of each dictionary id of a merged single-valued column, taken from the ids that were written per row.
    * This is much cheaper than merging the bitmaps of all adapters for each dictionary id.
-   * Uses 4 bytes of heap per row and per dictionary id.
+   * Uses 4 bytes of heap for each row, plus 4 bytes for each dictionary id.
    */
   private static class RowsByDictId
   {

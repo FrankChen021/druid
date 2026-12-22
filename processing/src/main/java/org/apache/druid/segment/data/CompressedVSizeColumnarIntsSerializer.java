@@ -175,7 +175,7 @@ public class CompressedVSizeColumnarIntsSerializer extends SingleValueColumnarIn
   public void readValues(int[] values) throws IOException
   {
     if (values.length > numInserted) {
-      throw new IAE("Cannot read [%d] values, only [%d] were added", values.length, numInserted);
+      throw new IAE("Number of values to read[%d] is larger than number of added values[%d]", values.length, numInserted);
     }
 
     int numRead = 0;
