@@ -1048,7 +1048,10 @@ public class RemotePushdownProgram implements Program
       @Override
       public RexNode visitLiteral(final RexLiteral literal)
       {
-        return !literal.isNull() && ColumnType.FLOAT.equals(Calcites.getColumnTypeForRelDataType(literal.getType()))
+        // A SARG holds the values of IN or the bounds of a range, which the SQL converter reads as a literal.
+        return !literal.isNull()
+               && literal.getTypeName() != SqlTypeName.SARG
+               && ColumnType.FLOAT.equals(Calcites.getColumnTypeForRelDataType(literal.getType()))
                ? rexBuilder.makeAbstractCast(literal.getType(), literal, false)
                : literal;
       }

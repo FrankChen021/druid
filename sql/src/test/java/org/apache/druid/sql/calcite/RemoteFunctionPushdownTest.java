@@ -197,6 +197,20 @@ public class RemoteFunctionPushdownTest extends CalciteIngestionDmlTest
   }
 
   @Test
+  public void testFloatLiteralsKeepTheirType()
+  {
+    // Calcite keeps the values of IN and the bounds of a range in one literal, which cannot be cast as a whole.
+    final String select = """
+        SELECT __time, CAST(5 AS FLOAT) AS lit FROM (SELECT __time, CAST(m AS FLOAT) AS f FROM %s)
+        WHERE f IN (CAST(1 AS FLOAT), CAST(2 AS FLOAT), CAST(3 AS FLOAT))
+          OR (f >= CAST(7 AS FLOAT) AND f < CAST(9 AS FLOAT))
+        """;
+    final String sql = remoteInputSource(explainInsert(select, "").path("dataSource")).path("sql").asText();
+    Assertions.assertTrue(sql.contains("CAST(5.0E0 AS FLOAT) AS \"lit\""), sql);
+    Assertions.assertTrue(sql.contains(" = 3.0E0 OR ") && sql.contains(" >= 7.0E0 AND "), sql);
+  }
+
+  @Test
   public void testStringColumnsWithoutAggregation()
   {
     // Any expression over a string column runs on the target, whatever its type, since the source evaluates it
