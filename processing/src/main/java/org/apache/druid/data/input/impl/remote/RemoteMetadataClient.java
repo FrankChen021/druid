@@ -74,8 +74,9 @@ class RemoteMetadataClient
     this.timeout = Math.min(connection.getReadTimeout(), MAX_METADATA_READ_TIMEOUT_MILLIS);
   }
 
-  RowSignature discoverSchema(final String dataSource) throws IOException
+  RowSignature discoverSchema(final RemoteInputSource source) throws IOException
   {
+    final String dataSource = source.getDataSource();
     final JsonNode result = download(Map.of(
         "queryType", "segmentMetadata", "dataSource", dataSource,
         "intervals", List.of(Intervals.ETERNITY.toString()), "merge", true, "analysisTypes", List.of()
@@ -103,10 +104,10 @@ class RemoteMetadataClient
         type = ColumnType.fromString(typeNode.textValue());
       }
       catch (RuntimeException e) {
-        throw new RemoteSchemaException("Unsupported remote Druid column type; provide an explicit EXTEND schema");
+        throw unsupportedType(name, typeNode.textValue(), null, source);
       }
-      if (type == null || !(type.isPrimitive() || type.isPrimitiveArray())) {
-        throw new RemoteSchemaException("Unsupported remote Druid column type; provide an explicit EXTEND schema");
+      if (!source.supportsType(type)) {
+        throw unsupportedType(name, typeNode.textValue(), type, source);
       }
       signature.add(name, type);
     }
@@ -115,6 +116,23 @@ class RemoteMetadataClient
       throw new RemoteSchemaException("Remote Druid datasource has no __time column of type LONG");
     }
     return resolved;
+  }
+
+  private static RemoteSchemaException unsupportedType(
+      final String column,
+      final String typeName,
+      @Nullable final ColumnType type,
+      final RemoteInputSource source
+  )
+  {
+    return new RemoteSchemaException(
+        StringUtils.format(
+            "Unsupported type[%s] of remote Druid column[%s]. %s To leave out the column, use an explicit EXTEND schema.",
+            typeName,
+            column,
+            source.unsupportedTypeHint(type)
+        )
+    );
   }
 
   /**

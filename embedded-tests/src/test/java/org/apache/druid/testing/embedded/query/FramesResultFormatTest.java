@@ -29,7 +29,6 @@ import org.apache.datasketches.tuple.arrayofdoubles.ArrayOfDoublesSketch;
 import org.apache.druid.collections.SerializablePair;
 import org.apache.druid.common.utils.IdUtils;
 import org.apache.druid.data.input.impl.DimensionsSpec;
-import org.apache.druid.guice.BloomFilterExtensionModule;
 import org.apache.druid.hll.HyperLogLogCollector;
 import org.apache.druid.indexing.common.task.IndexTask;
 import org.apache.druid.indexing.common.task.TaskBuilder;
@@ -39,41 +38,13 @@ import org.apache.druid.java.util.common.URIs;
 import org.apache.druid.java.util.http.client.Request;
 import org.apache.druid.java.util.http.client.response.BytesFullResponseHandler;
 import org.apache.druid.java.util.http.client.response.BytesFullResponseHolder;
-import org.apache.druid.query.aggregation.datasketches.hll.HllSketchBuildAggregatorFactory;
 import org.apache.druid.query.aggregation.datasketches.hll.HllSketchHolder;
-import org.apache.druid.query.aggregation.datasketches.hll.HllSketchModule;
-import org.apache.druid.query.aggregation.datasketches.kll.KllDoublesSketchAggregatorFactory;
-import org.apache.druid.query.aggregation.datasketches.kll.KllFloatsSketchAggregatorFactory;
-import org.apache.druid.query.aggregation.datasketches.kll.KllSketchModule;
-import org.apache.druid.query.aggregation.datasketches.quantiles.DoublesSketchAggregatorFactory;
-import org.apache.druid.query.aggregation.datasketches.quantiles.DoublesSketchModule;
 import org.apache.druid.query.aggregation.datasketches.theta.SketchHolder;
-import org.apache.druid.query.aggregation.datasketches.theta.SketchMergeAggregatorFactory;
-import org.apache.druid.query.aggregation.datasketches.theta.SketchModule;
-import org.apache.druid.query.aggregation.datasketches.tuple.ArrayOfDoublesSketchAggregatorFactory;
-import org.apache.druid.query.aggregation.datasketches.tuple.ArrayOfDoublesSketchModule;
-import org.apache.druid.query.aggregation.exact.count.bitmap32.Bitmap32ExactCountBuildAggregatorFactory;
-import org.apache.druid.query.aggregation.exact.count.bitmap32.Bitmap32ExactCountModule;
 import org.apache.druid.query.aggregation.exact.count.bitmap32.RoaringBitmap32Counter;
-import org.apache.druid.query.aggregation.exact.count.bitmap64.Bitmap64ExactCountBuildAggregatorFactory;
-import org.apache.druid.query.aggregation.exact.count.bitmap64.Bitmap64ExactCountModule;
 import org.apache.druid.query.aggregation.exact.count.bitmap64.RoaringBitmap64Counter;
-import org.apache.druid.query.aggregation.firstlast.last.DoubleLastAggregatorFactory;
-import org.apache.druid.query.aggregation.firstlast.last.FloatLastAggregatorFactory;
-import org.apache.druid.query.aggregation.firstlast.last.LongLastAggregatorFactory;
-import org.apache.druid.query.aggregation.firstlast.last.StringLastAggregatorFactory;
 import org.apache.druid.query.aggregation.histogram.ApproximateHistogram;
-import org.apache.druid.query.aggregation.histogram.ApproximateHistogramAggregatorFactory;
-import org.apache.druid.query.aggregation.histogram.ApproximateHistogramDruidModule;
 import org.apache.druid.query.aggregation.histogram.FixedBucketsHistogram;
-import org.apache.druid.query.aggregation.histogram.FixedBucketsHistogramAggregatorFactory;
-import org.apache.druid.query.aggregation.hyperloglog.HyperUniquesAggregatorFactory;
-import org.apache.druid.query.aggregation.stats.DruidStatsModule;
-import org.apache.druid.query.aggregation.tdigestsketch.TDigestConfig;
-import org.apache.druid.query.aggregation.tdigestsketch.TDigestSketchAggregatorFactory;
-import org.apache.druid.query.aggregation.tdigestsketch.TDigestSketchModule;
 import org.apache.druid.query.aggregation.variance.VarianceAggregatorCollector;
-import org.apache.druid.query.aggregation.variance.VarianceAggregatorFactory;
 import org.apache.druid.query.filter.BloomKFilter;
 import org.apache.druid.segment.NestedDataColumnSchema;
 import org.apache.druid.segment.nested.StructuredData;
@@ -142,19 +113,7 @@ public class FramesResultFormatTest extends QueryTestBase
           .addProperty("druid.query.default.context.populateResultLevelCache", "false");
     return super.createCluster()
                 .addCommonProperty("druid.msq.dart.enabled", "true")
-                .addExtensions(
-                    ApproximateHistogramDruidModule.class,
-                    ArrayOfDoublesSketchModule.class,
-                    Bitmap32ExactCountModule.class,
-                    Bitmap64ExactCountModule.class,
-                    BloomFilterExtensionModule.class,
-                    DoublesSketchModule.class,
-                    DruidStatsModule.class,
-                    HllSketchModule.class,
-                    KllSketchModule.class,
-                    SketchModule.class,
-                    TDigestSketchModule.class
-                );
+                .addExtensions(ComplexMetrics.extensions());
   }
 
   @Override
@@ -201,33 +160,7 @@ public class FramesResultFormatTest extends QueryTestBase
         MoreResources.Task.BASIC_INDEX
             .get()
             .dimensions("item")
-            .metricAggregates(
-                new HyperUniquesAggregatorFactory("hyperUnique", "item"),
-                new Bitmap32ExactCountBuildAggregatorFactory("bitmap32", "value"),
-                new Bitmap64ExactCountBuildAggregatorFactory("bitmap64", "value"),
-                new VarianceAggregatorFactory("variance", "value", null, "double"),
-                new ApproximateHistogramAggregatorFactory("approximateHistogram", "value", null, null, null, null, true),
-                new FixedBucketsHistogramAggregatorFactory(
-                    "fixedBucketsHistogram",
-                    "value",
-                    10,
-                    0,
-                    2000,
-                    FixedBucketsHistogram.OutlierHandlingMode.OVERFLOW,
-                    true
-                ),
-                new HllSketchBuildAggregatorFactory("hll", "item", null, null, null, null, false),
-                new SketchMergeAggregatorFactory("theta", "item", 1024, null, null, null),
-                new DoublesSketchAggregatorFactory("quantiles", "value", null),
-                new ArrayOfDoublesSketchAggregatorFactory("tuple", "item", 1024, List.of("value"), null),
-                new TDigestSketchAggregatorFactory("tDigest", "value", null, TDigestConfig.builder().build()),
-                new KllDoublesSketchAggregatorFactory("kllDoubles", "value", null, null),
-                new KllFloatsSketchAggregatorFactory("kllFloats", "value", null, null),
-                new StringLastAggregatorFactory("stringLast", "item", null, 1024),
-                new LongLastAggregatorFactory("longLast", "value", null),
-                new DoubleLastAggregatorFactory("doubleLast", "value", null),
-                new FloatLastAggregatorFactory("floatLast", "value", null)
-            )
+            .metricAggregates(ComplexMetrics.aggregators())
     );
   }
 

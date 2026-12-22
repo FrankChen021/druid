@@ -19,6 +19,7 @@
 
 package org.apache.druid.data.input.impl.remote;
 
+import com.google.common.net.HttpHeaders;
 import com.google.common.util.concurrent.ListenableFuture;
 import io.netty.channel.ChannelException;
 import io.netty.handler.codec.http.HttpContent;
@@ -61,6 +62,19 @@ public interface RemoteHttpClient extends AutoCloseable
    * @throws NotSentException if the request failed before it was sent
    */
   Response execute(URI endpoint, String method, @Nullable byte[] body) throws IOException;
+
+  /**
+   * Like {@link #execute}, but asks the server not to compress the response, since its body is already compressed.
+   * Clients that cannot ask for this return the same response in any encoding that they decode themselves.
+   */
+  default Response executeWithoutCompression(
+      final URI endpoint,
+      final String method,
+      @Nullable final byte[] body
+  ) throws IOException
+  {
+    return execute(endpoint, method, body);
+  }
 
   @Override
   default void close()
@@ -157,6 +171,26 @@ public interface RemoteHttpClient extends AutoCloseable
     @Override
     public Response execute(final URI endpoint, final String method, @Nullable final byte[] body) throws IOException
     {
+      return execute(endpoint, method, body, false);
+    }
+
+    @Override
+    public Response executeWithoutCompression(
+        final URI endpoint,
+        final String method,
+        @Nullable final byte[] body
+    ) throws IOException
+    {
+      return execute(endpoint, method, body, true);
+    }
+
+    private Response execute(
+        final URI endpoint,
+        final String method,
+        @Nullable final byte[] body,
+        final boolean identity
+    ) throws IOException
+    {
       final Request request = new Request(HttpMethod.valueOf(method), endpoint.toURL());
       if (userName != null && password != null) {
         final String resolvedPassword = password.getPassword();
@@ -167,6 +201,9 @@ public interface RemoteHttpClient extends AutoCloseable
       }
       if (body != null) {
         request.setContent("application/json", body);
+      }
+      if (identity) {
+        request.setHeader(HttpHeaders.ACCEPT_ENCODING, HttpClientConfig.CompressionCodec.IDENTITY.getEncodingString());
       }
       final StreamingResponseHandler handler = new StreamingResponseHandler();
       try {

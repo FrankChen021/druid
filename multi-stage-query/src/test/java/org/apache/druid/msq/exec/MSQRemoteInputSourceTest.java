@@ -25,6 +25,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.apache.calcite.avatica.ColumnMetaData;
 import org.apache.calcite.avatica.remote.TypedValue;
+import org.apache.druid.data.input.impl.remote.RemoteInputSource;
 import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.msq.indexing.MSQControllerTask;
@@ -43,6 +44,7 @@ import org.apache.druid.sql.SqlQueryPlus;
 import org.apache.druid.sql.SqlRowTransformer;
 import org.apache.druid.sql.SqlStatementFactory;
 import org.apache.druid.sql.calcite.util.CalciteTests;
+import org.apache.druid.sql.http.ResultFormat;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -60,7 +62,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Runs target MSQ ingestion against a loopback source whose SQL API executes the pushed-down SQL with a real Druid
- * SQL planner and engine, then streams it back the way {@code /druid/v2/sql} does for {@code resultFormat: arrayLines}.
+ * SQL planner and engine, then streams it back the way {@code /druid/v2/sql} does for the requested {@code resultFormat}.
  */
 public class MSQRemoteInputSourceTest extends MSQTestBase
 {
@@ -120,7 +122,7 @@ public class MSQRemoteInputSourceTest extends MSQTestBase
   }
 
   /**
-   * Runs the received SQL on the native engine and serializes it as {@code /druid/v2/sql} does for {@code arrayLines}.
+   * Runs the received SQL on the native engine and serializes it as {@code /druid/v2/sql} does for the requested format.
    * The native engine stands in for Dart, since a nested MSQ query cannot progress while the target worker waits for
    * it.
    */
@@ -148,20 +150,16 @@ public class MSQRemoteInputSourceTest extends MSQTestBase
                     .build()
                     .withParameters(parameters)
     )) {
+      final boolean frames = "frames".equals(request.path("resultFormat").asText());
+      statement.setTypedResults(frames);
       final DirectStatement.ResultSet resultSet = statement.plan();
       final SqlRowTransformer transformer = resultSet.createRowTransformer();
       final List<Object[]> rows = resultSet.run().getResults().toList();
-      body.write(objectMapper.writeValueAsBytes(transformer.getFieldList()));
-      body.write('\n');
-      for (final Object[] row : rows) {
-        final Object[] values = new Object[row.length];
-        for (int i = 0; i < row.length; i++) {
-          values[i] = transformer.transform(row, i);
-        }
-        body.write(objectMapper.writeValueAsBytes(values));
-        body.write('\n');
+      if (frames) {
+        writeFrames(transformer, rows, body);
+      } else {
+        writeLines(transformer, rows, body);
       }
-      body.write('\n');
     }
     catch (Exception e) {
       final byte[] error = objectMapper.writeValueAsBytes(
@@ -177,14 +175,62 @@ public class MSQRemoteInputSourceTest extends MSQTestBase
     }
   }
 
+  private void writeFrames(
+      final SqlRowTransformer transformer,
+      final List<Object[]> rows,
+      final OutputStream body
+  ) throws IOException
+  {
+    try (final ResultFormat.Writer writer = ResultFormat.FRAMES.createFormatter(body, objectMapper)) {
+      writer.writeResponseStart();
+      writer.writeHeader(transformer.getRowType(), false, false);
+      for (final Object[] row : rows) {
+        writer.writeRowStart();
+        for (int i = 0; i < row.length; i++) {
+          writer.writeRowField(transformer.getFieldList().get(i), transformer.transformTyped(row, i));
+        }
+        writer.writeRowEnd();
+      }
+      writer.writeResponseEnd();
+    }
+  }
+
+  private void writeLines(
+      final SqlRowTransformer transformer,
+      final List<Object[]> rows,
+      final OutputStream body
+  ) throws IOException
+  {
+    body.write(objectMapper.writeValueAsBytes(transformer.getFieldList()));
+    body.write('\n');
+    for (final Object[] row : rows) {
+      final Object[] values = new Object[row.length];
+      for (int i = 0; i < row.length; i++) {
+        values[i] = transformer.transform(row, i);
+      }
+      body.write(objectMapper.writeValueAsBytes(values));
+      body.write('\n');
+    }
+    body.write('\n');
+  }
+
+  /**
+   * The {@code transferFormat} of every remote table in these tests.
+   */
+  protected String transferFormat()
+  {
+    return RemoteInputSource.TRANSFER_FORMAT_JSON;
+  }
+
   private String remote(final String extraArguments)
   {
     return StringUtils.format(
         """
-        TABLE(REMOTE(endpoint => 'http://localhost:%d', dataSource => 'foo'%s))
+        TABLE(REMOTE(endpoint => 'http://localhost:%d', dataSource => 'foo', transferFormat => '%s'%s))
           EXTEND (__time BIGINT, dim1 VARCHAR, cnt BIGINT, dim3 VARCHAR)
         """,
         server.getAddress().getPort(),
+        transferFormat(),
         extraArguments
     );
   }
@@ -408,6 +454,30 @@ public class MSQRemoteInputSourceTest extends MSQTestBase
         )
         .setExpectedResultRows(List.<Object[]>of(new Object[]{DateTimes.of("2000-01-01").getMillis(), "abc", 4L, 1L}))
         .verifyResults();
+  }
+
+  @Test
+  public void testFloatLiteral()
+  {
+    // The source must return the literal as FLOAT, as planned, although SQL has no FLOAT literals.
+    testIngestQuery()
+        .setSql(StringUtils.format(
+            """
+            INSERT INTO foo1
+            SELECT __time, CAST(5 AS FLOAT) AS f FROM %s
+            WHERE dim1 = 'abc'
+            PARTITIONED BY DAY
+            """,
+            remote("")
+        ))
+        .setQueryContext(DEFAULT_MSQ_CONTEXT)
+        .setExpectedDataSource("foo1")
+        .setExpectedRowSignature(
+            RowSignature.builder().add("__time", ColumnType.LONG).add("f", ColumnType.FLOAT).build()
+        )
+        .setExpectedResultRows(List.<Object[]>of(new Object[]{DateTimes.of("2001-01-03").getMillis(), 5.0f}))
+        .verifyResults();
+    Assertions.assertTrue(sourceSql(0).contains("AS FLOAT)"), sourceSql(0));
   }
 
   @Test

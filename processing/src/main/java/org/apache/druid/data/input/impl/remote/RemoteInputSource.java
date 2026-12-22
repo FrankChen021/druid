@@ -40,6 +40,7 @@ import org.apache.druid.data.input.impl.HttpInputSourceConfig;
 import org.apache.druid.data.input.impl.MapInputRowParser;
 import org.apache.druid.data.input.impl.SplittableInputSource;
 import org.apache.druid.error.InvalidInput;
+import org.apache.druid.frame.Frame;
 import org.apache.druid.guice.annotations.Json;
 import org.apache.druid.java.util.common.Intervals;
 import org.apache.druid.java.util.common.JodaUtils;
@@ -49,7 +50,10 @@ import org.apache.druid.java.util.common.granularity.Granularity;
 import org.apache.druid.java.util.common.granularity.PeriodGranularity;
 import org.apache.druid.java.util.common.parsers.CloseableIterator;
 import org.apache.druid.query.QueryContexts;
+import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
+import org.apache.druid.segment.column.ValueType;
+import org.apache.druid.segment.serde.ComplexMetrics;
 import org.joda.time.DateTimeZone;
 import org.joda.time.Interval;
 import org.joda.time.Period;
@@ -75,8 +79,8 @@ import java.util.stream.Stream;
  * The {@code REMOTE} table function creates it without {@link #getSql()}, as can {@code EXTERN} specs: a reference to
  * the remote table that can only be planned, not read. SQL planning pushes the operators above the table into a source
  * SELECT and returns a copy of this input source with that SQL, which ingestion reads: the source runs it with its own
- * engine (native by default, or Dart) and streams {@code arrayLines} results, so the source cluster needs neither tasks nor
- * durable storage. SQL planning rejects an {@code EXTERN} spec that already has {@link #getSql()}. When {@link
+ * engine (native by default, or Dart) and streams the results in the {@link #getTransferFormat()}, so the source cluster
+ * needs neither tasks nor durable storage. SQL planning rejects an {@code EXTERN} spec that already has {@link #getSql()}. When {@link
  * #isTimeRangeParameters()} is true, the SQL has two {@code BIGINT} parameters, {@code [start, end)} in epoch
  * milliseconds, and each split reads one time range.
  */
@@ -94,6 +98,15 @@ public class RemoteInputSource extends AbstractInputSource implements Splittable
   public static final String SEGMENT_SOURCE_NONE = "NONE";
   public static final String SEGMENT_SOURCE_REALTIME = "REALTIME";
   public static final Set<String> SEGMENT_SOURCES = Set.of(SEGMENT_SOURCE_NONE, SEGMENT_SOURCE_REALTIME);
+  /**
+   * Transfers rows as JSON text, which any source with the SQL API supports. Complex types cannot be transferred.
+   */
+  public static final String TRANSFER_FORMAT_JSON = "json";
+  /**
+   * Transfers rows as binary frames, which the source's SQL API must support.
+   */
+  public static final String TRANSFER_FORMAT_FRAMES = "frames";
+  public static final Set<String> TRANSFER_FORMATS = Set.of(TRANSFER_FORMAT_FRAMES, TRANSFER_FORMAT_JSON);
   static final int MAX_SPLITS = 10_000;
 
   private final RemoteConnection connection;
@@ -105,6 +118,7 @@ public class RemoteInputSource extends AbstractInputSource implements Splittable
   private final Period splitDuration;
   @Nullable
   private final String includeSegmentSource;
+  private final String transferFormat;
   private final boolean declaredSchema;
   @Nullable
   private final String sql;
@@ -126,6 +140,7 @@ public class RemoteInputSource extends AbstractInputSource implements Splittable
       @JsonProperty("engine") @Nullable final String engine,
       @JsonProperty("splitDuration") @Nullable final Period splitDuration,
       @JsonProperty("includeSegmentSource") @Nullable final String includeSegmentSource,
+      @JsonProperty("transferFormat") @Nullable final String transferFormat,
       @JsonProperty("declaredSchema") @Nullable final Boolean declaredSchema,
       @JsonProperty("sql") @Nullable final String sql,
       @JsonProperty("context") @Nullable final Map<String, Object> context,
@@ -152,6 +167,8 @@ public class RemoteInputSource extends AbstractInputSource implements Splittable
                                 ? SEGMENT_SOURCE_NONE
                                 : includeSegmentSource;
 
+    this.transferFormat = transferFormat == null ? TRANSFER_FORMAT_JSON : transferFormat;
+
     // EXTERN specs always give a signature, so a missing value means declared.
     this.declaredSchema = declaredSchema == null || declaredSchema;
     this.sql = sql;
@@ -166,6 +183,11 @@ public class RemoteInputSource extends AbstractInputSource implements Splittable
     this.mapper = Preconditions.checkNotNull(mapper, "mapper");
 
     Preconditions.checkArgument(ENGINES.contains(this.engine), "Remote engine must be one of %s", ENGINES);
+    Preconditions.checkArgument(
+        TRANSFER_FORMATS.contains(this.transferFormat),
+        "transferFormat must be one of %s",
+        TRANSFER_FORMATS
+    );
     Preconditions.checkArgument(
         includeSegmentSource == null || ENGINE_DART.equals(this.engine),
         "includeSegmentSource applies only to the [%s] engine; the native engine always reads realtime segments",
@@ -206,6 +228,7 @@ public class RemoteInputSource extends AbstractInputSource implements Splittable
       @Nullable final String engine,
       @Nullable final Period splitDuration,
       @Nullable final String includeSegmentSource,
+      @Nullable final String transferFormat,
       final boolean declaredSchema,
       final HttpInputSourceConfig config,
       final ObjectMapper mapper
@@ -218,6 +241,7 @@ public class RemoteInputSource extends AbstractInputSource implements Splittable
         engine,
         splitDuration,
         includeSegmentSource,
+        transferFormat,
         declaredSchema,
         null,
         null,
@@ -258,6 +282,7 @@ public class RemoteInputSource extends AbstractInputSource implements Splittable
         // Only reads that are split by time use the split duration.
         timeRangeParameters ? splitDuration : null,
         includeSegmentSource,
+        transferFormat,
         declaredSchema,
         Preconditions.checkNotNull(sql, "sql"),
         context,
@@ -307,6 +332,15 @@ public class RemoteInputSource extends AbstractInputSource implements Splittable
   public String getIncludeSegmentSource()
   {
     return includeSegmentSource;
+  }
+
+  /**
+   * How rows are transferred from the source, which does not affect the rows themselves.
+   */
+  @JsonProperty
+  public String getTransferFormat()
+  {
+    return transferFormat;
   }
 
   /**
@@ -376,11 +410,11 @@ public class RemoteInputSource extends AbstractInputSource implements Splittable
   }
 
   /**
-   * Discovers primitive column types for SQL planning when no explicit EXTEND schema is provided.
+   * Discovers column types for SQL planning when no explicit EXTEND schema is provided.
    */
   public RowSignature discoverSchema() throws IOException
   {
-    return new RemoteMetadataClient(connection, mapper).discoverSchema(dataSource);
+    return new RemoteMetadataClient(connection, mapper).discoverSchema(this);
   }
 
   @Override
@@ -489,6 +523,7 @@ public class RemoteInputSource extends AbstractInputSource implements Splittable
         engine,
         splitDuration,
         includeSegmentSource,
+        transferFormat,
         declaredSchema,
         sql,
         context,
@@ -514,7 +549,8 @@ public class RemoteInputSource extends AbstractInputSource implements Splittable
       @Override
       public CloseableIterator<InputRow> read(@Nullable final InputStats inputStats)
       {
-        final RemoteResultIterator results = new RemoteResultIterator(RemoteInputSource.this, mapper, inputStats);
+        final RemoteResultIterator<Map<String, Object>> results =
+            RemoteResultIterator.rows(RemoteInputSource.this, mapper, inputStats);
         return new CloseableIterator<>()
         {
           @Override
@@ -540,7 +576,8 @@ public class RemoteInputSource extends AbstractInputSource implements Splittable
       @Override
       public CloseableIterator<InputRowListPlusRawValues> sample()
       {
-        final RemoteResultIterator results = new RemoteResultIterator(RemoteInputSource.this, mapper, null);
+        final RemoteResultIterator<Map<String, Object>> results =
+            RemoteResultIterator.rows(RemoteInputSource.this, mapper, null);
         return new CloseableIterator<>()
         {
           @Override
@@ -567,6 +604,46 @@ public class RemoteInputSource extends AbstractInputSource implements Splittable
   }
 
   /**
+   * Reads the result in the {@code frames} transfer format as frames, without converting them to rows.
+   * Like {@link #reader}, the read is retried until the first frame is returned.
+   */
+  public RemoteFrameIterator readFrames(@Nullable final InputStats inputStats)
+  {
+    checkPlanned();
+    Preconditions.checkState(
+        !timeRangeParameters || range != null,
+        "A time-range remote Druid read must be bound to a split"
+    );
+    final RemoteResultIterator<Frame> frames = RemoteResultIterator.frames(this, mapper, inputStats);
+    return new RemoteFrameIterator()
+    {
+      @Override
+      public RowSignature getFrameSignature()
+      {
+        return frames.getFrameSignature();
+      }
+
+      @Override
+      public boolean hasNext()
+      {
+        return frames.hasNext();
+      }
+
+      @Override
+      public Frame next()
+      {
+        return frames.next();
+      }
+
+      @Override
+      public void close()
+      {
+        frames.close();
+      }
+    };
+  }
+
+  /**
    * Builds the source SQL API request, including the bound time range when the SQL is parameterized.
    */
   Map<String, Object> makeRequest(final String sqlQueryId)
@@ -575,16 +652,24 @@ public class RemoteInputSource extends AbstractInputSource implements Splittable
     requestContext.put(QueryContexts.ENGINE, engine);
     requestContext.put(QueryContexts.CTX_SQL_QUERY_ID, sqlQueryId);
 
-    // Arrays must arrive as JSON arrays, not as JSON-encoded strings.
-    requestContext.put(QueryContexts.CTX_SQL_STRINGIFY_ARRAYS, false);
+    final boolean frames = TRANSFER_FORMAT_FRAMES.equals(transferFormat);
+    if (!frames) {
+      // Arrays must arrive as JSON arrays, not as JSON-encoded strings.
+      requestContext.put(QueryContexts.CTX_SQL_STRINGIFY_ARRAYS, false);
+    }
     if (includeSegmentSource != null) {
       requestContext.put(CTX_INCLUDE_SEGMENT_SOURCE, includeSegmentSource);
     }
 
     final Map<String, Object> request = new LinkedHashMap<>();
     request.put("query", sql);
-    request.put("resultFormat", "arrayLines");
-    request.put("header", true);
+    if (frames) {
+      // The result always starts with a header.
+      request.put("resultFormat", "frames");
+    } else {
+      request.put("resultFormat", "arrayLines");
+      request.put("header", true);
+    }
     request.put("context", requestContext);
     if (timeRangeParameters) {
       request.put("parameters", List.of(
@@ -600,6 +685,36 @@ public class RemoteInputSource extends AbstractInputSource implements Splittable
     if (sql == null) {
       throw new UOE("Remote tables must be read through SQL planning, such as with TABLE(REMOTE(...))");
     }
+  }
+
+  /**
+   * Whether reads in the transfer format support a column type. Complex values are only transferred in frames, and are
+   * decoded with the serde of their type, so this server must know it.
+   */
+  public boolean supportsType(@Nullable final ColumnType type)
+  {
+    if (type == null) {
+      return false;
+    }
+    if (type.is(ValueType.COMPLEX)) {
+      return TRANSFER_FORMAT_FRAMES.equals(transferFormat)
+             && type.getComplexTypeName() != null
+             && ComplexMetrics.getSerdeForType(type.getComplexTypeName()) != null;
+    }
+    return type.isPrimitive() || type.isPrimitiveArray();
+  }
+
+  /**
+   * Returns how to make an unsupported type supported, as a sentence for error messages.
+   */
+  public String unsupportedTypeHint(@Nullable final ColumnType type)
+  {
+    if (type != null && type.is(ValueType.COMPLEX)) {
+      return TRANSFER_FORMAT_FRAMES.equals(transferFormat)
+             ? "Load the extension that defines the type."
+             : "Complex types require transferFormat => 'frames'.";
+    }
+    return "Only primitive, primitive-array, and complex types are supported.";
   }
 
   /**
@@ -633,6 +748,7 @@ public class RemoteInputSource extends AbstractInputSource implements Splittable
            && connection.equals(that.connection)
            && dataSource.equals(that.dataSource)
            && engine.equals(that.engine)
+           && transferFormat.equals(that.transferFormat)
            && Objects.equals(intervals, that.intervals)
            && Objects.equals(splitDuration, that.splitDuration)
            && Objects.equals(includeSegmentSource, that.includeSegmentSource)
@@ -653,6 +769,7 @@ public class RemoteInputSource extends AbstractInputSource implements Splittable
         engine,
         splitDuration,
         includeSegmentSource,
+        transferFormat,
         declaredSchema,
         sql,
         context,
