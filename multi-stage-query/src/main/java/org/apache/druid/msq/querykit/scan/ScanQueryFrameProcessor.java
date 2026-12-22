@@ -84,6 +84,7 @@ import org.apache.druid.segment.VirtualColumns;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.segment.shim.ShimCursor;
 import org.apache.druid.segment.vector.VectorCursor;
+import org.apache.druid.segment.virtual.ExpressionVirtualColumn;
 import org.apache.druid.utils.CloseableUtils;
 
 import javax.annotation.Nullable;
@@ -119,6 +120,14 @@ public class ScanQueryFrameProcessor extends BaseLeafFrameProcessor
   private final ObjectMapper jsonMapper;
   private final SettableLongVirtualColumn partitionBoostVirtualColumn;
   private final VirtualColumns frameWriterVirtualColumns;
+  /**
+   * Column that the segment granularity is computed from, if it is an expression that can be evaluated once per row.
+   * The frame writer reads this column twice: once for the column itself, and once for the segment granularity.
+   * Cursors for regular segments already return the same selector for both, but others do not,
+   * such as those for external input.
+   */
+  @Nullable
+  private final String sharedTimeColumn;
   private final Closer closer = Closer.create();
 
   private Cursor cursor;
@@ -201,6 +210,7 @@ public class ScanQueryFrameProcessor extends BaseLeafFrameProcessor
     }
 
     this.frameWriterVirtualColumns = VirtualColumns.create(frameWriterVirtualColumns);
+    this.sharedTimeColumn = getSharedTimeColumn(segmentGranularityVirtualColumn, query.getVirtualColumns());
   }
 
   @Override
@@ -552,8 +562,12 @@ public class ScanQueryFrameProcessor extends BaseLeafFrameProcessor
   {
     if (frameWriter == null) {
       final FrameWriterFactory frameWriterFactory = getFrameWriterFactory();
-      final ColumnSelectorFactory frameWriterColumnSelectorFactory =
-          frameWriterVirtualColumns.wrap(cursor.getColumnSelectorFactory());
+      final ColumnSelectorFactory cursorColumnSelectorFactory = cursor.getColumnSelectorFactory();
+      final ColumnSelectorFactory frameWriterColumnSelectorFactory = frameWriterVirtualColumns.wrap(
+          sharedTimeColumn == null
+          ? cursorColumnSelectorFactory
+          : new SharedColumnSelectorFactory(cursorColumnSelectorFactory, sharedTimeColumn)
+      );
       frameWriter = frameWriterFactory.newFrameWriter(frameWriterColumnSelectorFactory);
       currentAllocatorCapacity = frameWriterFactory.allocatorCapacity();
     }
@@ -616,6 +630,35 @@ public class ScanQueryFrameProcessor extends BaseLeafFrameProcessor
   private boolean isCursorDone()
   {
     return cursorStopped || cursor.isDone();
+  }
+
+  /**
+   * Computes {@link #sharedTimeColumn}.
+   */
+  @Nullable
+  private static String getSharedTimeColumn(
+      @Nullable final VirtualColumn segmentGranularityVirtualColumn,
+      final VirtualColumns queryVirtualColumns
+  )
+  {
+    if (segmentGranularityVirtualColumn == null) {
+      return null;
+    }
+
+    final String timeColumn = Iterables.getOnlyElement(segmentGranularityVirtualColumn.requiredColumns());
+    final VirtualColumns.Node timeColumnNode = queryVirtualColumns.getNode(timeColumn);
+    return timeColumnNode != null && isDeterministicExpression(timeColumnNode) ? timeColumn : null;
+  }
+
+  /**
+   * Whether a virtual column, and all virtual columns that it depends on, are deterministic expressions.
+   * Returns false for all other types of virtual columns, because they do not tell whether they are deterministic.
+   */
+  private static boolean isDeterministicExpression(final VirtualColumns.Node node)
+  {
+    return node.getVirtualColumn() instanceof ExpressionVirtualColumn expressionVirtualColumn
+           && !expressionVirtualColumn.getParsedExpression().get().analyzeInputs().isNonDeterministic()
+           && node.getDependencies().stream().allMatch(ScanQueryFrameProcessor::isDeterministicExpression);
   }
 
   /**
