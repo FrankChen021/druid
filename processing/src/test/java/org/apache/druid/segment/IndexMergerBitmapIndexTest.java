@@ -32,7 +32,10 @@ import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.query.aggregation.AggregatorFactory;
 import org.apache.druid.query.aggregation.CountAggregatorFactory;
 import org.apache.druid.query.aggregation.LongSumAggregatorFactory;
+import org.apache.druid.query.filter.DimFilter;
+import org.apache.druid.query.filter.EqualityFilter;
 import org.apache.druid.segment.column.ColumnIndexSupplier;
+import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.StringUtf8DictionaryEncodedColumn;
 import org.apache.druid.segment.data.BitmapSerdeFactory;
 import org.apache.druid.segment.data.CompressionStrategy;
@@ -201,9 +204,15 @@ public class IndexMergerBitmapIndexTest extends InitializedNullHandlingTest
                               .withRollup(rollup)
                               .withProjections(
                                   Arrays.asList(
-                                      projection("by_a", "a"),
-                                      projection("by_b_a", "b", "a"),
-                                      projection("by_multi_value", "multiValue")
+                                      projection("by_a", null, "a"),
+                                      projection("by_b_a", null, "b", "a"),
+                                      projection("by_multi_value", null, "multiValue"),
+                                      projection(
+                                          "filtered",
+                                          new EqualityFilter("b", ColumnType.STRING, "b3", null),
+                                          "b",
+                                          "a"
+                                      )
                                   )
                               )
                               .build();
@@ -222,15 +231,23 @@ public class IndexMergerBitmapIndexTest extends InitializedNullHandlingTest
       hydrants.add(makeIncrementalIndex(schema, rows));
     }
 
-    assertSameBitmaps(
+    final QueryableIndex merged = assertSameBitmaps(
         hydrants,
         index -> List.of(
             index,
             index.getProjectionQueryableIndex("by_a"),
             index.getProjectionQueryableIndex("by_b_a"),
-            index.getProjectionQueryableIndex("by_multi_value")
+            index.getProjectionQueryableIndex("by_multi_value"),
+            index.getProjectionQueryableIndex("filtered")
         )
     );
+    // The dictionary of the base table is shared, so it has values without any rows.
+    final DictionaryEncodedStringValueIndex filtered =
+        bitmaps(merged.getProjectionQueryableIndex("filtered"), "b");
+    Assertions.assertEquals(10, filtered.getCardinality());
+    for (int dictId = 0; dictId < filtered.getCardinality(); dictId++) {
+      Assertions.assertEquals(!"b3".equals(filtered.getValue(dictId)), filtered.getBitmap(dictId).isEmpty());
+    }
   }
 
   @Test
@@ -447,9 +464,10 @@ public class IndexMergerBitmapIndexTest extends InitializedNullHandlingTest
     return index;
   }
 
-  private static AggregateProjectionSpec projection(String name, String... dimensions)
+  private static AggregateProjectionSpec projection(String name, @Nullable DimFilter filter, String... dimensions)
   {
     return AggregateProjectionSpec.builder(name)
+                                  .filter(filter)
                                   .groupingColumns(
                                       Arrays.stream(dimensions)
                                             .map(StringDimensionSchema::new)

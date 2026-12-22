@@ -51,7 +51,7 @@ public class WrappedRoaringBitmap implements MutableBitmap
 
   /**
    * Array used instead of {@link #writer} for up to {@link #MAX_ARRAY_SIZE} values that are added in ascending order.
-   * Saves memory and time vs. a full {@link RoaringBitmapWriter}.
+   * Saves time and usually memory vs. a full {@link RoaringBitmapWriter}.
    */
   @Nullable
   private int[] smallArray;

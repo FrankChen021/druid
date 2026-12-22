@@ -21,6 +21,8 @@ package org.apache.druid.collections.bitmap;
 
 import com.google.common.base.Function;
 import com.google.common.collect.Iterables;
+import org.apache.druid.segment.data.ObjectStrategy;
+import org.apache.druid.segment.data.RoaringBitmapSerdeFactory;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.roaringbitmap.IntIterator;
@@ -142,6 +144,12 @@ public class RoaringBitmapFactoryTest
     final ImmutableBitmap immutableBitmap = RoaringBitmapFactory.INSTANCE.makeImmutableBitmap(bitmap);
     Assertions.assertArrayEquals(expected.array(), immutableBitmap.toBytes());
     Assertions.assertArrayEquals(expected.array(), bitmap.toBytes());
+
+    // Segments store an empty bitmap as 0 bytes.
+    final ObjectStrategy<ImmutableBitmap> strategy = RoaringBitmapSerdeFactory.getInstance().getObjectStrategy();
+    final byte[] expectedInSegment = reference.isEmpty() ? new byte[0] : expected.array();
+    Assertions.assertArrayEquals(expectedInSegment, strategy.toBytes(immutableBitmap));
+    Assertions.assertArrayEquals(expectedInSegment, strategy.toBytes(bitmap));
 
     // The immutable bitmap must not change together with the mutable one.
     bitmap.add(values.length == 0 ? 0 : Arrays.stream(values).max().getAsInt() / 2);
