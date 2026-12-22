@@ -217,11 +217,26 @@ final class RemoteFrameReader implements RemoteResultReader
       );
     }
 
+    // The source must also return the planned types, even where values could be converted, such as DOUBLE to LONG.
+    // Not every operator is pushed down: a filter such as "n = 5 AND LOOKUP(s, 'names') = 'x'" runs on the target,
+    // because lookups belong to a cluster.
+    // MSQ applies it directly to the frames, so it would compare a DOUBLE 5.4 with 5 where the plan has a LONG n,
+    // and silently drop a row that it keeps when the value is converted first, as with JSON.
+    //
+    // Types can differ in these cases:
+    // - EXTEND declares an array with another element type than the source has.
+    //   The pushed-down SQL casts declared numeric columns to their types, but not arrays.
+    // - The source is another version of Druid, which gives an expression another type.
+    //
+    // The solution is a better pushdown rather than a conversion here.
+    // The source SQL should cast every output to its planned type, including arrays, and a filter should be split so
+    // that "n = 5" runs on the source and only the LOOKUP part runs on the target.
+    // Until then, fail rather than return different rows.
     final RowSignature.Builder builder = RowSignature.builder();
     for (int i = 0; i < names.size(); i++) {
       final ColumnType planned = plannedSignature.getColumnType(i).orElse(null);
       final ColumnType actual = parseType(types.get(i));
-      if (actual == null || planned == null || !isReadableAs(actual, planned)) {
+      if (actual == null || !actual.equals(planned)) {
         throw new RemoteSchemaException(
             "Remote Druid result has type[" + types.get(i) + "] for column[" + names.get(i) + "], but type["
             + planned + "] was planned"
@@ -241,23 +256,6 @@ final class RemoteFrameReader implements RemoteResultReader
     catch (RuntimeException e) {
       return null;
     }
-  }
-
-  /**
-   * Whether the target can convert values of type {@code actual} to {@code planned}. Versions of Druid can differ in
-   * the numeric types of results, but a complex value is only readable as its own type.
-   * Arrays are readable when their elements are, since frames are read without converting their values.
-   */
-  private static boolean isReadableAs(final ColumnType actual, final ColumnType planned)
-  {
-    if (actual.equals(planned) || (actual.isNumeric() && planned.isNumeric())) {
-      return true;
-    }
-    return actual.isArray()
-           && planned.isArray()
-           && actual.getElementType() != null
-           && planned.getElementType() != null
-           && isReadableAs((ColumnType) actual.getElementType(), (ColumnType) planned.getElementType());
   }
 
   private byte[] readFully(final int length) throws IOException

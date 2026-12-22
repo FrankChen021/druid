@@ -100,22 +100,16 @@ public class RemoteFrameSegmentTest
   public void testReadsRowsAcrossFrames() throws IOException
   {
     // Two rows per frame, and the filter skips every row of the second frame.
-    // The source returns DOUBLE for the planned LONG column, which selectors convert.
-    final RowSignature written = RowSignature.builder()
-                                             .add("__time", ColumnType.LONG)
-                                             .add("s", ColumnType.STRING)
-                                             .add("n", ColumnType.DOUBLE)
-                                             .build();
     response = RemoteFrameTestUtil.response(
         mapper,
-        written,
+        PLANNED,
         2,
         List.of(
-            new Object[]{1L, "a", 1.0},
-            new Object[]{2L, "b", 2.0},
-            new Object[]{3L, "skip", 3.0},
-            new Object[]{4L, "skip", 4.0},
-            new Object[]{5L, "é", 5.0}
+            new Object[]{1L, "a", 1L},
+            new Object[]{2L, "b", 2L},
+            new Object[]{3L, "skip", 3L},
+            new Object[]{4L, "skip", 4L},
+            new Object[]{5L, "é", 5L}
         )
     );
     final CursorBuildSpec spec =

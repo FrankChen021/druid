@@ -457,6 +457,30 @@ public class MSQRemoteInputSourceTest extends MSQTestBase
   }
 
   @Test
+  public void testFloatLiteral()
+  {
+    // The source must return the literal as FLOAT, as planned, although SQL has no FLOAT literals.
+    testIngestQuery()
+        .setSql(StringUtils.format(
+            """
+            INSERT INTO foo1
+            SELECT __time, CAST(5 AS FLOAT) AS f FROM %s
+            WHERE dim1 = 'abc'
+            PARTITIONED BY DAY
+            """,
+            remote("")
+        ))
+        .setQueryContext(DEFAULT_MSQ_CONTEXT)
+        .setExpectedDataSource("foo1")
+        .setExpectedRowSignature(
+            RowSignature.builder().add("__time", ColumnType.LONG).add("f", ColumnType.FLOAT).build()
+        )
+        .setExpectedResultRows(List.<Object[]>of(new Object[]{DateTimes.of("2001-01-03").getMillis(), 5.0f}))
+        .verifyResults();
+    Assertions.assertTrue(sourceSql(0).contains("AS FLOAT)"), sourceSql(0));
+  }
+
+  @Test
   public void testDateAndTimestampOutputsInTargetTimeZone()
   {
     // The source returns DATE and TIMESTAMP outputs as epoch milliseconds, evaluated in the target's time zone.

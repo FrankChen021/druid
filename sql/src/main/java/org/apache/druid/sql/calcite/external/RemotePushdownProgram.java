@@ -33,6 +33,7 @@ import org.apache.calcite.plan.hep.HepPlanner;
 import org.apache.calcite.plan.hep.HepProgram;
 import org.apache.calcite.plan.hep.HepProgramBuilder;
 import org.apache.calcite.prepare.RelOptTableImpl;
+import org.apache.calcite.rel.RelHomogeneousShuttle;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.RelShuttleImpl;
 import org.apache.calcite.rel.core.Aggregate;
@@ -988,7 +989,7 @@ public class RemotePushdownProgram implements Program
    */
   static String toSql(final RelNode source, final RelDataType tableRowType)
   {
-    final SqlNode sqlNode = new RelToSqlConverter(DIALECT).visitRoot(source).asStatement();
+    final SqlNode sqlNode = new RelToSqlConverter(DIALECT).visitRoot(withTypedFloatLiterals(source)).asStatement();
     final SqlNode expanded = sqlNode.accept(new SqlShuttle()
     {
       @Override
@@ -1032,6 +1033,34 @@ public class RemotePushdownProgram implements Program
       }
     });
     return expanded.toSqlString(DIALECT).getSql();
+  }
+
+  /**
+   * Casts {@code FLOAT} literals to their type.
+   * They are printed like {@code DOUBLE} literals, such as {@code 5E0}, so the source would return another type than the
+   * planned one, which the reader of frames rejects.
+   */
+  private static RelNode withTypedFloatLiterals(final RelNode source)
+  {
+    final RexBuilder rexBuilder = source.getCluster().getRexBuilder();
+    final RexShuttle castFloats = new RexShuttle()
+    {
+      @Override
+      public RexNode visitLiteral(final RexLiteral literal)
+      {
+        return !literal.isNull() && ColumnType.FLOAT.equals(Calcites.getColumnTypeForRelDataType(literal.getType()))
+               ? rexBuilder.makeAbstractCast(literal.getType(), literal, false)
+               : literal;
+      }
+    };
+    return source.accept(new RelHomogeneousShuttle()
+    {
+      @Override
+      public RelNode visit(final RelNode node)
+      {
+        return super.visit(node).accept(castFloats);
+      }
+    });
   }
 
   /**

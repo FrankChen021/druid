@@ -881,6 +881,8 @@ Column types depend on how the schema is given:
 - Complex columns, such as sketches and nested columns, are declared with their type name, for example
   `EXTEND (__time BIGINT, users TYPE('COMPLEX<HLLSketch>'), attributes TYPE('COMPLEX<json>'))`.
   A declared complex type must be the source column's own type, and requires `transferFormat => 'frames'`.
+- With `transferFormat => 'frames'`, a declared array must have the element type of the source column.
+  For example, a `DOUBLE ARRAY` column cannot read an `ARRAY<LONG>` column.
 
 |Parameter|Description|Required|
 |---------|-----------|--------|
