@@ -55,11 +55,15 @@ public class MapInputRowParser
       Map<String, Object> theMap
   ) throws ParseException
   {
-    final List<String> dimensionsToUse = findDimensions(
-        timestampSpec,
-        dimensionsSpec,
-        theMap == null ? Collections.emptySet() : theMap.keySet()
-    );
+    // Some maps compute their keys on demand, so do not ask for the keys when they cannot change the dimensions.
+    final List<String> dimensionsToUse =
+        dimensionsSpec.hasFixedDimensions()
+        ? dimensionsSpec.getDimensionNames()
+        : findDimensions(
+            timestampSpec,
+            dimensionsSpec,
+            theMap == null ? Collections.emptySet() : theMap.keySet()
+        );
 
     return parse(timestampSpec, dimensionsToUse, theMap);
   }
