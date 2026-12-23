@@ -223,7 +223,13 @@ public class IndexMergerV10 extends IndexMergerBase
       final String section = "build columns";
       progress.startSection(section);
       v10Smoosher.startFileBundle(Projections.BASE_TABLE_PROJECTION_NAME);
-      makeTimeColumn(v10Smoosher, progress, mergedColumns.timeWriter, indexSpec, basePrefix + ColumnHolder.TIME_COLUMN_NAME);
+      makeTimeColumn(
+          v10Smoosher,
+          progress,
+          mergedColumns.timeWriter,
+          indexSpec,
+          basePrefix + ColumnHolder.TIME_COLUMN_NAME
+      );
       makeMetricsColumns(
           v10Smoosher,
           progress,

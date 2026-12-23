@@ -27,6 +27,7 @@ import org.apache.druid.data.input.impl.DimensionsSpec;
 import org.apache.druid.data.input.impl.DoubleDimensionSchema;
 import org.apache.druid.data.input.impl.FloatDimensionSchema;
 import org.apache.druid.data.input.impl.LongDimensionSchema;
+import org.apache.druid.data.input.impl.NewSpatialDimensionSchema;
 import org.apache.druid.data.input.impl.StringDimensionSchema;
 import org.apache.druid.jackson.AggregatorsModule;
 import org.apache.druid.java.util.common.DateTimes;
@@ -159,6 +160,7 @@ class RandomIncrementalIndexes
             new StringDimensionSchema("noBitmap", null, false),
             new StringDimensionSchema("nulls"),
             new StringDimensionSchema("missing"),
+            new NewSpatialDimensionSchema("spatial", List.of("spatialX", "spatialY")),
             new LongDimensionSchema("long"),
             new FloatDimensionSchema("float"),
             new DoubleDimensionSchema("double")
@@ -219,6 +221,7 @@ class RandomIncrementalIndexes
       event.put("sometimesMulti", i % 100 == 99 ? makeMultiValue(cardinality) : "value" + random.nextInt(cardinality));
       event.put("noBitmap", nullOr(5, "value" + random.nextInt(cardinality)));
       event.put("nulls", null);
+      event.put("spatial", nullOr(5, random.nextInt(cardinality) + ".5," + random.nextInt(cardinality) + ".25"));
       event.put("long", nullOr(5, random.nextInt(cardinality)));
       event.put("float", nullOr(5, random.nextInt(cardinality) + 0.5f));
       event.put("double", nullOr(5, random.nextInt(cardinality) + 0.25));

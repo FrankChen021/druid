@@ -22,6 +22,7 @@ package org.apache.druid.java.util.common.concurrent;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Throwables;
 import com.google.common.util.concurrent.Uninterruptibles;
+import org.apache.druid.java.util.common.logger.Logger;
 import org.apache.druid.utils.JvmUtils;
 
 import javax.annotation.Nullable;
@@ -42,6 +43,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public class HelperThreadPool
 {
+  private static final Logger log = new Logger(HelperThreadPool.class);
+
   private static final int MAX_THREADS = 4;
   private static final long KEEP_ALIVE_SECONDS = 10;
 
@@ -115,7 +118,13 @@ public class HelperThreadPool
   {
     final Task<T> task = new Task<>(callable);
     if (executor != null) {
-      executor.execute(task.helperRunnable);
+      try {
+        executor.execute(task.helperRunnable);
+      }
+      catch (OutOfMemoryError e) {
+        // The calling thread can still run the task.
+        log.warn(e, "Could not start a helper thread");
+      }
     }
     return task;
   }
@@ -170,8 +179,9 @@ public class HelperThreadPool
     }
 
     /**
-     * Makes sure that the task does not run any more. If a helper thread has already started it, waits until it has ended,
-     * also if the calling thread is interrupted. The helper thread is not interrupted,
+     * Makes sure that the task does not run any more.
+     * If a helper thread has already started it, waits until it has ended, also if the calling thread is interrupted.
+     * The helper thread is not interrupted,
      * so a task that takes long must check on its own whether it should stop.
      */
     public void cancel()

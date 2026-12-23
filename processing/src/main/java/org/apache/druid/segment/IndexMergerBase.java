@@ -530,8 +530,8 @@ public abstract class IndexMergerBase implements IndexMerger
     final Map<String, DimensionMergerV9> mergersMap = Maps.newHashMapWithExpectedSize(mergedDimensions.size());
     final List<DimensionMergerV9> mergers = new ArrayList<>();
     for (int i = 0; i < mergedDimensions.size(); i++) {
-      DimensionHandler handler = handlers.get(mergedDimensions.get(i));
-      DimensionMergerV9 merger = handler.makeMerger(
+      final DimensionHandler handler = handlers.get(mergedDimensions.get(i));
+      final DimensionMergerV9 merger = handler.makeMerger(
           outputPrefix + mergedDimensions.get(i),
           indexSpec,
           taskRunner == null ? segmentWriteOutMedium : segmentWriteOutMedium.makeChildWriteOutMedium(),
@@ -634,7 +634,8 @@ public abstract class IndexMergerBase implements IndexMerger
 
   /**
    * Whether {@link #mergeColumns} can write each column independently of the others.
-   * This is the case for dimensions of the basic types and all metrics, if all adapters support it.
+   * This is the case for all metrics and for dimensions of the basic types, including spatial dimensions,
+   * if all adapters support it.
    */
   @VisibleForTesting
   protected boolean canMergeColumnwise(List<IndexableAdapter> adapters, Collection<DimensionHandler> handlers)
@@ -680,16 +681,17 @@ public abstract class IndexMergerBase implements IndexMerger
         taskRunner
     );
     if (adapters.size() > 1 || rollupMetricAggs != null) {
-      try (final MergingRowIterator rowIterator = (MergingRowIterator) makeMergedTimeAndDimsIterator(
-          adapters,
-          adapter -> ((ColumnarIndexableAdapter) adapter).getRowsForOrdering(),
-          mergedDimensionsWithTime,
-          mergedMetrics,
-          MergingRowIterator::new,
-          handlers,
-          mergers
-      )) {
-        rowMerger.setRowOrder(rowIterator, rollupMetricAggs != null);
+      try (Closer closer = Closer.create()) {
+        final TimeAndDimsIterator rowIterator = makeMergedTimeAndDimsIterator(
+            adapters,
+            adapter -> closer.register(((ColumnarIndexableAdapter) adapter).getRowsForOrdering()),
+            mergedDimensionsWithTime,
+            mergedMetrics,
+            MergingRowIterator::new,
+            handlers,
+            mergers
+        );
+        rowMerger.setRowOrder((MergingRowIterator) rowIterator, rollupMetricAggs != null);
       }
     }
     log.debug("Completed row order in %,d millis.", System.currentTimeMillis() - startTime);

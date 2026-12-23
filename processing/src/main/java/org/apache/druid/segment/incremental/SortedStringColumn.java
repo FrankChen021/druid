@@ -41,7 +41,8 @@ import java.util.Arrays;
  * The values of a string dimension for {@link IncrementalIndexAdapter}, in arrays with the order of the persisted rows.
  *
  * First all rows are set. The conversion to ids of the sorted dictionary happens when the values are first read,
- * so that it is done by the thread that writes the column.
+ * so that it is done by the thread that writes the column. The converted ids are released after the rows of the last id
+ * were read, which is the last step of writing a column. They are made again if they are still needed after that.
  */
 class SortedStringColumn
 {
@@ -53,10 +54,9 @@ class SortedStringColumn
   private final StringDimensionIndexer indexer;
 
   /**
-   * Ids of the unsorted dictionary for each row, null if the row has no value. Only used until {@link #ids} is set.
+   * Ids of the unsorted dictionary for each row, null if the row has no value.
    */
-  @Nullable
-  private int[][] unsortedIds;
+  private final int[][] unsortedIds;
 
   /**
    * Ids of the sorted dictionary for all rows, one row after the other.
@@ -75,7 +75,9 @@ class SortedStringColumn
    */
   @Nullable
   private int[] rowsById;
+  @Nullable
   private int[] rowStarts;
+  @Nullable
   private int[] rowStops;
 
   SortedStringColumn(StringDimensionIndexer indexer, int numRows)
@@ -98,6 +100,8 @@ class SortedStringColumn
   DimensionSelector makeSelector(ReadableOffset rowOffset)
   {
     makeIds();
+    final int[] ids = this.ids;
+    final int[] rowEnds = this.rowEnds;
     if (rowEnds == null) {
       final SingleIndexedInt row = new SingleIndexedInt();
       return new RowSelector()
@@ -136,12 +140,21 @@ class SortedStringColumn
    */
   BitmapValues getBitmapValues(int sortedId)
   {
-    makeRowsById();
-    if (sortedId < 0 || sortedId >= rowStops.length) {
+    final int cardinality = indexer.getCardinality();
+    if (sortedId < 0 || sortedId >= cardinality) {
       return BitmapValues.EMPTY;
     }
+    makeRowsById();
+    final int[] rowsById = this.rowsById;
     final int start = rowStarts[sortedId];
     final int size = rowStops[sortedId] - start;
+    if (sortedId == cardinality - 1) {
+      ids = null;
+      rowEnds = null;
+      this.rowsById = null;
+      rowStarts = null;
+      rowStops = null;
+    }
     return new BitmapValues()
     {
       @Override
@@ -193,7 +206,6 @@ class SortedStringColumn
         ids[row] = unsortedRowIds == null || unsortedRowIds.length == 0 ? NO_ID : sortedIds[unsortedRowIds[0]];
       }
     }
-    unsortedIds = null;
   }
 
   /**

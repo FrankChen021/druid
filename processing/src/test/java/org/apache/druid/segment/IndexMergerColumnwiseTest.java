@@ -72,6 +72,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -292,11 +293,20 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
   @Test
   public void testFailureOfOneColumn() throws IOException
   {
-    for (String failingColumn : List.of("dim1", "dim2", "sum", "__time")) {
-      final RuntimeException failure = new RuntimeException("test");
+    final Map<String, Integer> failingReads = Map.of(
+        "dim1", 1500,
+        "dim2", 1500,
+        "sum", 1500,
+        "__time", 1500,
+        "dictionary of dim1", 0,
+        "bitmaps of dim2", 50,
+        "row order of adapter 1", 0
+    );
+    for (Map.Entry<String, Integer> failingRead : failingReads.entrySet()) {
+      final RuntimeException failure = new RuntimeException(failingRead.getKey());
       final List<IndexableAdapter> adapters = makeAdapters(
-          (columnName, row) -> {
-            if (failingColumn.equals(columnName) && row == 1500) {
+          (name, position) -> {
+            if (failingRead.getKey().equals(name) && failingRead.getValue() == position) {
               throw failure;
             }
           }
@@ -304,10 +314,14 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
       final File outDir = temporaryFolder.newFolder();
       final RuntimeException e = Assertions.assertThrows(
           RuntimeException.class,
-          () -> merge(new TestMergerV9(true, HELPER_THREAD_POOL, TmpFileSegmentWriteOutMediumFactory.instance()), adapters, outDir)
+          () -> merge(
+              new TestMergerV9(true, HELPER_THREAD_POOL, TmpFileSegmentWriteOutMediumFactory.instance()),
+              adapters,
+              outDir
+          )
       );
       Assertions.assertSame(failure, e);
-      assertNothingLeft(outDir);
+      assertNothingLeft(outDir, adapters);
     }
   }
 
@@ -325,15 +339,22 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
     final File outDir = temporaryFolder.newFolder();
     final RuntimeException e = Assertions.assertThrows(
         RuntimeException.class,
-        () -> merge(new TestMergerV9(true, HELPER_THREAD_POOL, OnHeapMemorySegmentWriteOutMediumFactory.instance()), adapters, outDir)
+        () -> merge(
+            new TestMergerV9(true, HELPER_THREAD_POOL, OnHeapMemorySegmentWriteOutMediumFactory.instance()),
+            adapters,
+            outDir
+        )
     );
     Assertions.assertTrue(Thread.interrupted());
     Assertions.assertInstanceOf(InterruptedException.class, e.getCause());
-    assertNothingLeft(outDir);
+    assertNothingLeft(outDir, adapters);
   }
 
-  private static void assertNothingLeft(File outDir) throws IOException
+  private static void assertNothingLeft(File outDir, List<IndexableAdapter> adapters) throws IOException
   {
+    for (IndexableAdapter adapter : adapters) {
+      Assertions.assertEquals(0, ((ListeningAdapter) adapter).numOpenResources.get());
+    }
     // No helper thread still writes a column.
     Assertions.assertFalse(
         Thread.getAllStackTraces()
@@ -397,6 +418,7 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
       }
       adapters.add(
           new ListeningAdapter(
+              "adapter " + i,
               new IncrementalIndexAdapter(
                   index.getInterval(),
                   index,
@@ -411,26 +433,52 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
 
   interface ReadListener
   {
-    void onRead(String columnName, int row);
+    void onRead(String name, int position);
   }
 
   /**
-   * Calls a listener each time a row of a column is read.
+   * Calls a listener each time a row of a column, the rows of an id, a dictionary or the row order is read.
    */
   private static class ListeningAdapter implements ColumnarIndexableAdapter
   {
+    private final String adapterName;
     private final ColumnarIndexableAdapter delegate;
     private final ReadListener readListener;
+    private final AtomicInteger numOpenResources = new AtomicInteger();
 
-    ListeningAdapter(ColumnarIndexableAdapter delegate, ReadListener readListener)
+    ListeningAdapter(String adapterName, ColumnarIndexableAdapter delegate, ReadListener readListener)
     {
+      this.adapterName = adapterName;
       this.delegate = delegate;
       this.readListener = readListener;
     }
 
     @Override
+    public TransformableRowIterator getRowsForOrdering()
+    {
+      readListener.onRead("row order of " + adapterName, 0);
+      numOpenResources.incrementAndGet();
+      return new ForwardingRowIterator(delegate.getRowsForOrdering())
+      {
+        private boolean closed;
+
+        @Override
+        public void close()
+        {
+          if (!closed) {
+            closed = true;
+            numOpenResources.decrementAndGet();
+          }
+          super.close();
+        }
+      };
+    }
+
+    @Override
     public ColumnValueSelector<?> makeColumnSelector(String columnName, ReadableOffset rowOffset, Closer closer)
     {
+      numOpenResources.incrementAndGet();
+      closer.register(numOpenResources::decrementAndGet);
       return delegate.makeColumnSelector(
           columnName,
           new ReadableOffset()
@@ -480,6 +528,7 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
     @Override
     public <T extends Comparable<? super T>> CloseableIndexed<T> getDimValueLookup(String dimension)
     {
+      readListener.onRead("dictionary of " + dimension, 0);
       return delegate.getDimValueLookup(dimension);
     }
 
@@ -511,6 +560,7 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
     @Override
     public BitmapValues getBitmapValues(String dimension, int dictId)
     {
+      readListener.onRead("bitmaps of " + dimension, dictId);
       return delegate.getBitmapValues(dimension, dictId);
     }
 
