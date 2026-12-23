@@ -84,8 +84,8 @@ public abstract class IndexMergerBase implements IndexMerger
 {
   /**
    * Handlers of dimensions that {@link #mergeColumns} can write independently of other columns.
-   * Their mergers must leave it to {@link #mergeColumns} to close the {@link SegmentWriteOutMedium},
-   * because closing the one of a column can delete the files of the others.
+   * Their mergers must not close a {@link SegmentWriteOutMedium}, not even a child that they have made,
+   * because the children of all columns can share a directory, which is deleted when the first of them is closed.
    */
   private static final Set<Class<?>> COLUMNWISE_DIMENSION_HANDLERS = ImmutableSet.of(
       StringDimensionHandler.class,
