@@ -19,6 +19,7 @@
 
 package org.apache.druid.segment;
 
+import com.google.errorprone.annotations.MustBeClosed;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.ints.IntIterator;
 import it.unimi.dsi.fastutil.ints.IntList;
@@ -528,6 +529,7 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
       return delegate.getMetricNames();
     }
 
+    @MustBeClosed
     @Nullable
     @Override
     public <T extends Comparable<? super T>> CloseableIndexed<T> getDimValueLookup(String dimension)
