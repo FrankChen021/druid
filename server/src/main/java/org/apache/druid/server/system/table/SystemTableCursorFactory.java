@@ -27,6 +27,7 @@ import org.apache.druid.java.util.common.io.Closer;
 import org.apache.druid.math.expr.ExprEval;
 import org.apache.druid.math.expr.ExpressionType;
 import org.apache.druid.query.OrderBy;
+import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.SystemTableAccess;
 import org.apache.druid.query.filter.Filter;
 import org.apache.druid.segment.Cursor;
@@ -84,6 +85,7 @@ public class SystemTableCursorFactory implements ResidentCursorFactory
   private final RowSignature rowSignature;
   private final Set<String> authorizationColumns;
   private final SystemTableAccess access;
+  private final QueryContext queryContext;
   private final RowAdapter<Object[]> rowAdapter;
   private final RowBasedCursorFactory<Object[]> capabilitiesCursorFactory;
 
@@ -97,10 +99,26 @@ public class SystemTableCursorFactory implements ResidentCursorFactory
       final SystemTableAccess access
   )
   {
+    this(dataProvider, rowSignature, authorizationColumns, access, QueryContext.empty());
+  }
+
+  /**
+   * @param authorizationColumns columns that the access reads, which are read whatever columns the query reads
+   * @param queryContext         context of the query that reads the table, for cursors whose build spec has none
+   */
+  public SystemTableCursorFactory(
+      final SystemTableDataProvider dataProvider,
+      final RowSignature rowSignature,
+      final Set<String> authorizationColumns,
+      final SystemTableAccess access,
+      final QueryContext queryContext
+  )
+  {
     this.dataProvider = dataProvider;
     this.rowSignature = rowSignature;
     this.authorizationColumns = authorizationColumns;
     this.access = access;
+    this.queryContext = queryContext;
     this.rowAdapter = columnName -> {
       final int columnNumber = rowSignature.indexOf(columnName);
       return columnNumber >= 0 ? row -> row[columnNumber] : row -> null;
@@ -124,6 +142,8 @@ public class SystemTableCursorFactory implements ResidentCursorFactory
         unmaskedColumns(rowSignature, spec.getPhysicalColumns(), access),
         authorizationColumns
     );
+    // Window queries read through cursors whose build spec has no context, so the factory's context fills it in.
+    final QueryContext context = queryContext.override(spec.getQueryContext());
     final Closer closer = Closer.create();
     // Each kind of cursor asks the provider for its own row groups, only once the cursor is made.
     return new CursorHolder()
@@ -132,7 +152,7 @@ public class SystemTableCursorFactory implements ResidentCursorFactory
       public Cursor asCursor()
       {
         final Iterable<Object[]> rows = SystemTableRowGroup.toRows(
-            dataProvider.getRowGroups(pushdownFilters, columns, ROW_GROUP_SIZE),
+            dataProvider.getRowGroups(pushdownFilters, columns, ROW_GROUP_SIZE, context),
             columns
         );
         final CursorHolder rowCursorHolder = closer.register(
@@ -157,7 +177,7 @@ public class SystemTableCursorFactory implements ResidentCursorFactory
         final int vectorSize = spec.getQueryContext().getVectorSize();
         return closer.register(
             new SystemTableVectorCursor(
-                () -> dataProvider.getRowGroups(pushdownFilters, columns, vectorSize).iterator(),
+                () -> dataProvider.getRowGroups(pushdownFilters, columns, vectorSize, context).iterator(),
                 access,
                 authorizationColumns,
                 columns,
