@@ -24,6 +24,8 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import org.apache.druid.java.util.common.IAE;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.java.util.common.logger.Logger;
+import org.apache.druid.metadata.DefaultPasswordProvider;
+import org.apache.druid.metadata.PasswordProvider;
 import org.joda.time.Duration;
 
 import javax.annotation.Nullable;
@@ -107,7 +109,7 @@ public class ConsulDiscoveryConfig
   )
   {
     this.connection = connection == null ? new ConnectionConfig(null, null, null, null, null, null, null) : connection;
-    this.auth = auth == null ? new AuthConfig(null, null, null, null) : auth;
+    this.auth = auth == null ? new AuthConfig((String) null, null, null, null) : auth;
     this.service = service;
     this.leader = leader;
     this.watch = watch == null ? new WatchConfig(null, null, null, null) : watch;
@@ -351,18 +353,36 @@ public class ConsulDiscoveryConfig
   public static class AuthConfig
   {
     @Nullable
-    private final String aclToken;
+    private final PasswordProvider aclToken;
     @Nullable
     private final String basicAuthUser;
     @Nullable
-    private final String basicAuthPassword;
+    private final PasswordProvider basicAuthPassword;
     private final boolean allowBasicAuthOverHttp;
 
-    @JsonCreator
     public AuthConfig(
-        @JsonProperty("aclToken") @Nullable String aclToken,
+        @Nullable String aclToken,
+        @Nullable String basicAuthUser,
+        @Nullable String basicAuthPassword,
+        @Nullable Boolean allowBasicAuthOverHttp
+    )
+    {
+      this(
+          aclToken == null ? null : new DefaultPasswordProvider(aclToken),
+          basicAuthUser,
+          basicAuthPassword == null ? null : new DefaultPasswordProvider(basicAuthPassword),
+          allowBasicAuthOverHttp
+      );
+    }
+
+    /**
+     * Reads the configuration, whose secrets may be given by any {@link PasswordProvider}.
+     */
+    @JsonCreator
+    private AuthConfig(
+        @JsonProperty("aclToken") @Nullable PasswordProvider aclToken,
         @JsonProperty("basicAuthUser") @Nullable String basicAuthUser,
-        @JsonProperty("basicAuthPassword") @Nullable String basicAuthPassword,
+        @JsonProperty("basicAuthPassword") @Nullable PasswordProvider basicAuthPassword,
         @JsonProperty("allowBasicAuthOverHttp") @Nullable Boolean allowBasicAuthOverHttp
     )
     {
@@ -376,7 +396,7 @@ public class ConsulDiscoveryConfig
     @Nullable
     public String getAclToken()
     {
-      return aclToken;
+      return aclToken == null ? null : aclToken.getPassword();
     }
 
     @JsonProperty
@@ -390,7 +410,7 @@ public class ConsulDiscoveryConfig
     @Nullable
     public String getBasicAuthPassword()
     {
-      return basicAuthPassword;
+      return basicAuthPassword == null ? null : basicAuthPassword.getPassword();
     }
 
     @JsonProperty
@@ -410,23 +430,23 @@ public class ConsulDiscoveryConfig
       }
       AuthConfig that = (AuthConfig) o;
       return allowBasicAuthOverHttp == that.getAllowBasicAuthOverHttp() &&
-             Objects.equals(aclToken, that.getAclToken()) &&
+             Objects.equals(getAclToken(), that.getAclToken()) &&
              Objects.equals(basicAuthUser, that.getBasicAuthUser()) &&
-             Objects.equals(basicAuthPassword, that.getBasicAuthPassword());
+             Objects.equals(getBasicAuthPassword(), that.getBasicAuthPassword());
     }
 
     @Override
     public int hashCode()
     {
-      return Objects.hash(aclToken, basicAuthUser, basicAuthPassword, allowBasicAuthOverHttp);
+      return Objects.hash(getAclToken(), basicAuthUser, getBasicAuthPassword(), allowBasicAuthOverHttp);
     }
 
     @Override
     public String toString()
     {
-      return "AuthConfig{aclToken=" + mask(aclToken) +
+      return "AuthConfig{aclToken=" + mask(getAclToken()) +
              ", basicAuthUser=" + mask(basicAuthUser) +
-             ", basicAuthPassword=" + mask(basicAuthPassword) +
+             ", basicAuthPassword=" + mask(getBasicAuthPassword()) +
              ", allowBasicAuthOverHttp=" + allowBasicAuthOverHttp + '}';
     }
 

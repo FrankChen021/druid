@@ -37,6 +37,6 @@ To use this Apache Druid extension, [include](../../configuration/extensions.md#
 |`druid.storage.basePath`||Rackspace Cloud Files base path to use in the container.|Must be set.|
 |`druid.storage.operationMaxRetries`||Number of tries before cancel a Rackspace operation.|10|
 |`druid.cloudfiles.userName`||Rackspace Cloud username|Must be set.|
-|`druid.cloudfiles.apiKey`||Rackspace Cloud API key.|Must be set.|
+|`druid.cloudfiles.apiKey`||Rackspace Cloud API key, as a [Password Provider](../../operations/password-provider.md) or String.|Must be set.|
 |`druid.cloudfiles.provider`|rackspace-cloudfiles-us,rackspace-cloudfiles-uk|Name of the provider depending on the region.|Must be set.|
 |`druid.cloudfiles.useServiceNet`|true,false|Whether to use the internal service net.|true|

@@ -97,13 +97,19 @@ class SystemTableVectorCursor implements VectorCursor, Closeable
   /**
    * Whether the query can read the table through this cursor: it has no filter, reads the whole table's interval, and
    * every column of the table, virtual column and aggregator it reads can be vectorized.
+   * Only the columns the query reads are checked, so a column that cannot be vectorized, such as a JSON column, does not
+   * stop queries that do not read it from being vectorized.
    */
   static boolean canVectorize(final CursorBuildSpec spec, final RowSignature signature)
   {
     if (spec.getFilter() != null || !Intervals.ETERNITY.equals(spec.getInterval())) {
       return false;
     }
+    final Set<String> physicalColumns = spec.getPhysicalColumns();
     for (int column = 0; column < signature.size(); column++) {
+      if (physicalColumns != null && !physicalColumns.contains(signature.getColumnName(column))) {
+        continue;
+      }
       final ColumnType type = signature.getColumnType(column).orElse(null);
       if (!ColumnType.LONG.equals(type) && !ColumnType.STRING.equals(type)) {
         return false;

@@ -21,6 +21,8 @@ package org.apache.druid.storage.azure;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.constraints.Min;
+import org.apache.druid.metadata.DefaultPasswordProvider;
+import org.apache.druid.metadata.PasswordProvider;
 
 import javax.annotation.Nullable;
 
@@ -42,7 +44,7 @@ public class AzureAccountConfig
   private String endpointSuffix = null;
 
   @JsonProperty
-  private String key;
+  private PasswordProvider key;
 
   @JsonProperty
   private String managedIdentityClientId;
@@ -55,7 +57,7 @@ public class AzureAccountConfig
   private String protocol = "https";
 
   @JsonProperty
-  private String sharedAccessStorageToken;
+  private PasswordProvider sharedAccessStorageToken;
 
   @JsonProperty
   private String storageAccountEndpointSuffix = AzureUtils.AZURE_STORAGE_HOST_ADDRESS;
@@ -87,12 +89,12 @@ public class AzureAccountConfig
 
   public String getKey()
   {
-    return key;
+    return key == null ? null : key.getPassword();
   }
 
   public void setKey(String key)
   {
-    this.key = key;
+    this.key = key == null ? null : new DefaultPasswordProvider(key);
   }
 
   public String getManagedIdentityClientId()
@@ -127,12 +129,12 @@ public class AzureAccountConfig
 
   public String getSharedAccessStorageToken()
   {
-    return sharedAccessStorageToken;
+    return sharedAccessStorageToken == null ? null : sharedAccessStorageToken.getPassword();
   }
 
   public void setSharedAccessStorageToken(String sharedAccessStorageToken)
   {
-    this.sharedAccessStorageToken = sharedAccessStorageToken;
+    this.sharedAccessStorageToken = sharedAccessStorageToken == null ? null : new DefaultPasswordProvider(sharedAccessStorageToken);
   }
 
   public String getStorageAccountEndpointSuffix()

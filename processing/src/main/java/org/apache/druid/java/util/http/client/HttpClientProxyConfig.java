@@ -22,6 +22,8 @@ package org.apache.druid.java.util.http.client;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import org.apache.druid.metadata.DefaultPasswordProvider;
+import org.apache.druid.metadata.PasswordProvider;
 
 public class HttpClientProxyConfig
 {
@@ -37,7 +39,7 @@ public class HttpClientProxyConfig
   private String user;
 
   @JsonProperty("password")
-  private String password;
+  private PasswordProvider password;
 
   @SuppressWarnings("unused")
   public HttpClientProxyConfig()
@@ -49,7 +51,7 @@ public class HttpClientProxyConfig
     this.host = host;
     this.port = port;
     this.user = user;
-    this.password = password;
+    this.password = password == null ? null : new DefaultPasswordProvider(password);
   }
 
   public String getHost()
@@ -69,7 +71,7 @@ public class HttpClientProxyConfig
 
   public String getPassword()
   {
-    return password;
+    return password == null ? null : password.getPassword();
   }
 
   @SuppressWarnings("VariableNotUsedInsideIf")

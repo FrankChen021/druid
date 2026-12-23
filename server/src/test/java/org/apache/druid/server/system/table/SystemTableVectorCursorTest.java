@@ -90,6 +90,38 @@ public class SystemTableVectorCursorTest
   }
 
   /**
+   * A JSON column cannot be read by this cursor, but it stops only the queries that read it from vectorizing.
+   */
+  @Test
+  public void testJsonColumnStopsVectorizingOnlyQueriesThatReadIt()
+  {
+    final RowSignature signature = RowSignature.builder()
+                                               .add("size", ColumnType.LONG)
+                                               .add("details", ColumnType.NESTED_DATA)
+                                               .build();
+    final SystemTableCursorFactory factory = new SystemTableCursorFactory(
+        (filters, columns, maxRows) -> SystemTableRowGroup.fromRows(
+            List.<Object[]>of(new Object[]{1L, Map.of("a", 1)}),
+            columns,
+            maxRows
+        ),
+        signature,
+        Set.of(),
+        SystemTableAccess.ALL_ROWS
+    );
+    try (CursorHolder holder = factory.makeCursorHolder(spec(4, Set.of("size")))) {
+      Assertions.assertTrue(holder.canVectorize());
+    }
+    try (CursorHolder holder = factory.makeCursorHolder(spec(4, Set.of("size", "details")))) {
+      Assertions.assertFalse(holder.canVectorize());
+    }
+    // A query that does not list the columns it reads may read all of them.
+    try (CursorHolder holder = factory.makeCursorHolder(spec(4, null))) {
+      Assertions.assertFalse(holder.canVectorize());
+    }
+  }
+
+  /**
    * The cursor reads only the rows the caller may read, and reads numbers and nulls of long columns.
    * Each batch is one of the provider's row groups, of at most the query's vector size, without the rows the caller may
    * not read.

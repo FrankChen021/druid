@@ -44,13 +44,13 @@ All the configuration parameters for the influxdb emitter are under `druid.emitt
 |`druid.emitter.influxdb.protocol`|The protocol used to send metrics to InfluxDB. One of http/https|No|http|
 |`druid.emitter.influxdb.trustStorePath`|The path to the trustStore to be used for https|No|none|
 |`druid.emitter.influxdb.trustStoreType`|The trustStore type to be used for https|No|`jks`|
-|`druid.emitter.influxdb.trustStorePassword`|The trustStore password to be used for https|No|none|
+|`druid.emitter.influxdb.trustStorePassword`|The trustStore password to be used for https, as a [Password Provider](../../operations/password-provider.md) or String|No|none|
 |`druid.emitter.influxdb.databaseName`|The name of the database in InfluxDB.|Yes|N/A|
 |`druid.emitter.influxdb.maxQueueSize`|The size of the queue that holds events.|No|Integer.MAX_VALUE(=2^31-1)|
 |`druid.emitter.influxdb.flushPeriod`|How often (in milliseconds) the events queue is parsed into Line Protocol and POSTed to InfluxDB.|No|60000|
 |`druid.emitter.influxdb.flushDelay`|How long (in milliseconds) the scheduled method will wait until it first runs.|No|60000|
 |`druid.emitter.influxdb.influxdbUserName`|The username for authenticating with the InfluxDB database.|Yes|N/A|
-|`druid.emitter.influxdb.influxdbPassword`|The password of the database authorized user|Yes|N/A|
+|`druid.emitter.influxdb.influxdbPassword`|The password of the database authorized user, as a [Password Provider](../../operations/password-provider.md) or String|Yes|N/A|
 |`druid.emitter.influxdb.dimensionWhitelist`|A whitelist of metric dimensions to include as tags|No|`["dataSource","type","numMetrics","numDimensions","threshold","dimension","taskType","taskStatus","tier"]`|
 
 ## InfluxDB Line Protocol

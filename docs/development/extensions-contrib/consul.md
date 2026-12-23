@@ -78,9 +78,9 @@ druid.indexer.selector.type=consul
 | `druid.discovery.consul.service.healthCheckInterval` | ISO8601 Duration | Update interval for Consul health checks. | `PT10S` | No |
 | `druid.discovery.consul.service.deregisterAfter` | ISO8601 Duration | Deregister service after health check fails. | `PT90S` | No |
 | `druid.discovery.consul.service.serviceTags.*` | String | Additional Consul service tags as key/value pairs (rendered as `key:value`). Useful for AZ/tier/version. | None | No |
-| `druid.discovery.consul.auth.aclToken` | String | Consul ACL token for authentication. | None | No |
+| `druid.discovery.consul.auth.aclToken` | [Password Provider](../../operations/password-provider.md) or String | Consul ACL token for authentication. | None | No |
 | `druid.discovery.consul.auth.basicAuthUser` | String | Username for HTTP basic authentication (preemptive Basic Auth). | None | No |
-| `druid.discovery.consul.auth.basicAuthPassword` | String | Password for HTTP basic authentication. | None | No |
+| `druid.discovery.consul.auth.basicAuthPassword` | [Password Provider](../../operations/password-provider.md) or String | Password for HTTP basic authentication. | None | No |
 | `druid.discovery.consul.auth.allowBasicAuthOverHttp` | Boolean | Allow basic auth credentials over unencrypted HTTP. By default, basic auth requires TLS and will fail fast if TLS is not configured. Set to `true` only for sidecar TLS termination scenarios. | `false` | No |
 | `druid.discovery.consul.watch.watchSeconds` | ISO8601 Duration | Blocking query timeout for service changes. | `PT60S` | No |
 | `druid.discovery.consul.watch.maxWatchRetries` | Long | Max consecutive watch failures before circuit breaker activates. Use `-1` or `0` for unlimited retries (default). | `unlimited` | No |
