@@ -100,7 +100,9 @@ public class NativeSysUnusedSegmentsTest extends EmbeddedClusterTestBase
     assertSql(adminClient, "5", "SELECT COUNT(*) FROM sys.unused_segments");
     assertSql(
         adminClient,
-        "allowed_datasource,3\nother_datasource,2",
+        """
+        allowed_datasource,3
+        other_datasource,2""",
         "SELECT datasource, COUNT(*) FROM sys.unused_segments GROUP BY 1 ORDER BY 1"
     );
     assertSql(
@@ -145,7 +147,10 @@ public class NativeSysUnusedSegmentsTest extends EmbeddedClusterTestBase
     assertSql(datasourceUser, "3", "SELECT COUNT(*) FROM sys.unused_segments");
     assertSql(
         datasourceUser,
-        "allowed_datasource\nallowed_datasource\nallowed_datasource",
+        """
+        allowed_datasource
+        allowed_datasource
+        allowed_datasource""",
         "SELECT datasource FROM sys.unused_segments LIMIT 4"
     );
     assertSql(datasourceUser, "", "SELECT datasource FROM sys.unused_segments WHERE datasource = 'other_datasource'");

@@ -212,9 +212,13 @@ public class MySQLConnector extends SQLMetadataConnector
     try {
       final String collation = getDBI().withHandle(
           handle -> handle.createQuery(
-                              "SELECT COLLATION_NAME FROM INFORMATION_SCHEMA.COLUMNS"
-                              + " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :tableName"
-                              + " AND COLUMN_NAME = :columnName"
+                              """
+                              SELECT COLLATION_NAME
+                              FROM INFORMATION_SCHEMA.COLUMNS
+                              WHERE TABLE_SCHEMA = DATABASE()
+                                AND TABLE_NAME = :tableName
+                                AND COLUMN_NAME = :columnName
+                              """
                           )
                           .bind("tableName", tableName)
                           .bind("columnName", columnName)

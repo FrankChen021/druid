@@ -166,11 +166,15 @@ public class PostgreSQLConnector extends SQLMetadataConnector
     try {
       final Boolean deterministic = getDBI().withHandle(
           handle -> handle.createQuery(
-                              "SELECT COALESCE(c.collisdeterministic, TRUE) FROM pg_attribute a"
-                              + " JOIN pg_class t ON a.attrelid = t.oid"
-                              + " LEFT JOIN pg_collation c ON c.oid = a.attcollation"
-                              + " WHERE t.relname = :tableName AND a.attname = :columnName"
-                              + " AND pg_table_is_visible(t.oid)"
+                              """
+                              SELECT COALESCE(c.collisdeterministic, TRUE)
+                              FROM pg_attribute a
+                              JOIN pg_class t ON a.attrelid = t.oid
+                              LEFT JOIN pg_collation c ON c.oid = a.attcollation
+                              WHERE t.relname = :tableName
+                                AND a.attname = :columnName
+                                AND pg_table_is_visible(t.oid)
+                              """
                           )
                           .bind("tableName", StringUtils.toLowerCase(tableName))
                           .bind("columnName", StringUtils.toLowerCase(columnName))

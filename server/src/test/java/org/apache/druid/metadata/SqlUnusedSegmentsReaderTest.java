@@ -324,8 +324,11 @@ public class SqlUnusedSegmentsReaderTest
   private static void insert(final DataSegment segment, final boolean used)
   {
     DERBY_CONNECTOR_RULE.segments().update(
-        "INSERT INTO %1$s (id, dataSource, created_date, start, \"end\", partitioned, version, used, payload,"
-        + " used_status_last_updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        """
+        INSERT INTO %1$s
+          (id, dataSource, created_date, start, "end", partitioned, version, used, payload, used_status_last_updated)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
         segment.getId().toString(),
         segment.getDataSource(),
         "2026-01-10T00:00:00.000Z",

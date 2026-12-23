@@ -115,9 +115,10 @@ public class SystemUnusedSegmentsTable extends AbstractTable
   public static DruidException druidEngineRequiredException()
   {
     return InvalidInput.exception(
-        "%s.%s can only be queried with the Druid engine: use the native SQL engine, and don't combine it in one query"
-        + " with system tables that the Druid engine doesn't serve unless the query context parameter %s is true."
-        + " The Druid engine must also be enabled with %s on all services.",
+        """
+        %s.%s can only be queried with the Druid engine: use the native SQL engine, and don't combine it in one query \
+        with system tables that the Druid engine doesn't serve unless the query context parameter %s is true. \
+        The Druid engine must also be enabled with %s on all services.""",
         NamedSystemSchema.NAME,
         UnusedSegmentsTableDescriptor.TABLE_NAME,
         QueryContextParameters.USE_DRUID_ENGINE_FOR_SYSTEM_TABLES.getName(),

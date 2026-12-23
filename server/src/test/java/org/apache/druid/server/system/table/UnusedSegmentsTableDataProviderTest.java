@@ -89,8 +89,12 @@ public class UnusedSegmentsTableDataProviderTest
     connector.createSegmentTable();
     for (final DataSegment segment : List.of(WIKI, KOALA)) {
       DERBY_CONNECTOR_RULE.segments().update(
-          "INSERT INTO %1$s (id, dataSource, created_date, start, \"end\", partitioned, version, used, payload,"
-          + " used_status_last_updated, upgraded_from_segment_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          """
+          INSERT INTO %1$s
+            (id, dataSource, created_date, start, "end", partitioned, version, used, payload, used_status_last_updated,
+            upgraded_from_segment_id)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          """,
           segment.getId().toString(),
           segment.getDataSource(),
           "2026-01-10T00:00:00.000Z",

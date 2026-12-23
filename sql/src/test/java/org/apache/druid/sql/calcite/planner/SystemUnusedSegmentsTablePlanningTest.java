@@ -72,10 +72,11 @@ public class SystemUnusedSegmentsTablePlanningTest
 {
   private static final AuthenticationResult AUTH_RESULT = CalciteTests.SUPER_USER_AUTH_RESULT;
   private static final String DRUID_ENGINE_REQUIRED_MESSAGE =
-      "sys.unused_segments can only be queried with the Druid engine: use the native SQL engine, and don't combine it "
-      + "in one query with system tables that the Druid engine doesn't serve unless the query context parameter "
-      + "useDruidEngineForSystemTables is true. The Druid engine must also be enabled with "
-      + "druid.query.enableDruidEngineForSystemTables on all services.";
+      """
+      sys.unused_segments can only be queried with the Druid engine: use the native SQL engine, and don't combine it \
+      in one query with system tables that the Druid engine doesn't serve unless the query context parameter \
+      useDruidEngineForSystemTables is true. The Druid engine must also be enabled with \
+      druid.query.enableDruidEngineForSystemTables on all services.""";
 
   @TempDir
   static File tempDir;
