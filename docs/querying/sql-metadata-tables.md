@@ -451,7 +451,7 @@ configured system-table permissions.
 |`property`|VARCHAR|Full configuration property path, using Jackson property names|
 |`config_class`|VARCHAR|Configuration class that reads the property on this process|
 |`value_type`|VARCHAR|Logical type of the property: `Boolean`, `Integer`, `Long`, `Float`, `Double`, `String`, `Class`, `Enum`, `HumanReadableBytes`, `Duration`, `Timestamp`, `Secret`, `Json`, `Array<T>`, or `Map<K, V>`. A class with no logical type is shown as its simple name.|
-|`constraints`|COMPLEX<json>|Constraints on the values of the property, or null if there are none: the values of an enum, the subtype names of a polymorphic type, and the bounds, pattern, and not-null requirement set by `@Min`, `@Max`, `@HumanReadableBytesRange`, `@Pattern`, and `@NotNull`|
+|`constraints`|COMPLEX&lt;json&gt;|Constraints on the values of the property, or null if there are none: the values of an enum, the subtype names of a polymorphic type, and the bounds, pattern, and not-null requirement set by `@Min`, `@Max`, `@HumanReadableBytesRange`, `@Pattern`, and `@NotNull`|
 |`value_source`|VARCHAR|`PROPERTY` if the property is set directly, `PARENT_JSON` if it is set inside the JSON value of a parent property, or `DEFAULT` if it is not set|
 |`default_value`|VARCHAR|Value of the configuration class when no property is set, in the same format as `effective_value`|
 |`configured_value`|VARCHAR|Text as written in the runtime properties at this exact property path, before variable substitution. JSON arrays and objects are written compactly. `<masked>` if the property's type can hold a secret. Null if the property is not set at this exact path, or if it is a nested object that cannot be inspected.|
