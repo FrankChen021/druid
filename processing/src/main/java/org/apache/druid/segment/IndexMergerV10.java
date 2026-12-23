@@ -21,7 +21,6 @@ package org.apache.druid.segment;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.Lists;
-import com.google.common.collect.Maps;
 import com.google.common.collect.Ordering;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.java.util.common.DateTimes;
@@ -30,6 +29,7 @@ import org.apache.druid.java.util.common.JodaUtils;
 import org.apache.druid.java.util.common.guava.Comparators;
 import org.apache.druid.java.util.common.io.Closer;
 import org.apache.druid.java.util.common.logger.Logger;
+import org.apache.druid.query.aggregation.AggregatorFactory;
 import org.apache.druid.segment.column.ColumnDescriptor;
 import org.apache.druid.segment.column.ColumnFormat;
 import org.apache.druid.segment.column.ColumnHolder;
@@ -104,6 +104,7 @@ public class IndexMergerV10 extends IndexMergerBase
       final DimensionsSpecInspector dimensionsSpecInspector,
       final List<String> mergedMetrics,
       final Function<List<TransformableRowIterator>, TimeAndDimsIterator> rowMergerFn,
+      final @Nullable AggregatorFactory[] rollupMetricAggs,
       final IndexSpec indexSpec,
       final @Nullable SegmentWriteOutMediumFactory segmentWriteOutMediumFactory
   ) throws IOException
@@ -197,99 +198,51 @@ public class IndexMergerV10 extends IndexMergerBase
         }
       }
 
-      progress.progress();
       // this whole section should also just be writing a projection for the base table using the same stuff, however,
       // the method that builds projections right now is missing the logic to mark mergers as 'parents' if any other
       // projections are relying on them (which keeps certain resources around longer so that they are still available
       // when merging the projection tables), and so it lives separately for now... will fix later
-      final Map<String, ColumnFormat> metricFormats = new TreeMap<>(Comparators.naturalNullsFirst());
-      final List<ColumnFormat> dimFormats = Lists.newArrayListWithCapacity(mergedDimensions.size());
-      mergeFormat(adapters, mergedDimensions, metricFormats, dimFormats);
-
-      final Map<String, DimensionHandler> handlers = makeDimensionHandlers(mergedDimensions, dimFormats);
-      final Map<String, DimensionMergerV9> mergersMap = Maps.newHashMapWithExpectedSize(mergedDimensions.size());
-      final List<DimensionMergerV9> mergers = new ArrayList<>();
-      for (int i = 0; i < mergedDimensions.size(); i++) {
-        DimensionHandler handler = handlers.get(mergedDimensions.get(i));
-        DimensionMergerV9 merger = handler.makeMerger(
-            basePrefix + mergedDimensions.get(i),
-            indexSpec,
-            segmentWriteOutMedium,
-            dimFormats.get(i).toColumnCapabilities(),
-            progress,
-            outDir,
-            closer
-        );
-        mergers.add(merger);
-        mergersMap.put(mergedDimensions.get(i), merger);
-      }
-
-      // this part right here does the parent marking
-      if (segmentMetadata.getProjections() != null) {
-        for (AggregateProjectionMetadata projectionMetadata : segmentMetadata.getProjections()) {
-          for (String dimension : projectionMetadata.getSchema().getGroupingColumns()) {
-            DimensionMergerV9 merger = mergersMap.get(dimension);
-            if (merger != null) {
-              merger.markAsParent();
-            }
-          }
-        }
-      }
-
-      /************* Setup Dim Conversions **************/
-      progress.progress();
-      startTime = System.currentTimeMillis();
-      writeDimValuesAndSetupDimConversion(adapters, progress, mergedDimensions, mergers);
-      log.debug("Completed dim conversions in %,d millis.", System.currentTimeMillis() - startTime);
-
-      /************* Walk through data sets, merge them, and write merged columns *************/
-      progress.progress();
-      final TimeAndDimsIterator timeAndDimsIterator = makeMergedTimeAndDimsIterator(
+      final MergedColumns mergedColumns = mergeColumns(
           adapters,
+          segmentMetadata,
           mergedDimensionsWithTime,
+          mergedDimensions,
           mergedMetrics,
           rowMergerFn,
-          handlers,
-          mergers
-      );
-      closer.register(timeAndDimsIterator);
-      final GenericColumnSerializer timeWriter = setupTimeWriter(segmentWriteOutMedium, indexSpec);
-      final ArrayList<GenericColumnSerializer> metricWriters =
-          setupMetricsWriters(segmentWriteOutMedium, mergedMetrics, metricFormats, indexSpec, basePrefix);
-      final IndexMergeResult indexMergeResult = mergeIndexesAndWriteColumns(
-          adapters,
+          rollupMetricAggs,
+          indexSpec,
+          basePrefix,
+          outDir,
+          segmentWriteOutMedium,
           progress,
-          timeAndDimsIterator,
-          timeWriter,
-          metricWriters,
-          mergers
+          closer
       );
+      final IndexMergeResult indexMergeResult = mergedColumns.indexMergeResult;
 
-      /************ Create Inverted Indexes and Finalize Build Columns *************/
-      final String section = "build inverted index and columns";
+      /************ Finalize Build Columns *************/
+      final String section = "build columns";
       progress.startSection(section);
       v10Smoosher.startFileBundle(Projections.BASE_TABLE_PROJECTION_NAME);
-      makeTimeColumn(v10Smoosher, progress, timeWriter, indexSpec, basePrefix + ColumnHolder.TIME_COLUMN_NAME);
+      makeTimeColumn(v10Smoosher, progress, mergedColumns.timeWriter, indexSpec, basePrefix + ColumnHolder.TIME_COLUMN_NAME);
       makeMetricsColumns(
           v10Smoosher,
           progress,
           mergedMetrics,
-          metricFormats,
-          metricWriters,
+          mergedColumns.metricFormats,
+          mergedColumns.metricWriters,
           indexSpec,
           basePrefix
       );
 
       for (int i = 0; i < mergedDimensions.size(); i++) {
-        DimensionMergerV9 merger = mergers.get(i);
-        merger.writeIndexes(indexMergeResult.rowNumConversions);
+        DimensionMergerV9 merger = mergedColumns.mergers.get(i);
         if (!merger.hasOnlyNulls()) {
           ColumnDescriptor columnDesc = merger.makeColumnDescriptor();
           makeColumn(v10Smoosher, basePrefix + mergedDimensions.get(i), columnDesc);
         } else {
           ColumnDescriptor columnDesc = ColumnDescriptor
               .builder()
-              .setValueType(dimFormats.get(i).getLogicalType().getType())
+              .setValueType(mergedColumns.dimFormats.get(i).getLogicalType().getType())
               .addSerde(new NullColumnPartSerde(indexMergeResult.rowCount, indexSpec.getBitmapSerdeFactory()))
               .build();
           makeColumn(v10Smoosher, basePrefix + mergedDimensions.get(i), columnDesc);
@@ -321,7 +274,7 @@ public class IndexMergerV10 extends IndexMergerBase
             progress,
             outDir,
             closer,
-            mergersMap,
+            mergedColumns.mergersMap,
             segmentMetadata
         );
         // convert v9 projections to v10 projections (projections cannot be null if we got here)
@@ -462,6 +415,7 @@ public class IndexMergerV10 extends IndexMergerBase
         progress.progress();
         final TimeAndDimsIterator timeAndDimsIterator = makeMergedTimeAndDimsIterator(
             groupAdapters,
+            IndexableAdapter::getRows,
             groupDimsWithTime,
             mergedMetrics,
             rowMergerFn,

@@ -1,0 +1,583 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+package org.apache.druid.segment;
+
+import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.ints.IntIterator;
+import it.unimi.dsi.fastutil.ints.IntList;
+import org.apache.druid.data.input.MapBasedInputRow;
+import org.apache.druid.data.input.impl.DimensionsSpec;
+import org.apache.druid.data.input.impl.StringDimensionSchema;
+import org.apache.druid.java.util.common.DateTimes;
+import org.apache.druid.java.util.common.StringUtils;
+import org.apache.druid.java.util.common.io.Closer;
+import org.apache.druid.query.aggregation.AggregatorFactory;
+import org.apache.druid.query.aggregation.CountAggregatorFactory;
+import org.apache.druid.query.aggregation.LongSumAggregatorFactory;
+import org.apache.druid.query.monomorphicprocessing.RuntimeShapeInspector;
+import org.apache.druid.segment.column.ColumnCapabilities;
+import org.apache.druid.segment.column.ColumnFormat;
+import org.apache.druid.segment.column.StringUtf8DictionaryEncodedColumn;
+import org.apache.druid.segment.data.BitmapValues;
+import org.apache.druid.segment.data.CloseableIndexed;
+import org.apache.druid.segment.data.IndexedInts;
+import org.apache.druid.segment.data.ReadableOffset;
+import org.apache.druid.segment.incremental.IncrementalIndex;
+import org.apache.druid.segment.incremental.IncrementalIndexAdapter;
+import org.apache.druid.segment.incremental.IncrementalIndexSchema;
+import org.apache.druid.segment.incremental.OnheapIncrementalIndex;
+import org.apache.druid.segment.projections.TableClusterGroupSpec;
+import org.apache.druid.segment.writeout.OffHeapMemorySegmentWriteOutMediumFactory;
+import org.apache.druid.segment.writeout.OnHeapMemorySegmentWriteOutMediumFactory;
+import org.apache.druid.segment.writeout.SegmentWriteOutMediumFactory;
+import org.apache.druid.segment.writeout.TmpFileSegmentWriteOutMediumFactory;
+import org.apache.druid.testing.InitializedNullHandlingTest;
+import org.apache.druid.testing.TemporaryFolderExtension;
+import org.joda.time.Interval;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+
+import javax.annotation.Nullable;
+import java.io.Closeable;
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+/**
+ * Tests that {@link IndexMergerBase#mergeColumns} writes the same segments column by column as row by row,
+ * and that it cleans up if a column fails.
+ */
+public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
+{
+  private static final int NUM_RANDOM_TESTS = 40;
+  private static final IndexIO INDEX_IO = TestHelper.getTestIndexIO();
+  private static final IndexSpec INDEX_SPEC = IndexSpec.getDefault();
+  private static final AggregatorFactory[] AGGREGATORS = {
+      new CountAggregatorFactory("count"),
+      new LongSumAggregatorFactory("sum", "number")
+  };
+
+  @RegisterExtension
+  public final TemporaryFolderExtension temporaryFolder = TemporaryFolderExtension.testCaseScoped();
+
+  @Test
+  public void testSameFilesAsRowByRowV9() throws IOException
+  {
+    for (int seed = 0; seed < NUM_RANDOM_TESTS; seed++) {
+      assertSameFilesAsRowByRow(
+          seed,
+          new TestMergerV9(true, 4, writeOutMediumFactory(seed)),
+          new TestMergerV9(false, 4, writeOutMediumFactory(seed))
+      );
+    }
+  }
+
+  @Test
+  public void testSameFilesAsRowByRowV10() throws IOException
+  {
+    for (int seed = 0; seed < NUM_RANDOM_TESTS; seed++) {
+      assertSameFilesAsRowByRow(
+          seed,
+          new TestMergerV10(true, writeOutMediumFactory(seed)),
+          new TestMergerV10(false, writeOutMediumFactory(seed))
+      );
+    }
+  }
+
+  private static SegmentWriteOutMediumFactory writeOutMediumFactory(int seed)
+  {
+    switch (seed % 3) {
+      case 0:
+        return TmpFileSegmentWriteOutMediumFactory.instance();
+      case 1:
+        return OffHeapMemorySegmentWriteOutMediumFactory.instance();
+      default:
+        return OnHeapMemorySegmentWriteOutMediumFactory.instance();
+    }
+  }
+
+  private void assertSameFilesAsRowByRow(int seed, IndexMergerBase columnwise, IndexMergerBase rowByRow)
+      throws IOException
+  {
+    final RandomIncrementalIndexes data = new RandomIncrementalIndexes(seed);
+    final List<QueryableIndex> persisted = new ArrayList<>();
+    try {
+      for (IncrementalIndex index : data.indexes) {
+        final File expected = rowByRow.persist(index, temporaryFolder.newFolder(), data.indexSpec, null);
+        final File actual = columnwise.persist(index, temporaryFolder.newFolder(), data.indexSpec, null);
+        assertSameFiles(expected, actual, seed);
+        persisted.add(INDEX_IO.loadIndex(actual));
+        assertBitmapsMatchValues(persisted.get(persisted.size() - 1));
+      }
+
+      // Projections without a time column can only be merged from persisted indexes.
+      final boolean mergeFromMemory = !data.useProjection && data.random.nextInt(3) == 0;
+      final List<IndexableAdapter> adapters = new ArrayList<>();
+      for (int i = 0; i < persisted.size(); i++) {
+        final IncrementalIndex index = data.indexes.get(i);
+        adapters.add(
+            mergeFromMemory
+            ? new IncrementalIndexAdapter(
+                index.getInterval(),
+                index,
+                data.indexSpec.getBitmapSerdeFactory().getBitmapFactory()
+            )
+            : new QueryableIndexIndexableAdapter(persisted.get(i))
+        );
+      }
+      final int maxColumnsToMerge = data.random.nextInt(3) == 0 ? 40 : IndexMerger.UNLIMITED_MAX_COLUMNS_TO_MERGE;
+      for (boolean rollup : new boolean[]{false, true}) {
+        final File expected = rowByRow.merge(
+            adapters,
+            rollup,
+            combiningAggregators(data.aggregators),
+            temporaryFolder.newFolder(),
+            null,
+            data.indexSpec,
+            maxColumnsToMerge
+        );
+        final File actual = columnwise.merge(
+            adapters,
+            rollup,
+            combiningAggregators(data.aggregators),
+            temporaryFolder.newFolder(),
+            null,
+            data.indexSpec,
+            maxColumnsToMerge
+        );
+        assertSameFiles(expected, actual, seed);
+        try (QueryableIndex merged = INDEX_IO.loadIndex(actual)) {
+          assertBitmapsMatchValues(merged);
+        }
+      }
+    }
+    finally {
+      persisted.forEach(QueryableIndex::close);
+      data.indexes.forEach(IncrementalIndex::close);
+    }
+  }
+
+  private static AggregatorFactory[] combiningAggregators(AggregatorFactory[] aggregators)
+  {
+    return Arrays.stream(aggregators).map(AggregatorFactory::getCombiningFactory).toArray(AggregatorFactory[]::new);
+  }
+
+  private static void assertSameFiles(File expected, File actual, int seed) throws IOException
+  {
+    final TreeMap<String, byte[]> expectedFiles = readFiles(expected);
+    final TreeMap<String, byte[]> actualFiles = readFiles(actual);
+    Assertions.assertEquals(expectedFiles.keySet(), actualFiles.keySet(), () -> "seed " + seed);
+    Assertions.assertFalse(expectedFiles.isEmpty());
+    expectedFiles.forEach(
+        (name, bytes) -> Assertions.assertArrayEquals(
+            bytes,
+            actualFiles.get(name),
+            () -> StringUtils.format("seed %s, file %s", seed, name)
+        )
+    );
+  }
+
+  /**
+   * The contents of all files. Directories have the content null.
+   */
+  private static TreeMap<String, byte[]> readFiles(File directory) throws IOException
+  {
+    final TreeMap<String, byte[]> files = new TreeMap<>();
+    try (Stream<Path> paths = Files.walk(directory.toPath())) {
+      for (Path path : paths.skip(1).collect(Collectors.toList())) {
+        files.put(
+            directory.toPath().relativize(path).toString(),
+            Files.isDirectory(path) ? null : Files.readAllBytes(path)
+        );
+      }
+    }
+    return files;
+  }
+
+  /**
+   * Compares the rows of each value in the bitmap index with the rows that contain the value.
+   */
+  private static void assertBitmapsMatchValues(QueryableIndex index) throws IOException
+  {
+    final QueryableIndexIndexableAdapter adapter = new QueryableIndexIndexableAdapter(index);
+    for (String dimension : index.getAvailableDimensions()) {
+      try (Closeable column = index.getColumnHolder(dimension).getColumn()) {
+        if (!(column instanceof StringUtf8DictionaryEncodedColumn)
+            || !index.getColumnCapabilities(dimension).hasBitmapIndexes()) {
+          continue;
+        }
+        final StringUtf8DictionaryEncodedColumn strings = (StringUtf8DictionaryEncodedColumn) column;
+        final List<IntList> expected = new ArrayList<>();
+        for (int id = 0; id < strings.getCardinality(); id++) {
+          expected.add(new IntArrayList());
+        }
+        for (int row = 0; row < index.getNumRows(); row++) {
+          final Set<Integer> ids = new HashSet<>();
+          if (strings.hasMultipleValues()) {
+            final IndexedInts values = strings.getMultiValueRow(row);
+            for (int i = 0; i < values.size(); i++) {
+              ids.add(values.get(i));
+            }
+            if (ids.isEmpty()) {
+              // Rows without a value are part of the rows of null.
+              ids.add(0);
+            }
+          } else {
+            ids.add(strings.getSingleValueRow(row));
+          }
+          for (int id : ids) {
+            expected.get(id).add(row);
+          }
+        }
+        for (int id = 0; id < strings.getCardinality(); id++) {
+          final IntList actual = new IntArrayList();
+          final IntIterator rows = adapter.getBitmapValues(dimension, id).iterator();
+          while (rows.hasNext()) {
+            actual.add(rows.nextInt());
+          }
+          Assertions.assertEquals(expected.get(id), actual, dimension);
+        }
+      }
+    }
+  }
+
+  @Test
+  public void testOneThread() throws IOException
+  {
+    final Set<Thread> threads = ConcurrentHashMap.newKeySet();
+    final List<IndexableAdapter> adapters = makeAdapters(
+        (columnName, row) -> threads.add(Thread.currentThread())
+    );
+    final File expected = merge(new TestMergerV9(false, 1, TmpFileSegmentWriteOutMediumFactory.instance()), adapters);
+    final File actual = merge(new TestMergerV9(true, 1, TmpFileSegmentWriteOutMediumFactory.instance()), adapters);
+    assertSameFiles(expected, actual, 0);
+    Assertions.assertEquals(Collections.singleton(Thread.currentThread()), threads);
+  }
+
+  @Test
+  public void testFailureOfOneColumn() throws IOException
+  {
+    for (String failingColumn : List.of("dim1", "dim2", "sum", "__time")) {
+      final RuntimeException failure = new RuntimeException("test");
+      final List<IndexableAdapter> adapters = makeAdapters(
+          (columnName, row) -> {
+            if (failingColumn.equals(columnName) && row == 1500) {
+              throw failure;
+            }
+          }
+      );
+      final File outDir = temporaryFolder.newFolder();
+      final RuntimeException e = Assertions.assertThrows(
+          RuntimeException.class,
+          () -> merge(new TestMergerV9(true, 4, TmpFileSegmentWriteOutMediumFactory.instance()), adapters, outDir)
+      );
+      Assertions.assertSame(failure, e);
+      assertNothingLeft(outDir);
+    }
+  }
+
+  @Test
+  public void testInterrupt() throws IOException
+  {
+    final Thread callingThread = Thread.currentThread();
+    final List<IndexableAdapter> adapters = makeAdapters(
+        (columnName, row) -> {
+          if ("dim2".equals(columnName) && row == 1500) {
+            callingThread.interrupt();
+          }
+        }
+    );
+    final File outDir = temporaryFolder.newFolder();
+    final RuntimeException e = Assertions.assertThrows(
+        RuntimeException.class,
+        () -> merge(new TestMergerV9(true, 4, OnHeapMemorySegmentWriteOutMediumFactory.instance()), adapters, outDir)
+    );
+    Assertions.assertTrue(Thread.interrupted());
+    Assertions.assertInstanceOf(InterruptedException.class, e.getCause());
+    assertNothingLeft(outDir);
+  }
+
+  private static void assertNothingLeft(File outDir) throws IOException
+  {
+    final String helperNamePrefix = Thread.currentThread().getName() + "-columns-";
+    Assertions.assertEquals(
+        Collections.emptyList(),
+        Thread.getAllStackTraces()
+              .keySet()
+              .stream()
+              .map(Thread::getName)
+              .filter(name -> name.startsWith(helperNamePrefix))
+              .collect(Collectors.toList())
+    );
+    // These are the files that the row by row merge leaves too.
+    for (String name : readFiles(outDir).keySet()) {
+      Assertions.assertTrue(Set.of("version.bin", "factory.json").contains(name), name);
+    }
+  }
+
+  private static File merge(IndexMerger merger, List<IndexableAdapter> adapters, File outDir) throws IOException
+  {
+    return merger.merge(
+        adapters,
+        false,
+        combiningAggregators(AGGREGATORS),
+        outDir,
+        null,
+        INDEX_SPEC,
+        IndexMerger.UNLIMITED_MAX_COLUMNS_TO_MERGE
+    );
+  }
+
+  private File merge(IndexMerger merger, List<IndexableAdapter> adapters) throws IOException
+  {
+    return merge(merger, adapters, temporaryFolder.newFolder());
+  }
+
+  /**
+   * Makes two adapters with the columns dim1, dim2, count and sum, and 3000 rows each.
+   */
+  private static List<IndexableAdapter> makeAdapters(ReadListener readListener)
+  {
+    final List<IndexableAdapter> adapters = new ArrayList<>();
+    for (int i = 0; i < 2; i++) {
+      final IncrementalIndex index = new OnheapIncrementalIndex.Builder()
+          .setIndexSchema(
+              IncrementalIndexSchema
+                  .builder()
+                  .withDimensionsSpec(
+                      new DimensionsSpec(List.of(new StringDimensionSchema("dim1"), new StringDimensionSchema("dim2")))
+                  )
+                  .withMetrics(AGGREGATORS)
+                  .withRollup(false)
+                  .build()
+          )
+          .setMaxRowCount(100_000)
+          .build();
+      for (int row = 0; row < 3000; row++) {
+        index.add(
+            new MapBasedInputRow(
+                DateTimes.of("2025-01-01").plusSeconds(row),
+                List.of("dim1", "dim2"),
+                Map.of("dim1", "a" + row % 10, "dim2", "b" + row % (100 + i), "number", row)
+            )
+        );
+      }
+      adapters.add(
+          new ListeningAdapter(
+              new IncrementalIndexAdapter(
+                  index.getInterval(),
+                  index,
+                  INDEX_SPEC.getEffectiveSpec().getBitmapSerdeFactory().getBitmapFactory()
+              ),
+              readListener
+          )
+      );
+    }
+    return adapters;
+  }
+
+  interface ReadListener
+  {
+    void onRead(String columnName, int row);
+  }
+
+  /**
+   * Calls a listener each time a row of a column is read.
+   */
+  private static class ListeningAdapter implements ColumnarIndexableAdapter
+  {
+    private final ColumnarIndexableAdapter delegate;
+    private final ReadListener readListener;
+
+    ListeningAdapter(ColumnarIndexableAdapter delegate, ReadListener readListener)
+    {
+      this.delegate = delegate;
+      this.readListener = readListener;
+    }
+
+    @Override
+    public ColumnValueSelector<?> makeColumnSelector(String columnName, ReadableOffset rowOffset, Closer closer)
+    {
+      return delegate.makeColumnSelector(
+          columnName,
+          new ReadableOffset()
+          {
+            @Override
+            public int getOffset()
+            {
+              readListener.onRead(columnName, rowOffset.getOffset());
+              return rowOffset.getOffset();
+            }
+
+            @Override
+            public void inspectRuntimeShape(RuntimeShapeInspector inspector)
+            {
+              rowOffset.inspectRuntimeShape(inspector);
+            }
+          },
+          closer
+      );
+    }
+
+    @Override
+    public Interval getDataInterval()
+    {
+      return delegate.getDataInterval();
+    }
+
+    @Override
+    public int getNumRows()
+    {
+      return delegate.getNumRows();
+    }
+
+    @Override
+    public List<String> getDimensionNames(boolean includeTime)
+    {
+      return delegate.getDimensionNames(includeTime);
+    }
+
+    @Override
+    public List<String> getMetricNames()
+    {
+      return delegate.getMetricNames();
+    }
+
+    @Nullable
+    @Override
+    public <T extends Comparable<? super T>> CloseableIndexed<T> getDimValueLookup(String dimension)
+    {
+      return delegate.getDimValueLookup(dimension);
+    }
+
+    @Nullable
+    @Override
+    public NestedColumnMergable getNestedColumnMergeables(String column)
+    {
+      return delegate.getNestedColumnMergeables(column);
+    }
+
+    @Override
+    public TransformableRowIterator getRows()
+    {
+      return delegate.getRows();
+    }
+
+    @Override
+    public IndexableAdapter getProjectionAdapter(String projection)
+    {
+      return delegate.getProjectionAdapter(projection);
+    }
+
+    @Override
+    public IndexableAdapter getClusterGroupAdapter(TableClusterGroupSpec spec)
+    {
+      return delegate.getClusterGroupAdapter(spec);
+    }
+
+    @Override
+    public BitmapValues getBitmapValues(String dimension, int dictId)
+    {
+      return delegate.getBitmapValues(dimension, dictId);
+    }
+
+    @Override
+    public ColumnCapabilities getCapabilities(String column)
+    {
+      return delegate.getCapabilities(column);
+    }
+
+    @Override
+    public ColumnFormat getFormat(String column)
+    {
+      return delegate.getFormat(column);
+    }
+
+    @Override
+    public Metadata getMetadata()
+    {
+      return delegate.getMetadata();
+    }
+  }
+
+  private static class TestMergerV9 extends IndexMergerV9
+  {
+    private final boolean columnwise;
+    private final int maxThreads;
+
+    TestMergerV9(boolean columnwise, int maxThreads, SegmentWriteOutMediumFactory writeOutMediumFactory)
+    {
+      super(TestHelper.JSON_MAPPER, INDEX_IO, writeOutMediumFactory, true);
+      this.columnwise = columnwise;
+      this.maxThreads = maxThreads;
+    }
+
+    @Override
+    protected boolean canMergeColumnwise(List<IndexableAdapter> adapters, Collection<DimensionHandler> handlers)
+    {
+      Assertions.assertTrue(super.canMergeColumnwise(adapters, handlers));
+      return columnwise;
+    }
+
+    @Override
+    protected int getMaxColumnThreads()
+    {
+      return maxThreads;
+    }
+  }
+
+  private static class TestMergerV10 extends IndexMergerV10
+  {
+    private final boolean columnwise;
+
+    TestMergerV10(boolean columnwise, SegmentWriteOutMediumFactory writeOutMediumFactory)
+    {
+      super(TestHelper.JSON_MAPPER, INDEX_IO, writeOutMediumFactory);
+      this.columnwise = columnwise;
+    }
+
+    @Override
+    protected boolean canMergeColumnwise(List<IndexableAdapter> adapters, Collection<DimensionHandler> handlers)
+    {
+      Assertions.assertTrue(super.canMergeColumnwise(adapters, handlers));
+      return columnwise;
+    }
+
+    @Override
+    protected int getMaxColumnThreads()
+    {
+      return 4;
+    }
+  }
+}

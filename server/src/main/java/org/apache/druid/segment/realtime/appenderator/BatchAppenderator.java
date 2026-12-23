@@ -605,7 +605,7 @@ public class BatchAppenderator implements Appenderator
             log.info("No indexes will be persisted");
           }
           final Stopwatch persistStopwatch = Stopwatch.createStarted();
-          final long startPersistCpuNanos = JvmUtils.safeGetThreadCpuTime();
+          final long startPersistCpuNanos = JvmUtils.safeGetThreadCpuTimeWithHelpers();
           try {
             for (Pair<FireHydrant, SegmentIdWithShardSpec> pair : indexesToPersist) {
               metrics.incrementRowOutputCount(persistHydrant(pair.lhs, pair.rhs));
@@ -635,7 +635,7 @@ public class BatchAppenderator implements Appenderator
             throw e;
           }
           finally {
-            metrics.incrementPersistCpuTime(JvmUtils.safeGetThreadCpuTime() - startPersistCpuNanos);
+            metrics.incrementPersistCpuTime(JvmUtils.safeGetThreadCpuTimeWithHelpers() - startPersistCpuNanos);
             final long persistNanos = persistStopwatch.nanosElapsed();
             final long persistMillis = TimeUnit.NANOSECONDS.toMillis(persistNanos);
             metrics.incrementPersistTimeNanos(persistNanos);
@@ -819,7 +819,7 @@ public class BatchAppenderator implements Appenderator
       final DataSegment mergedSegment;
       final Stopwatch mergeStopwatch = Stopwatch.createStarted();
       final long mergeTimeNanos;
-      final long startMergeCpuNanos = JvmUtils.safeGetThreadCpuTime();
+      final long startMergeCpuNanos = JvmUtils.safeGetThreadCpuTimeWithHelpers();
       List<QueryableIndex> indexes = new ArrayList<>();
       long rowsinMergedSegment = 0L;
       Closer closer = Closer.create();
@@ -850,7 +850,7 @@ public class BatchAppenderator implements Appenderator
 
         metrics.incrementMergedRows(rowsinMergedSegment);
 
-        metrics.setMergeCpuTime(JvmUtils.safeGetThreadCpuTime() - startMergeCpuNanos);
+        metrics.setMergeCpuTime(JvmUtils.safeGetThreadCpuTimeWithHelpers() - startMergeCpuNanos);
         mergeTimeNanos = mergeStopwatch.nanosElapsed();
         metrics.setMergeTime(mergeTimeNanos);
 

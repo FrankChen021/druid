@@ -20,6 +20,7 @@
 package org.apache.druid.segment;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Lists;
@@ -29,6 +30,8 @@ import org.apache.druid.error.DruidException;
 import org.apache.druid.java.util.common.FileUtils;
 import org.apache.druid.java.util.common.IAE;
 import org.apache.druid.java.util.common.ISE;
+import org.apache.druid.java.util.common.Pair;
+import org.apache.druid.java.util.common.guava.Comparators;
 import org.apache.druid.java.util.common.io.Closer;
 import org.apache.druid.query.aggregation.AggregatorFactory;
 import org.apache.druid.segment.column.ColumnDescriptor;
@@ -60,13 +63,16 @@ import java.io.IOException;
 import java.nio.IntBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -75,6 +81,18 @@ import java.util.stream.Collectors;
  */
 public abstract class IndexMergerBase implements IndexMerger
 {
+  private static final int MAX_COLUMN_THREADS = 4;
+
+  /**
+   * Handlers of dimensions that {@link #mergeColumns} can write independently of other columns.
+   */
+  private static final Set<Class<?>> COLUMNWISE_DIMENSION_HANDLERS = ImmutableSet.of(
+      StringDimensionHandler.class,
+      LongDimensionHandler.class,
+      FloatDimensionHandler.class,
+      DoubleDimensionHandler.class
+  );
+
   protected final ObjectMapper mapper;
   protected final IndexIO indexIO;
   protected final SegmentWriteOutMediumFactory defaultSegmentWriteOutMediumFactory;
@@ -108,6 +126,7 @@ public abstract class IndexMergerBase implements IndexMerger
       DimensionsSpecInspector dimensionsSpecInspector,
       List<String> mergedMetrics,
       Function<List<TransformableRowIterator>, TimeAndDimsIterator> rowMergerFn,
+      @Nullable AggregatorFactory[] rollupMetricAggs, // same order as mergedMetrics, null if there is no rollup
       IndexSpec indexSpec,
       @Nullable SegmentWriteOutMediumFactory segmentWriteOutMediumFactory
   ) throws IOException;
@@ -470,8 +489,262 @@ public abstract class IndexMergerBase implements IndexMerger
         new DimensionsSpecInspector(shouldStoreEmptyColumns(), dimensionsSpec),
         mergedMetrics,
         rowMergerFn,
+        rollup ? sortedMetricAggs : null,
         indexSpec,
         segmentWriteOutMediumFactory
+    );
+  }
+
+  /**
+   * Merges the rows of all adapters, and writes the columns of the merged table to the {@link SegmentWriteOutMedium}.
+   * The columns are written independently of each other by several threads if {@link #canMergeColumnwise} allows it,
+   * otherwise row by row. The result is the same.
+   *
+   * @param outputPrefix prefix of the column names in the segment file
+   */
+  protected MergedColumns mergeColumns(
+      final List<IndexableAdapter> adapters,
+      final @Nullable Metadata segmentMetadata,
+      final List<String> mergedDimensionsWithTime,
+      final List<String> mergedDimensions,
+      final List<String> mergedMetrics,
+      final Function<List<TransformableRowIterator>, TimeAndDimsIterator> rowMergerFn,
+      final @Nullable AggregatorFactory[] rollupMetricAggs,
+      final IndexSpec indexSpec,
+      final String outputPrefix,
+      final File outDir,
+      final SegmentWriteOutMedium segmentWriteOutMedium,
+      final ProgressIndicator progress,
+      final Closer closer
+  ) throws IOException
+  {
+    progress.progress();
+    final Map<String, ColumnFormat> metricFormats = new TreeMap<>(Comparators.naturalNullsFirst());
+    final List<ColumnFormat> dimFormats = Lists.newArrayListWithCapacity(mergedDimensions.size());
+    mergeFormat(adapters, mergedDimensions, metricFormats, dimFormats);
+
+    final Map<String, DimensionHandler> handlers = makeDimensionHandlers(mergedDimensions, dimFormats);
+    final ColumnTaskRunner taskRunner = canMergeColumnwise(adapters, handlers.values())
+                                        ? new ColumnTaskRunner(getMaxColumnThreads(), progress)
+                                        : null;
+
+    final Map<String, DimensionMergerV9> mergersMap = Maps.newHashMapWithExpectedSize(mergedDimensions.size());
+    final List<DimensionMergerV9> mergers = new ArrayList<>();
+    for (int i = 0; i < mergedDimensions.size(); i++) {
+      DimensionHandler handler = handlers.get(mergedDimensions.get(i));
+      DimensionMergerV9 merger = handler.makeMerger(
+          outputPrefix + mergedDimensions.get(i),
+          indexSpec,
+          taskRunner == null ? segmentWriteOutMedium : segmentWriteOutMedium.makeChildWriteOutMedium(),
+          dimFormats.get(i).toColumnCapabilities(),
+          taskRunner == null ? progress : taskRunner.getProgressIndicator(),
+          outDir,
+          taskRunner == null ? closer : closer.register(Closer.create())
+      );
+      mergers.add(merger);
+      mergersMap.put(mergedDimensions.get(i), merger);
+    }
+
+    if (segmentMetadata != null && segmentMetadata.getProjections() != null) {
+      for (AggregateProjectionMetadata projectionMetadata : segmentMetadata.getProjections()) {
+        for (String dimension : projectionMetadata.getSchema().getGroupingColumns()) {
+          DimensionMergerV9 merger = mergersMap.get(dimension);
+          if (merger != null) {
+            merger.markAsParent();
+          }
+        }
+      }
+    }
+
+    final GenericColumnSerializer timeWriter;
+    final List<GenericColumnSerializer> metricWriters;
+    final IndexMergeResult indexMergeResult;
+    if (taskRunner != null) {
+      timeWriter = setupTimeWriter(segmentWriteOutMedium.makeChildWriteOutMedium(), indexSpec);
+      metricWriters = new ArrayList<>();
+      for (String metric : mergedMetrics) {
+        metricWriters.addAll(
+            setupMetricsWriters(
+                segmentWriteOutMedium.makeChildWriteOutMedium(),
+                Collections.singletonList(metric),
+                metricFormats,
+                indexSpec,
+                outputPrefix
+            )
+        );
+      }
+      indexMergeResult = mergeColumnwise(
+          adapters,
+          mergedDimensionsWithTime,
+          mergedDimensions,
+          mergedMetrics,
+          rollupMetricAggs,
+          handlers,
+          mergers,
+          timeWriter,
+          metricWriters,
+          metricFormats,
+          taskRunner
+      );
+    } else {
+      /************* Setup Dim Conversions **************/
+      progress.progress();
+      final long startTime = System.currentTimeMillis();
+      writeDimValuesAndSetupDimConversion(adapters, progress, mergedDimensions, mergers);
+      log.debug("Completed dim conversions in %,d millis.", System.currentTimeMillis() - startTime);
+
+      /************* Walk through data sets, merge them, and write merged columns *************/
+      progress.progress();
+      final TimeAndDimsIterator timeAndDimsIterator = makeMergedTimeAndDimsIterator(
+          adapters,
+          IndexableAdapter::getRows,
+          mergedDimensionsWithTime,
+          mergedMetrics,
+          rowMergerFn,
+          handlers,
+          mergers
+      );
+      closer.register(timeAndDimsIterator);
+      timeWriter = setupTimeWriter(segmentWriteOutMedium, indexSpec);
+      metricWriters =
+          setupMetricsWriters(segmentWriteOutMedium, mergedMetrics, metricFormats, indexSpec, outputPrefix);
+      indexMergeResult = mergeIndexesAndWriteColumns(
+          adapters,
+          progress,
+          timeAndDimsIterator,
+          timeWriter,
+          metricWriters,
+          mergers
+      );
+
+      /************ Create Inverted Indexes *************/
+      for (DimensionMergerV9 merger : mergers) {
+        merger.writeIndexes(indexMergeResult.rowNumConversions);
+      }
+    }
+    return new MergedColumns(
+        metricFormats,
+        dimFormats,
+        mergers,
+        mergersMap,
+        timeWriter,
+        metricWriters,
+        indexMergeResult
+    );
+  }
+
+  /**
+   * Whether {@link #mergeColumns} can write each column independently of the others.
+   * This is the case for dimensions of the basic types and all metrics, if all adapters support it.
+   */
+  @VisibleForTesting
+  protected boolean canMergeColumnwise(List<IndexableAdapter> adapters, Collection<DimensionHandler> handlers)
+  {
+    return !adapters.isEmpty()
+           && adapters.stream().allMatch(adapter -> adapter instanceof ColumnarIndexableAdapter)
+           && handlers.stream().allMatch(handler -> COLUMNWISE_DIMENSION_HANDLERS.contains(handler.getClass()));
+  }
+
+  /**
+   * Maximum number of threads that write columns at the same time, including the calling thread.
+   */
+  @VisibleForTesting
+  protected int getMaxColumnThreads()
+  {
+    return Math.min(MAX_COLUMN_THREADS, Runtime.getRuntime().availableProcessors());
+  }
+
+  private IndexMergeResult mergeColumnwise(
+      final List<IndexableAdapter> adapters,
+      final List<String> mergedDimensionsWithTime,
+      final List<String> mergedDimensions,
+      final List<String> mergedMetrics,
+      final @Nullable AggregatorFactory[] rollupMetricAggs,
+      final Map<String, DimensionHandler> handlers,
+      final List<DimensionMergerV9> mergers,
+      final GenericColumnSerializer timeWriter,
+      final List<GenericColumnSerializer> metricWriters,
+      final Map<String, ColumnFormat> metricFormats,
+      final ColumnTaskRunner taskRunner
+  ) throws IOException
+  {
+    long startTime = System.currentTimeMillis();
+    final List<ColumnTaskRunner.ColumnTask> dictionaryTasks = new ArrayList<>();
+    for (DimensionMergerV9 merger : mergers) {
+      if (merger instanceof DictionaryEncodedColumnMerger) {
+        dictionaryTasks.add(() -> merger.writeMergedValueDictionary(adapters));
+      }
+    }
+    taskRunner.run(dictionaryTasks);
+    log.debug("Completed dim conversions in %,d millis.", System.currentTimeMillis() - startTime);
+
+    startTime = System.currentTimeMillis();
+    final ColumnwiseRowMerger rowMerger = new ColumnwiseRowMerger(
+        adapters.stream().map(adapter -> (ColumnarIndexableAdapter) adapter).collect(Collectors.toList()),
+        taskRunner
+    );
+    if (adapters.size() > 1 || rollupMetricAggs != null) {
+      try (final MergingRowIterator rowIterator = (MergingRowIterator) makeMergedTimeAndDimsIterator(
+          adapters,
+          adapter -> ((ColumnarIndexableAdapter) adapter).getRowsForOrdering(),
+          mergedDimensionsWithTime,
+          mergedMetrics,
+          MergingRowIterator::new,
+          handlers,
+          mergers
+      )) {
+        rowMerger.setRowOrder(rowIterator, rollupMetricAggs != null);
+      }
+    }
+    log.debug("Completed row order in %,d millis.", System.currentTimeMillis() - startTime);
+
+    // The columns that are likely to take the most time come first, so that no thread is left alone with one at the end.
+    startTime = System.currentTimeMillis();
+    final List<Pair<Integer, ColumnTaskRunner.ColumnTask>> columnTasks = new ArrayList<>();
+    final long[] minMaxTime = new long[2];
+    columnTasks.add(
+        Pair.of(
+            0,
+            () -> {
+              final long[] result = rowMerger.writeTime(timeWriter);
+              minMaxTime[0] = result[0];
+              minMaxTime[1] = result[1];
+            }
+        )
+    );
+    for (int i = 0; i < mergedMetrics.size(); i++) {
+      final String metric = mergedMetrics.get(i);
+      final GenericColumnSerializer writer = metricWriters.get(i);
+      final AggregatorFactory rollupAggregator = rollupMetricAggs == null ? null : rollupMetricAggs[i];
+      columnTasks.add(
+          Pair.of(
+              metricFormats.get(metric).getLogicalType().is(ValueType.COMPLEX) ? Integer.MAX_VALUE : 0,
+              () -> rowMerger.writeMetric(metric, writer, rollupAggregator)
+          )
+      );
+    }
+    for (int i = 0; i < mergedDimensions.size(); i++) {
+      final String dimension = mergedDimensions.get(i);
+      final DimensionMergerV9 merger = mergers.get(i);
+      columnTasks.add(
+          Pair.of(
+              merger instanceof DictionaryEncodedColumnMerger
+              ? ((DictionaryEncodedColumnMerger<?>) merger).cardinality
+              : 0,
+              () -> rowMerger.writeDimension(dimension, merger)
+          )
+      );
+    }
+    columnTasks.sort(Comparator.comparing(task -> -task.lhs));
+    taskRunner.run(columnTasks.stream().map(task -> task.rhs).collect(Collectors.toList()));
+    final int rowCount = rowMerger.getNumMergedRows();
+    log.debug("Completed columns of %,d rows in %,d millis.", rowCount, System.currentTimeMillis() - startTime);
+
+    return new IndexMergeResult(
+        rowMerger.getRowNumConversions(),
+        rowCount,
+        rowCount == 0 ? null : minMaxTime[0],
+        rowCount == 0 ? null : minMaxTime[1]
     );
   }
 
@@ -765,7 +1038,7 @@ public abstract class IndexMergerBase implements IndexMerger
       final ProgressIndicator progress,
       final TimeAndDimsIterator timeAndDimsIterator,
       final GenericColumnSerializer timeWriter,
-      final ArrayList<GenericColumnSerializer> metricWriters,
+      final List<GenericColumnSerializer> metricWriters,
       final List<DimensionMergerV9> mergers
   ) throws IOException
   {
@@ -979,6 +1252,7 @@ public abstract class IndexMergerBase implements IndexMerger
 
   protected TimeAndDimsIterator makeMergedTimeAndDimsIterator(
       final List<IndexableAdapter> indexes,
+      final Function<IndexableAdapter, TransformableRowIterator> rowsFn,
       final List<String> mergedDimensionsWithTime,
       final List<String> mergedMetrics,
       final Function<List<TransformableRowIterator>, TimeAndDimsIterator> rowMergerFn,
@@ -989,7 +1263,7 @@ public abstract class IndexMergerBase implements IndexMerger
     List<TransformableRowIterator> perIndexRowIterators = Lists.newArrayListWithCapacity(indexes.size());
     for (int i = 0; i < indexes.size(); ++i) {
       final IndexableAdapter adapter = indexes.get(i);
-      TransformableRowIterator target = adapter.getRows();
+      TransformableRowIterator target = rowsFn.apply(adapter);
       if (!mergedDimensionsWithTime.equals(adapter.getDimensionNames(true))
           || !mergedMetrics.equals(adapter.getMetricNames())) {
         target = makeRowIteratorWithReorderedColumns(
@@ -1208,6 +1482,39 @@ public abstract class IndexMergerBase implements IndexMerger
       this.rowCount = rowCount;
       this.minTime = minTime;
       this.maxTime = maxTime;
+    }
+  }
+
+  /**
+   * Columns of a merged table that are written, but not yet part of the segment file.
+   */
+  protected static class MergedColumns
+  {
+    protected final Map<String, ColumnFormat> metricFormats;
+    protected final List<ColumnFormat> dimFormats;
+    protected final List<DimensionMergerV9> mergers;
+    protected final Map<String, DimensionMergerV9> mergersMap;
+    protected final GenericColumnSerializer timeWriter;
+    protected final List<GenericColumnSerializer> metricWriters;
+    protected final IndexMergeResult indexMergeResult;
+
+    private MergedColumns(
+        Map<String, ColumnFormat> metricFormats,
+        List<ColumnFormat> dimFormats,
+        List<DimensionMergerV9> mergers,
+        Map<String, DimensionMergerV9> mergersMap,
+        GenericColumnSerializer timeWriter,
+        List<GenericColumnSerializer> metricWriters,
+        IndexMergeResult indexMergeResult
+    )
+    {
+      this.metricFormats = metricFormats;
+      this.dimFormats = dimFormats;
+      this.mergers = mergers;
+      this.mergersMap = mergersMap;
+      this.timeWriter = timeWriter;
+      this.metricWriters = metricWriters;
+      this.indexMergeResult = indexMergeResult;
     }
   }
 
