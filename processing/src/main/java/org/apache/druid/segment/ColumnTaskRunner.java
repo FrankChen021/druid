@@ -24,10 +24,10 @@ import org.apache.druid.java.util.common.ISE;
 import org.apache.druid.java.util.common.concurrent.HelperThreadPool;
 
 import java.io.IOException;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -62,17 +62,17 @@ class ColumnTaskRunner
    */
   void run(List<ColumnTask> tasks) throws IOException
   {
-    final Iterator<ColumnTask> remainingTasks = tasks.iterator();
+    final AtomicInteger nextTask = new AtomicInteger();
     final Queue<HelperThreadPool.Task<?>> helperTasks = new ConcurrentLinkedQueue<>();
     try {
       for (int i = 0; i < Math.min(helperThreadPool.getNumThreads(), tasks.size() - 1); i++) {
-        submitHelperTask(remainingTasks, helperTasks);
+        submitHelperTask(tasks, nextTask, helperTasks);
       }
     }
     catch (Throwable t) {
       failure.compareAndSet(null, t);
     }
-    while (runNextTask(remainingTasks)) {
+    while (runNextTask(tasks, nextTask)) {
       // The calling thread runs tasks until there are no more.
     }
 
@@ -103,13 +103,17 @@ class ColumnTaskRunner
    * Submits a helper task that runs only one of the remaining tasks and then submits the next helper task,
    * so that other users of the pool get their turn after each column.
    */
-  private void submitHelperTask(Iterator<ColumnTask> remainingTasks, Queue<HelperThreadPool.Task<?>> helperTasks)
+  private void submitHelperTask(
+      List<ColumnTask> tasks,
+      AtomicInteger nextTask,
+      Queue<HelperThreadPool.Task<?>> helperTasks
+  )
   {
     helperTasks.add(
         helperThreadPool.submit(
             () -> {
-              if (runNextTask(remainingTasks)) {
-                submitHelperTask(remainingTasks, helperTasks);
+              if (runNextTask(tasks, nextTask)) {
+                submitHelperTask(tasks, nextTask, helperTasks);
               }
               return null;
             }
@@ -120,18 +124,15 @@ class ColumnTaskRunner
   /**
    * Returns whether a task was run successfully, so that the next one can follow.
    */
-  private boolean runNextTask(Iterator<ColumnTask> remainingTasks)
+  private boolean runNextTask(List<ColumnTask> tasks, AtomicInteger nextTask)
   {
+    final int i = nextTask.getAndIncrement();
+    if (i >= tasks.size()) {
+      return false;
+    }
     try {
-      final ColumnTask task;
-      synchronized (remainingTasks) {
-        if (!remainingTasks.hasNext()) {
-          return false;
-        }
-        task = remainingTasks.next();
-      }
       checkStopped();
-      task.run();
+      tasks.get(i).run();
       return true;
     }
     catch (Throwable t) {

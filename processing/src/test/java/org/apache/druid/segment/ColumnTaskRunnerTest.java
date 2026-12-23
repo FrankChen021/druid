@@ -34,6 +34,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicIntegerArray;
 
 public class ColumnTaskRunnerTest
 {
@@ -59,6 +60,24 @@ public class ColumnTaskRunnerTest
     Assertions.assertEquals(40, numRuns.get());
     Assertions.assertEquals(5, threads.size());
     Assertions.assertTrue(threads.contains(Thread.currentThread()));
+  }
+
+  @Test
+  public void testRunsEachTaskOnce() throws IOException
+  {
+    final HelperThreadPool pool = new HelperThreadPool(4);
+    for (int repetition = 0; repetition < 10_000; repetition++) {
+      final AtomicIntegerArray numRuns = new AtomicIntegerArray(1 + repetition % 8);
+      final List<ColumnTaskRunner.ColumnTask> tasks = new ArrayList<>();
+      for (int i = 0; i < numRuns.length(); i++) {
+        final int task = i;
+        tasks.add(() -> numRuns.incrementAndGet(task));
+      }
+      new ColumnTaskRunner(pool, new BaseProgressIndicator()).run(tasks);
+      for (int i = 0; i < numRuns.length(); i++) {
+        Assertions.assertEquals(1, numRuns.get(i));
+      }
+    }
   }
 
   @Test
