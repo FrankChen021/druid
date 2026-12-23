@@ -42,7 +42,8 @@ public interface ColumnarIndexableAdapter extends IndexableAdapter
    * @param columnName {@link org.apache.druid.segment.column.ColumnHolder#TIME_COLUMN_NAME},
    *                   or a name from {@link #getDimensionNames} or {@link #getMetricNames}
    * @param rowOffset  the row to read
-   * @param closer     for resources that must be released after the last read, it is only used by the calling thread
+   * @param closer     for resources that must be released after the last read,
+   *                   it is only used by the thread that calls this method
    */
   ColumnValueSelector<?> makeColumnSelector(String columnName, ReadableOffset rowOffset, Closer closer);
 

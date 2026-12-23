@@ -21,6 +21,7 @@ package org.apache.druid.segment.incremental;
 
 import it.unimi.dsi.fastutil.ints.IntIterator;
 import it.unimi.dsi.fastutil.ints.IntIterators;
+import org.apache.druid.java.util.common.io.Closer;
 import org.apache.druid.query.filter.DruidPredicateFactory;
 import org.apache.druid.query.filter.ValueMatcher;
 import org.apache.druid.query.monomorphicprocessing.RuntimeShapeInspector;
@@ -43,9 +44,9 @@ import java.util.Arrays;
  * First all rows are set. The conversion to ids of the sorted dictionary happens when the values are first read,
  * so that it is done by the thread that writes the column.
  *
- * The converted ids are released by {@link #release()} and when the rows of the last id are read,
- * because that is the last step of writing a column with bitmap indexes.
- * They are made again if they are still needed after that.
+ * The converted ids are released after the last step of writing the column. With bitmap indexes,
+ * this is when the rows of the last id are read, otherwise when the closer of the selector is closed.
+ * The ids are made again if they are still needed after that.
  */
 class SortedStringColumn
 {
@@ -100,9 +101,12 @@ class SortedStringColumn
   /**
    * Makes a selector that only supports {@link DimensionSelector#getRow()}, with ids of the sorted dictionary.
    */
-  DimensionSelector makeSelector(ReadableOffset rowOffset)
+  DimensionSelector makeSelector(ReadableOffset rowOffset, Closer closer)
   {
     makeIds();
+    if (!indexer.getColumnCapabilities().hasBitmapIndexes()) {
+      closer.register(this::release);
+    }
     final int[] ids = this.ids;
     final int[] rowEnds = this.rowEnds;
     if (rowEnds == null) {
@@ -173,7 +177,7 @@ class SortedStringColumn
   /**
    * Releases the converted ids. Selectors and {@link BitmapValues} that were made before can still be used.
    */
-  void release()
+  private void release()
   {
     ids = null;
     rowEnds = null;

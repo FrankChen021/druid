@@ -117,6 +117,33 @@ public class HelperThreadPoolTest
   }
 
   @Test
+  public void testFailureOfHelperThreadOutsideOfTask() throws Exception
+  {
+    final RuntimeException failure = new RuntimeException();
+    final CountDownLatch started = new CountDownLatch(1);
+    final HelperThreadPool pool = new HelperThreadPool(
+        1,
+        runnable -> {
+          final Thread thread = new Thread(runnable)
+          {
+            @Override
+            public void setContextClassLoader(ClassLoader classLoader)
+            {
+              started.countDown();
+              throw failure;
+            }
+          };
+          thread.setDaemon(true);
+          return thread;
+        }
+    );
+    final HelperThreadPool.Task<Integer> task = pool.submit(() -> 1);
+    started.await();
+    Assertions.assertSame(failure, Assertions.assertThrows(RuntimeException.class, task::get));
+    task.cancel();
+  }
+
+  @Test
   public void testCancelBeforeStart() throws Exception
   {
     final CountDownLatch release = new CountDownLatch(1);
@@ -131,8 +158,8 @@ public class HelperThreadPoolTest
     task.cancel();
     release.countDown();
     busyTask.get();
-    // This would run after the cancelled task.
-    pool.submit(() -> null).get();
+    // This runs on the helper thread, after it would have run the cancelled task.
+    occupyHelperThread(new CountDownLatch(0)).get();
     Assertions.assertFalse(hasRun.get());
     Assertions.assertThrows(CancellationException.class, task::get);
   }
