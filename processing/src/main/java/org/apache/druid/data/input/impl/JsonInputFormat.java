@@ -229,6 +229,12 @@ public class JsonInputFormat extends NestedInputFormat
     return size * CompressionUtils.estimatedCompressionFactor(CompressionUtils.Format.fromFileName(path));
   }
 
+  @Override
+  public boolean supportsConcurrentReaders()
+  {
+    return true;
+  }
+
   /**
    * Create a new JsonInputFormat object based on the given parameter
    *

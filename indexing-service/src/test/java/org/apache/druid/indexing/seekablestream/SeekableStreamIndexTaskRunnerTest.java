@@ -27,6 +27,7 @@ import com.google.common.util.concurrent.Futures;
 import org.apache.druid.client.DruidServer;
 import org.apache.druid.data.input.InputRow;
 import org.apache.druid.data.input.MapBasedInputRow;
+import org.apache.druid.data.input.impl.ByteEntity;
 import org.apache.druid.data.input.impl.DimensionsSpec;
 import org.apache.druid.data.input.impl.JsonInputFormat;
 import org.apache.druid.data.input.impl.StringDimensionSchema;
@@ -35,18 +36,25 @@ import org.apache.druid.discovery.DataNodeService;
 import org.apache.druid.discovery.DiscoveryDruidNode;
 import org.apache.druid.discovery.DruidNodeAnnouncer;
 import org.apache.druid.discovery.LookupNodeService;
+import org.apache.druid.indexer.TaskState;
+import org.apache.druid.indexer.TaskStatus;
 import org.apache.druid.indexer.granularity.UniformGranularitySpec;
+import org.apache.druid.indexer.partitions.DynamicPartitionsSpec;
 import org.apache.druid.indexing.common.LockGranularity;
 import org.apache.druid.indexing.common.TaskToolbox;
 import org.apache.druid.indexing.common.TestUtils;
+import org.apache.druid.indexing.common.config.TaskConfigBuilder;
 import org.apache.druid.indexing.common.task.NoopTestTaskReportFileWriter;
 import org.apache.druid.indexing.common.task.TestAppenderatorsManager;
 import org.apache.druid.indexing.seekablestream.common.OrderedPartitionableRecord;
 import org.apache.druid.indexing.seekablestream.common.OrderedSequenceNumber;
 import org.apache.druid.indexing.seekablestream.common.RecordSupplier;
+import org.apache.druid.indexing.seekablestream.common.StreamPartition;
 import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.FileUtils;
+import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.java.util.common.concurrent.Execs;
+import org.apache.druid.java.util.common.concurrent.HelperThreadPool;
 import org.apache.druid.java.util.common.granularity.Granularities;
 import org.apache.druid.java.util.emitter.service.ServiceMetricEvent;
 import org.apache.druid.java.util.metrics.StubServiceEmitter;
@@ -55,9 +63,11 @@ import org.apache.druid.segment.incremental.InputRowFilterResult;
 import org.apache.druid.segment.incremental.NoopRowIngestionMeters;
 import org.apache.druid.segment.indexing.DataSchema;
 import org.apache.druid.segment.realtime.ChatHandlerProvider;
+import org.apache.druid.segment.realtime.appenderator.AppenderatorDriverAddResult;
 import org.apache.druid.segment.realtime.appenderator.SegmentsAndCommitMetadata;
 import org.apache.druid.segment.realtime.appenderator.StreamAppenderator;
 import org.apache.druid.segment.realtime.appenderator.StreamAppenderatorDriver;
+import org.apache.druid.segment.realtime.appenderator.SwappedIndexReleaseGate;
 import org.apache.druid.server.coordination.ServerType;
 import org.apache.druid.server.coordinator.CreateDataSegments;
 import org.apache.druid.server.security.AuthTestUtils;
@@ -72,7 +82,11 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
@@ -87,6 +101,7 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -98,8 +113,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
+import java.util.stream.LongStream;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 
 public class SeekableStreamIndexTaskRunnerTest
 {
@@ -488,6 +506,86 @@ public class SeekableStreamIndexTaskRunnerTest
     emitter.verifyValue("ingest/rows/published", 10_000L);
   }
 
+  /**
+   * With helpers, records are polled and parsed ahead while the task is paused and its end offsets change.
+   */
+  @ParameterizedTest
+  @ValueSource(ints = {0, 1, 4})
+  @Timeout(60)
+  public void test_run_readsEachRecordOnce_whenPausedAndEndOffsetsChange(final int numHelpers) throws Exception
+  {
+    final StreamTaskRunner runner = createStreamTaskRunner(numHelpers);
+    final InMemoryStream stream = new InMemoryStream(task, numHelpers > 0);
+
+    final ExecutorService executor = Execs.singleThreaded("SeekableStreamIndexTaskRunnerTest-%d");
+    try {
+      final Future<TaskStatus> status = executor.submit(() -> runner.run(createTaskToolbox()));
+
+      final Map<String, String> checkpoint = stream.pauseAfterMoreRows(runner, status);
+      Assertions.assertEquals(200, runner.setEndOffsets(checkpoint, false).getStatus());
+
+      stream.pauseAfterMoreRows(runner, status);
+      runner.resume();
+
+      // Partition 0 ends at its current offset, and partition 1 in the middle of a batch.
+      final Map<String, String> endOffsets = new HashMap<>(stream.pauseAfterMoreRows(runner, status));
+      endOffsets.compute("1", (partition, offset) -> String.valueOf(Long.parseLong(offset) + 777));
+      Assertions.assertEquals(200, runner.setEndOffsets(endOffsets, true).getStatus());
+
+      Assertions.assertEquals(TaskState.SUCCESS, status.get().getStatusCode());
+      Assertions.assertEquals(endOffsets, runner.getCurrentOffsets());
+
+      for (final String partition : List.of("0", "1")) {
+        final long start = Long.parseLong(checkpoint.get(partition));
+        final long end = Long.parseLong(endOffsets.get(partition));
+        Assertions.assertEquals(
+            LongStream.range(0, end)
+                      .mapToObj(offset -> (offset < start ? "test_0" : "test_1") + " " + partition + " " + offset)
+                      .collect(Collectors.toList()),
+            stream.addedRows.stream()
+                            .filter(added -> added.split(" ")[1].equals(partition))
+                            .collect(Collectors.toList())
+        );
+      }
+      stream.verifyClosed();
+    }
+    finally {
+      executor.shutdownNow();
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"0, true", "4, true", "0, false", "4, false"})
+  @Timeout(60)
+  public void test_run_stopsHelpers_whenStopped(final int numHelpers, final boolean isGraceful) throws Exception
+  {
+    final StreamTaskRunner runner = createStreamTaskRunner(numHelpers);
+    final InMemoryStream stream = new InMemoryStream(task, numHelpers > 0);
+
+    final ExecutorService executor = Execs.singleThreaded("SeekableStreamIndexTaskRunnerTest-%d");
+    try {
+      final Future<TaskStatus> status = executor.submit(() -> runner.run(createTaskToolbox()));
+      stream.awaitMoreRows(status);
+      if (isGraceful) {
+        runner.stopGracefully();
+      } else {
+        runner.stopForcefully();
+      }
+      status.get();
+
+      // What was read ahead but not added has no effect.
+      long currentOffsets = 0;
+      for (final Object offset : runner.getCurrentOffsets().values()) {
+        currentOffsets += Long.parseLong((String) offset);
+      }
+      Assertions.assertEquals(stream.addedRows.size(), currentOffsets);
+      stream.verifyClosed();
+    }
+    finally {
+      executor.shutdownNow();
+    }
+  }
+
   @Test
   public void testAnnotateSegmentStampsDimensionValueSetShardSpecForObservedValues() throws Exception
   {
@@ -864,6 +962,7 @@ public class SeekableStreamIndexTaskRunnerTest
     final File taskWorkDir = createTaskWorkDirectory();
     return new TaskToolbox
         .Builder()
+        .config(new TaskConfigBuilder().build())
         .indexIO(TestHelper.getTestIndexIO())
         .taskWorkDir(taskWorkDir)
         .taskReportFileWriter(new NoopTestTaskReportFileWriter())
@@ -878,6 +977,16 @@ public class SeekableStreamIndexTaskRunnerTest
         .jsonMapper(TestHelper.JSON_MAPPER)
         .emitter(emitter)
         .build();
+  }
+
+  private StreamTaskRunner createStreamTaskRunner(final int numHelpers)
+  {
+    final String end = String.valueOf(Long.MAX_VALUE - 1);
+    createRunner(ImmutableMap.of("0", "0", "1", "0"), ImmutableMap.of("0", end, "1", end));
+    Mockito.when(task.getId()).thenReturn("task1");
+    Mockito.when(task.getSupervisorId()).thenReturn("supervisorId");
+    Mockito.when(task.getTuningConfig().getPartitionsSpec()).thenReturn(new DynamicPartitionsSpec(null, null));
+    return new StreamTaskRunner(task, new HelperThreadPool(numHelpers));
   }
 
   private File createTaskWorkDirectory()
@@ -1186,6 +1295,167 @@ public class SeekableStreamIndexTaskRunnerTest
     public void unannounce(DiscoveryDruidNode discoveryDruidNode)
     {
 
+    }
+  }
+
+  /**
+   * An endless stream with two partitions, for a task with a mocked driver.
+   */
+  private static class InMemoryStream
+  {
+    private static final int RECORDS_PER_POLL = 500;
+
+    private final Map<String, Long> positions = new HashMap<>();
+    private final AtomicBoolean isInUse = new AtomicBoolean();
+    private final List<String> addedRows = Collections.synchronizedList(new ArrayList<>());
+    private Set<StreamPartition<String>> assignment = Set.of();
+    private volatile boolean isClosed;
+    private volatile boolean isPolledAfterClose;
+    private volatile boolean isPolledByHelper;
+    private final boolean hasHelpers;
+
+    private InMemoryStream(final SeekableStreamIndexTask task, final boolean hasHelpers) throws Exception
+    {
+      this.hasHelpers = hasHelpers;
+      final RecordSupplier recordSupplier = Mockito.mock(
+          RecordSupplier.class,
+          invocation -> {
+            // Like a Kafka consumer, it can only be used by one thread at a time.
+            Assertions.assertTrue(isInUse.compareAndSet(false, true));
+            try {
+              switch (invocation.getMethod().getName()) {
+                case "assign":
+                  assignment = Set.copyOf((Set<StreamPartition<String>>) invocation.getArgument(0));
+                  return null;
+                case "seek":
+                  positions.put(
+                      ((StreamPartition<String>) invocation.getArgument(0)).getPartitionId(),
+                      Long.parseLong(invocation.getArgument(1))
+                  );
+                  return null;
+                case "poll":
+                  isPolledAfterClose |= isClosed;
+                  isPolledByHelper |= Thread.currentThread().getName().startsWith("ingestion-helper-");
+                  return poll();
+                case "close":
+                  isClosed = true;
+                  return null;
+                default:
+                  return Mockito.RETURNS_DEFAULTS.answer(invocation);
+              }
+            }
+            finally {
+              isInUse.set(false);
+            }
+          }
+      );
+      Mockito.when(task.newTaskRecordSupplier(any())).thenReturn(recordSupplier);
+
+      final SwappedIndexReleaseGate releaseGate = Mockito.mock(SwappedIndexReleaseGate.class);
+      Mockito.when(releaseGate.isWithinLimit()).thenReturn(true);
+      final StreamAppenderator appenderator = Mockito.mock(StreamAppenderator.class);
+      Mockito.when(appenderator.getSwappedIndexReleaseGate()).thenReturn(releaseGate);
+      Mockito.when(task.newAppenderator(any(), any(), any(), any())).thenReturn(appenderator);
+
+      final StreamAppenderatorDriver driver = Mockito.mock(StreamAppenderatorDriver.class);
+      Mockito.when(task.newDriver(any(), any(), any())).thenReturn(driver);
+      final AppenderatorDriverAddResult addResult = Mockito.mock(AppenderatorDriverAddResult.class);
+      Mockito.when(addResult.isOk()).thenReturn(true);
+      Mockito.when(driver.add(any(), any(), any(), anyBoolean(), anyBoolean())).thenAnswer(invocation -> {
+        final InputRow added = invocation.getArgument(0);
+        addedRows.add(invocation.getArgument(1) + " " + added.getRaw("d1") + " " + added.getRaw("d2"));
+        return addResult;
+      });
+      final SegmentsAndCommitMetadata published =
+          new SegmentsAndCommitMetadata(Collections.emptyList(), "metadata").withWasPublished(true);
+      Mockito.when(driver.publish(any(), any(), any(), any())).thenReturn(Futures.immediateFuture(published));
+      Mockito.when(driver.registerHandoff(any())).thenReturn(Futures.immediateFuture(published));
+    }
+
+    private List<OrderedPartitionableRecord<String, String, ByteEntity>> poll()
+    {
+      final List<OrderedPartitionableRecord<String, String, ByteEntity>> records = new ArrayList<>();
+      final List<StreamPartition<String>> partitions = List.copyOf(assignment);
+      for (int i = 0; i < RECORDS_PER_POLL && !partitions.isEmpty(); i++) {
+        final String partition = partitions.get(i % partitions.size()).getPartitionId();
+        final long offset = positions.merge(partition, 1L, Long::sum) - 1;
+        final String row = StringUtils.format(
+            "{\"timestamp\":\"2020-01-01\",\"d1\":\"%s\",\"d2\":\"%d\"}",
+            partition,
+            offset
+        );
+        records.add(
+            new OrderedPartitionableRecord<>(
+                "test",
+                partition,
+                String.valueOf(offset),
+                List.of(new ByteEntity(StringUtils.toUtf8(row)))
+            )
+        );
+      }
+      return records;
+    }
+
+    private void awaitMoreRows(final Future<TaskStatus> status) throws Exception
+    {
+      final int numRows = addedRows.size() + 5 * RECORDS_PER_POLL;
+      while (addedRows.size() < numRows || isPolledByHelper != hasHelpers) {
+        Assertions.assertFalse(status.isDone(), "The task must still run");
+        Thread.sleep(1);
+      }
+    }
+
+    private Map<String, String> pauseAfterMoreRows(final StreamTaskRunner runner, final Future<TaskStatus> status)
+        throws Exception
+    {
+      awaitMoreRows(status);
+      runner.pause();
+      waitForStatus(runner, SeekableStreamIndexTaskRunner.Status.PAUSED);
+      return Map.copyOf(runner.getCurrentOffsets());
+    }
+
+    private void verifyClosed()
+    {
+      Assertions.assertTrue(isClosed);
+      Assertions.assertFalse(isPolledAfterClose);
+    }
+  }
+
+  /**
+   * Uses the {@link RecordSupplier}, and has exclusive end offsets.
+   */
+  private static class StreamTaskRunner extends TestSeekableStreamIndexTaskRunner
+  {
+    private final HelperThreadPool helperThreadPool;
+
+    private StreamTaskRunner(final SeekableStreamIndexTask task, final HelperThreadPool helperThreadPool)
+    {
+      super(task, LockGranularity.TIME_CHUNK);
+      this.helperThreadPool = helperThreadPool;
+    }
+
+    @Override
+    protected HelperThreadPool getHelperThreadPool()
+    {
+      return helperThreadPool;
+    }
+
+    @Override
+    protected List<OrderedPartitionableRecord> getRecords(final RecordSupplier recordSupplier, final TaskToolbox toolbox)
+    {
+      return recordSupplier.poll(100);
+    }
+
+    @Override
+    protected List<OrderedPartitionableRecord> pollAhead(final RecordSupplier recordSupplier, final int numRecords)
+    {
+      return recordSupplier.poll(0);
+    }
+
+    @Override
+    protected boolean isEndOffsetExclusive()
+    {
+      return true;
     }
   }
 
