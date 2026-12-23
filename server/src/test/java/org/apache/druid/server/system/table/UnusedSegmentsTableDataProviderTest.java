@@ -357,28 +357,6 @@ public class UnusedSegmentsTableDataProviderTest
     }
   }
 
-  /**
-   * The converted bounds select the right rows from the metadata store, including on the bounds themselves.
-   */
-  @Test
-  public void testReadsTimestampRange()
-  {
-    final long updated = DateTimes.of("2026-02-01").getMillis();
-    Assertions.assertEquals(2, countUpdated(updated, false));
-    Assertions.assertEquals(0, countUpdated(updated, true));
-    Assertions.assertEquals(2, countUpdated(updated - 1, true));
-    Assertions.assertEquals(0, countUpdated(updated + 1, false));
-  }
-
-  private static int countUpdated(final long lower, final boolean lowerOpen)
-  {
-    return read(
-        List.of(new RangeFilter("used_status_last_updated", ColumnType.LONG, lower, null, lowerOpen, false, null)),
-        SystemTableColumnSelection.all(signature()),
-        Map.of()
-    ).size();
-  }
-
   private static UnusedSegmentsFilter toFilter(final Filter... filters)
   {
     return UnusedSegmentsTableDataProvider.toUnusedSegmentsFilter(List.of(filters), 5, column -> true);

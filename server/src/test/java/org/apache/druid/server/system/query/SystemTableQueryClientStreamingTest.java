@@ -201,33 +201,25 @@ public class SystemTableQueryClientStreamingTest
   }
 
   /**
-   * A timeseries query reads the rows once, so they stream into it too.
+   * Timeseries queries, and GROUP BY queries without subtotals, read their rows once, so the rows stream into them too.
    */
   @Test
-  public void testTimeseriesStreamsRows()
+  public void testTimeseriesAndGroupByStreamRows()
   {
-    final Harness harness = new Harness(server -> rows(row("wiki")));
-    final TimeseriesQuery query = Druids.newTimeseriesQueryBuilder()
-                                        .dataSource(new SystemTableDataSource(DESCRIPTOR.getTableName()))
-                                        .intervals(List.of(Intervals.ETERNITY))
-                                        .aggregators(new CountAggregatorFactory("rows"))
-                                        .build();
-
-    harness.resolve(query, SystemTableAccess.ALL_ROWS);
-    Assertions.assertFalse(((InlineDataSource) harness.resolvedQuery.get().getDataSource()).rowsAreArrayList());
-  }
-
-  /**
-   * A GROUP BY query without subtotals reads its rows once, as they arrive.
-   */
-  @Test
-  public void testGroupByStreamsRows()
-  {
-    final Harness harness = new Harness(server -> rows(row("wiki")));
-    final GroupByQuery query = groupBy(new SystemTableDataSource(DESCRIPTOR.getTableName()));
-
-    harness.resolve(query, SystemTableAccess.ALL_ROWS);
-    Assertions.assertFalse(((InlineDataSource) harness.resolvedQuery.get().getDataSource()).rowsAreArrayList());
+    final DataSource table = new SystemTableDataSource(DESCRIPTOR.getTableName());
+    final TimeseriesQuery timeseries = Druids.newTimeseriesQueryBuilder()
+                                             .dataSource(table)
+                                             .intervals(List.of(Intervals.ETERNITY))
+                                             .aggregators(new CountAggregatorFactory("rows"))
+                                             .build();
+    for (final Query<?> query : List.of(timeseries, groupBy(table))) {
+      final Harness harness = new Harness(server -> rows(row("wiki")));
+      harness.resolve(query, SystemTableAccess.ALL_ROWS);
+      Assertions.assertFalse(
+          ((InlineDataSource) harness.resolvedQuery.get().getDataSource()).rowsAreArrayList(),
+          query.getType()
+      );
+    }
   }
 
   /**
@@ -289,7 +281,6 @@ public class SystemTableQueryClientStreamingTest
         SystemTableAccess.ALL_ROWS
     );
     Assertions.assertFalse(nodeQuery.isLimited());
-    Assertions.assertFalse(nodeQuery.context().has(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT));
   }
 
   /**

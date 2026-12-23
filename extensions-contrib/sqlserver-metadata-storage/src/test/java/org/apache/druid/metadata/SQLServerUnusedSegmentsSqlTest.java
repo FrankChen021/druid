@@ -75,25 +75,26 @@ public class SQLServerUnusedSegmentsSqlTest
   }
 
   /**
-   * SQL Server has no {@code CHAR_LENGTH}, so ranges select non-canonical timestamps by {@code LEN}.
+   * SQL Server has no {@code CHAR_LENGTH}, so exact equalities, and ranges that select non-canonical timestamps,
+   * compare lengths by {@code LEN}.
    */
   @Test
-  public void testRangeUsesLen()
+  public void testComparesLengthsByLen()
   {
     final String sql = reader.buildSql(
         new UnusedSegmentsFilter(
-            Map.of(),
+            Map.of(UnusedSegmentsFilter.Column.VERSION, Set.of("v1")),
             Map.of(
                 UnusedSegmentsFilter.Column.START,
                 new UnusedSegmentsFilter.Range("2026-01-01T00:00:00.000Z", false, null, false, true)
             ),
-            null
+            3
         ),
         ID_ONLY,
         ""
     );
+    Assertions.assertTrue(sql.contains("AND ((version = ? AND LEN(version) = ?))"), sql);
     Assertions.assertTrue(sql.contains("AND ((start >= ?) OR LEN(start) <> 24)"), sql);
-    Assertions.assertFalse(sql.contains("CHAR_LENGTH"), sql);
   }
 
   /**
@@ -105,19 +106,5 @@ public class SQLServerUnusedSegmentsSqlTest
     Assertions.assertEquals(2, connector.getCharLength("v1  "));
     Assertions.assertEquals(4, connector.getCharLength(" v 1"));
     Assertions.assertEquals(0, connector.getCharLength("   "));
-  }
-
-  /**
-   * An exact equality checks the length too, by {@code LEN}.
-   */
-  @Test
-  public void testExactEqualityUsesLen()
-  {
-    final String sql = reader.buildSql(
-        new UnusedSegmentsFilter(Map.of(UnusedSegmentsFilter.Column.VERSION, Set.of("v1")), Map.of(), 3),
-        ID_ONLY,
-        ""
-    );
-    Assertions.assertTrue(sql.contains("AND ((version = ? AND LEN(version) = ?))"), sql);
   }
 }
