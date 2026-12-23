@@ -29,6 +29,7 @@ import com.google.common.collect.Maps;
 import com.google.common.primitives.Ints;
 import com.google.common.primitives.Longs;
 import com.google.errorprone.annotations.concurrent.GuardedBy;
+import org.apache.druid.collections.bitmap.BitmapFactory;
 import org.apache.druid.data.input.InputRow;
 import org.apache.druid.data.input.ListBasedInputRow;
 import org.apache.druid.data.input.MapBasedInputRow;
@@ -52,6 +53,7 @@ import org.apache.druid.query.dimension.DimensionSpec;
 import org.apache.druid.query.monomorphicprocessing.RuntimeShapeInspector;
 import org.apache.druid.segment.ColumnInspector;
 import org.apache.druid.segment.ColumnSelectorFactory;
+import org.apache.druid.segment.ColumnTaskRunner;
 import org.apache.druid.segment.ColumnValueSelector;
 import org.apache.druid.segment.CursorBuildSpec;
 import org.apache.druid.segment.DimensionHandler;
@@ -62,6 +64,7 @@ import org.apache.druid.segment.DoubleColumnSelector;
 import org.apache.druid.segment.EncodedKeyComponent;
 import org.apache.druid.segment.FloatColumnSelector;
 import org.apache.druid.segment.IndexSpec;
+import org.apache.druid.segment.IndexableAdapter;
 import org.apache.druid.segment.LongColumnSelector;
 import org.apache.druid.segment.Metadata;
 import org.apache.druid.segment.NestedCommonFormatColumnHandler;
@@ -407,6 +410,16 @@ public abstract class IncrementalIndex implements IncrementalIndexRowSelector, C
   public abstract boolean canAppendRow();
 
   public abstract String getOutOfRowsReason();
+
+  /**
+   * Makes the adapter that is used to persist this index.
+   *
+   * @param taskRunner can be used to read the rows with several threads
+   */
+  public IndexableAdapter makeAdapter(Interval dataInterval, BitmapFactory bitmapFactory, ColumnTaskRunner taskRunner)
+  {
+    return new IncrementalIndexAdapter(dataInterval, this, bitmapFactory, taskRunner);
+  }
 
   protected abstract void initAggs(
       AggregatorFactory[] metrics,

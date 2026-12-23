@@ -649,12 +649,16 @@ public class MultiStageQueryContext
     return destination;
   }
 
-  public static int getMaxRowsInMemory(final QueryContext queryContext)
+  /**
+   * Returns null if the context does not set it, since the default depends on how segments are built.
+   */
+  @Nullable
+  public static Integer getMaxRowsInMemory(final QueryContext queryContext)
   {
     if (queryContext.has(QueryContextParameters.MAX_ROWS_IN_MEMORY)) {
-      return queryContext.getOrDefault(QueryContextParameters.MAX_ROWS_IN_MEMORY);
+      return queryContext.get(QueryContextParameters.MAX_ROWS_IN_MEMORY);
     }
-    return queryContext.getOrDefault(QueryContextParameters.ROWS_IN_MEMORY);
+    return queryContext.getOrDefault(QueryContextParameters.ROWS_IN_MEMORY, null);
   }
 
   public static Integer getMaxNumSegments(final QueryContext queryContext)

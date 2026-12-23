@@ -603,7 +603,6 @@ The response shows an example report for a query.
               ],
               "tuningConfig": {
                 "maxNumWorkers": 1,
-                "maxRowsInMemory": 100000,
                 "rowsPerSegment": 3000000
               }
             },

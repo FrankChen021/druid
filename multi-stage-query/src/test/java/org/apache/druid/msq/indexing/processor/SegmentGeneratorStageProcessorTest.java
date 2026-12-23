@@ -77,6 +77,34 @@ class SegmentGeneratorStageProcessorTest
   }
 
   @Test
+  public void testMaxRowsInMemory()
+  {
+    final MSQTuningConfig unset = MSQTuningConfig.defaultConfig();
+    final MSQTuningConfig set = new MSQTuningConfig(null, 1000, null, null, null);
+
+    // Without rollup, memory is limited by the real size of the rows.
+    Assertions.assertEquals(Integer.MAX_VALUE, getMaxRowsInMemory(false, unset));
+    Assertions.assertEquals(1000, getMaxRowsInMemory(false, set));
+
+    Assertions.assertEquals(100_000, getMaxRowsInMemory(true, unset));
+    Assertions.assertEquals(1000, getMaxRowsInMemory(true, set));
+  }
+
+  private static int getMaxRowsInMemory(final boolean rollup, final MSQTuningConfig tuningConfig)
+  {
+    final DataSchema dataSchema =
+        DataSchema.builder()
+                  .withDataSource("test")
+                  .withTimestamp(new TimestampSpec("timestamp", "auto", null))
+                  .withGranularity(new UniformGranularitySpec(Granularities.HOUR, Granularities.NONE, rollup, null))
+                  .withDimensions(new StringDimensionSchema("a"))
+                  .withAggregators(new CountAggregatorFactory("cnt"))
+                  .build();
+    return SegmentGeneratorStageProcessor.makeAppenderatorConfig(dataSchema, tuningConfig, null, null)
+                                         .getMaxRowsInMemory();
+  }
+
+  @Test
   public void testEqualsAndHashCode()
   {
     EqualsVerifier.forClass(SegmentGeneratorStageProcessor.class).usingGetClass().verify();

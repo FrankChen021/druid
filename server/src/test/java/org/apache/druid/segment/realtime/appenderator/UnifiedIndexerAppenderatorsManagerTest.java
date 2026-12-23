@@ -110,6 +110,7 @@ public class UnifiedIndexerAppenderatorsManagerTest extends InitializedNullHandl
     appenderatorConfig = EasyMock.createMock(AppenderatorConfig.class);
     EasyMock.expect(appenderatorConfig.getMaxPendingPersists()).andReturn(0);
     EasyMock.expect(appenderatorConfig.isSkipBytesInMemoryOverheadCheck()).andReturn(false);
+    EasyMock.expect(appenderatorConfig.getAppendableIndexSpec()).andReturn(TuningConfig.DEFAULT_APPENDABLE_INDEX).anyTimes();
     EasyMock.replay(appenderatorConfig);
 
     appenderator = createBatchAppenderator(appenderatorConfig, new RuntimeInfo());
@@ -152,6 +153,7 @@ public class UnifiedIndexerAppenderatorsManagerTest extends InitializedNullHandl
     final AppenderatorConfig baseConfig = EasyMock.createMock(AppenderatorConfig.class);
     EasyMock.expect(baseConfig.getMaxPendingPersists()).andReturn(0);
     EasyMock.expect(baseConfig.isSkipBytesInMemoryOverheadCheck()).andReturn(false);
+    EasyMock.expect(baseConfig.getAppendableIndexSpec()).andReturn(TuningConfig.DEFAULT_APPENDABLE_INDEX).anyTimes();
     EasyMock.replay(baseConfig);
     final RuntimeInfo runtimeInfo = new RuntimeInfo()
     {

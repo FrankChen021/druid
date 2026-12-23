@@ -127,6 +127,11 @@ public class MSQTuningConfig
     return maxRowsInMemory != null ? maxRowsInMemory : DEFAULT_MAX_ROWS_IN_MEMORY;
   }
 
+  public boolean isMaxRowsInMemorySet()
+  {
+    return maxRowsInMemory != null;
+  }
+
   public int getRowsPerSegment()
   {
     return rowsPerSegment != null ? rowsPerSegment : PartitionsSpec.DEFAULT_MAX_ROWS_PER_SEGMENT;
