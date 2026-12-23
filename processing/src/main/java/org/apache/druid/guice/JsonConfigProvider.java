@@ -211,7 +211,7 @@ public class JsonConfigProvider<T> implements Provider<T>
   private Properties props;
   private JsonConfigurator configurator;
 
-  private T retVal = null;
+  private volatile T retVal = null;
 
   public JsonConfigProvider(
       String propertyBase,
@@ -232,6 +232,39 @@ public class JsonConfigProvider<T> implements Provider<T>
   {
     this.props = props;
     this.configurator = configurator;
+  }
+
+  /**
+   * Returns the property prefix of the configuration.
+   * Reading it does not initialize the configuration.
+   */
+  public String getPropertyBase()
+  {
+    return propertyBase;
+  }
+
+  public Class<T> getConfigClass()
+  {
+    return classToProvide;
+  }
+
+  /**
+   * Returns the class that is created when no property is set, or null if the configuration class is deserialized
+   * from an empty JSON object.
+   */
+  @Nullable
+  public Class<? extends T> getDefaultClass()
+  {
+    return defaultClass;
+  }
+
+  /**
+   * Returns the already configured object, or null without invoking the provider.
+   */
+  @Nullable
+  public T getInitializedConfig()
+  {
+    return retVal;
   }
 
   @Override

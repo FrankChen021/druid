@@ -20,14 +20,15 @@
 package org.apache.druid.storage.s3;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import org.apache.druid.metadata.PasswordProvider;
 
 public class S3SSECustomConfig
 {
   @JsonProperty
-  private String base64EncodedKey;
+  private PasswordProvider base64EncodedKey;
 
   public String getBase64EncodedKey()
   {
-    return base64EncodedKey;
+    return base64EncodedKey == null ? null : base64EncodedKey.getPassword();
   }
 }

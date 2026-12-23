@@ -180,6 +180,7 @@ execution:
 - [`sys.server_segments`](#server_segments-table)
 - [`sys.query_context_parameters`](#query_context_parameters-table)
 - [`sys.server_properties`](#server_properties-table)
+- [`sys.configurations`](#configurations-table)
 
 The parameter defaults to `false`. During a rolling upgrade, leave the server property and the parameter disabled
 until all services have been upgraded. After the upgrade, you can enable it by query or set
@@ -432,6 +433,158 @@ SELECT name, deprecation
 FROM sys.query_context_parameters
 WHERE deprecation IS NOT NULL
 ```
+
+### CONFIGURATIONS table
+
+The `sys.configurations` table lists properties registered through `JsonConfigProvider` on each discovered Druid
+process, including properties absent from runtime property files, with their configured, effective, and default
+values. It requires [native query execution](#native-query-execution): the native SQL engine, the
+`druid.query.enableDruidEngineForSystemTables` server property, and `useDruidEngineForSystemTables=true`. There is no
+SQL-layer fallback for this table. The user must have `READ` permission on the `CONFIG` resource, in addition to any
+configured system-table permissions.
+
+|Column|Type|Notes|
+|------|-----|-----|
+|`server`|VARCHAR|Host and port of the process|
+|`service_name`|VARCHAR|Service name of the process|
+|`node_roles`|VARCHAR|List of roles performed by the process|
+|`property`|VARCHAR|Full configuration property path, using Jackson property names|
+|`config_class`|VARCHAR|Configuration class that reads the property on this process|
+|`value_type`|VARCHAR|Logical type of the property: `Boolean`, `Integer`, `Long`, `Float`, `Double`, `String`, `Class`, `Enum`, `HumanReadableBytes`, `Duration`, `Timestamp`, `Secret`, `Json`, `Array<T>`, or `Map<K, V>`. A class with no logical type is shown as its simple name.|
+|`constraints`|COMPLEX<json>|Constraints on the values of the property, or null if there are none: the values of an enum, the subtype names of a polymorphic type, and the bounds, pattern, and not-null requirement set by `@Min`, `@Max`, `@HumanReadableBytesRange`, `@Pattern`, and `@NotNull`|
+|`value_source`|VARCHAR|`PROPERTY` if the property is set directly, `PARENT_JSON` if it is set inside the JSON value of a parent property, or `DEFAULT` if it is not set|
+|`default_value`|VARCHAR|Value of the configuration class when no property is set, in the same format as `effective_value`|
+|`configured_value`|VARCHAR|Text as written in the runtime properties at this exact property path, before variable substitution. JSON arrays and objects are written compactly. `<masked>` if the property's type can hold a secret. Null if the property is not set at this exact path, or if it is a nested object that cannot be inspected.|
+|`effective_value`|VARCHAR|Value the process is using: plain scalar text, or JSON text for collections, maps, and objects, read from the initialized getter or field|
+|`is_changed`|BIGINT|1 if the effective value differs from the default value, 0 if not. Null if either is unknown.|
+|`status`|VARCHAR|`AVAILABLE`, `NOT_INITIALIZED`, `UNSUPPORTED`, or `ERROR`|
+|`error_message`|VARCHAR|Generic diagnostic for an inspection or node failure; null otherwise|
+
+For example:
+
+```sql
+SET useDruidEngineForSystemTables = 'true';
+SELECT server, property, configured_value, effective_value, default_value, is_changed
+FROM sys.configurations
+WHERE property LIKE 'druid.indexer.tasklock.%'
+ORDER BY server, property;
+```
+
+To list the properties that differ from their defaults, for example to compare them with the result from a
+previous release after an upgrade:
+
+```sql
+SET useDruidEngineForSystemTables = 'true';
+SELECT server, property, effective_value, default_value, status
+FROM sys.configurations
+WHERE is_changed = 1 OR status = 'ERROR';
+```
+
+Including `ERROR` rows keeps an unreachable process from looking unchanged.
+
+Reading this table does not initialize unused configuration objects. Their property names, types, and default
+values remain visible, except the default values of secrets, but their status is `NOT_INITIALIZED` and they have no
+effective value.
+Initialized objects expose defaults and configured values through the same getters used by callers where available, so normalized
+values are visible: for example, a configured `0` that the getter raises to `1` has an effective value of `1`.
+A null value with status `AVAILABLE` is a configuration value, not an inspection failure. Values computed elsewhere
+by a service are not included.
+
+Default values come from building the configuration class the way the process would with no properties set.
+A polymorphic configuration, such as `druid.cache`, is built with its selected type, so its properties are compared
+with the defaults of that type, while its `type` property is compared with the type selected when no property is
+set. Building a default injects only objects that already exist, such as configurations that the process has already
+initialized; a configuration that needs anything else has no default. A configuration whose construction or
+validation fails also has no default. Defaults derived from the host, such as thread counts based on the number of
+processors, can differ between processes.
+
+`is_changed` compares the typed values, so formatting differences don't count: a duration of `PT1M` equals `PT60S`,
+and a period without years or months is compared by its duration. A property explicitly set to its default value has
+`is_changed = 0`. `is_changed` is null when the status is not `AVAILABLE` or the property has no default.
+
+`value_source` is `PARENT_JSON` when a parent property sets the property inside its JSON value, such as
+`druid.example.nested={"name":"value"}` for `druid.example.nested.name`. When both the property and a parent JSON
+value set it, the order in which they apply is undefined, so the row shows `PARENT_JSON` and `effective_value` is
+authoritative. `configured_value` holds only the value at the exact property path.
+
+The Joda-Time `Duration` and `Period` types are exposed as scalar ISO-8601 strings. A duration of two minutes
+appears as `PT120S`; a period of one month remains `P1M`, without conversion to a fixed duration.
+`HumanReadableBytes` values are exposed as readable strings in binary units with two decimal places,
+so a configured `2MiB` appears as `2.00 MiB`. Values below 1024 bytes use whole bytes, including `-1 B`
+for a negative sentinel value.
+The `configured_value` column retains the original input, and `value_type` is the logical type, such as `Duration` or
+`HumanReadableBytes`.
+These types also support null values and metadata for objects that have not been initialized.
+
+Scalar values use plain text without embedded JSON quotation marks: for example, `PT0S`, `2.00 MiB`, `3`,
+and `true`. Sets, lists, and arrays of supported scalar types are serialized as JSON text, such as `["a","b"]`
+or `[1,2]`. Empty collections use `[]`, and null collections remain SQL null.
+The elements of a set are sorted, so that equal sets are shown the same way.
+Only a sorted set, an enum set, or a property declared as a `LinkedHashSet` of scalar values, such as
+`druid.extensions.loadList`, keeps its own order.
+Maps, `Properties`, and collections of objects are also serialized as JSON text, with map keys sorted and objects
+written as their configuration properties, including the type name of a polymorphic object.
+An object that declares the value it is written as, such as a query context, is shown as that value, unless it may
+hold secrets, in which case its properties are shown with the sensitive ones masked.
+
+Use SQL JSON functions to extract values, for example:
+
+```sql
+SELECT property, JSON_VALUE(PARSE_JSON(effective_value), '$[0]') AS first_value
+FROM sys.configurations
+WHERE property = 'druid.server.hiddenProperties';
+```
+
+Jackson name-based type selectors, such as `druid.cache.type`, are included even when they are not bean fields.
+For initialized configurations, their effective values identify the selected implementation, including defaults.
+Nested polymorphic configurations, including interfaces with a name-based type selector such as
+`druid.query.scheduler.laning.strategy`, list their type property and the properties of the selected implementation.
+
+Nested configuration beans are expanded into property paths, whether the bean is read through a field or a getter.
+When an initialized configuration contains a null nested bean, its supported leaf properties have null effective values
+with status `AVAILABLE`.
+Types created from a single string, such as `druid.sql.planner.metadataColumnTypeMergePolicy`, are shown as text.
+A property with its own Jackson serializer, such as `druid.server.http.uriCompliance`, is shown as the text that the
+serializer writes, if it writes a single scalar value; its `is_changed` column compares that text.
+The serializer is not used if the property is declared as `Object`, an interface, or an abstract type, or if its type
+can hold a secret.
+A configuration class without properties has no rows.
+Values that can be read neither as scalars nor as JSON, such as interfaces without a type selector, nested objects
+without configuration properties, and recursive object references, have status `UNSUPPORTED`.
+The table does not invoke other object serialization code.
+
+Secrets are found by the declared type of a property, not by its name.
+The values of password providers and dynamic configuration providers are shown as `<masked>`, so a hidden value is
+never shown as null.
+In an `AVAILABLE` row, a null effective value means that the property has no value.
+In other rows, it means that the value is not known.
+A null default value means that there is no default value, or that it is not known.
+A configured value of a type that can hold a secret is `<masked>` unless it is empty.
+Environment variable providers are shown as JSON, since they name a variable rather than hold the secret.
+The `is_changed` column of a secret reveals only whether the secret equals its default, which is compared without
+invoking getters or secret providers.
+Within effective and default values that are JSON text, only the secret providers are replaced with `<masked>`, and the
+rest of the value remains visible.
+
+When several statuses apply to a property, such as an unsupported property of a configuration that is not
+initialized, the row has the one with the highest precedence, in this order: `ERROR`, `NOT_INITIALIZED`,
+`UNSUPPORTED`, and `AVAILABLE`.
+Each property appears once per configuration class on each process.
+A class bound at the same prefix under several annotations, such as the HTTP client configuration bound for both
+`Client` and `EscalatedClient`, has one set of rows, read from a binding whose configuration has been created.
+Different classes that read the same property, such as the local and HDFS deep storage configurations reading
+`druid.storage.storageDirectory`, each have their own row.
+The table inspects installed bindings of both the service and the startup configuration, which holds
+`druid.extensions.*`, `druid.modules.*`, and `druid.expressions.*`. Overridden bindings are excluded. It does not
+catalog direct Java property reads, objects bound with `bindInstance`, manually created providers outside the
+injector, dynamic configuration stored in the metadata database, task specifications, unselected polymorphic subtypes,
+or extensions not loaded into a process. Loaded keys that match no configuration, such as misspelled or removed
+properties, remain visible in `sys.server_properties`.
+
+Results are observations from individual processes, not an atomic cluster snapshot. An unreachable process
+produces an `ERROR` row with its server identity and a null property. Filters on `server` and `service_name` can
+avoid inspecting configurations on processes that do not match. A property filter also excludes failure rows
+whose property is null; query without that filter to inspect node failures.
 
 ### QUERIES table
 
