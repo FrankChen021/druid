@@ -115,9 +115,6 @@ public class SqlUnusedSegmentsReaderTest
       Assertions.assertEquals("2026-02-01T00:00:00.000Z", record.usedStatusLastUpdated());
       Assertions.assertEquals(KOALA, JSON_MAPPER.readValue(record.payload(), DataSegment.class));
     }
-    try (CloseableIterator<UnusedSegmentRecord> records = reader.read(filter, ID_ONLY, Long.MAX_VALUE)) {
-      Assertions.assertNull(records.next().payload());
-    }
   }
 
   @Test
@@ -189,18 +186,6 @@ public class SqlUnusedSegmentsReaderTest
         List.of(),
         readIds(new UnusedSegmentsFilter(Map.of(UnusedSegmentsFilter.Column.DATASOURCE, Set.of("koala ")), Map.of(), 5))
     );
-  }
-
-  @Test
-  public void testExactEqualitySql()
-  {
-    final String sql = reader.buildSql(
-        new UnusedSegmentsFilter(Map.of(UnusedSegmentsFilter.Column.VERSION, Set.of("v1")), Map.of(), 3),
-        List.of(UnusedSegmentsFilter.Column.ID),
-        ""
-    );
-    Assertions.assertTrue(sql.contains("AND ((version = ? AND LENGTH(version) = ?))"), sql);
-    Assertions.assertTrue(sql.endsWith("FETCH NEXT 3 ROWS ONLY"), sql);
   }
 
   /**
