@@ -71,6 +71,7 @@ import org.apache.druid.server.system.table.ServersTableDataProvider;
 import org.apache.druid.server.system.table.ServersTableDescriptor;
 import org.apache.druid.server.system.table.SystemTableAuthorization;
 import org.apache.druid.server.system.table.SystemTableRowAuthorizer;
+import org.apache.druid.server.system.table.UnusedSegmentsTableDescriptor;
 import org.apache.druid.sql.calcite.planner.PlannerConfig;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.run.NativeSqlEngine;
@@ -107,17 +108,20 @@ public class SystemSchema extends AbstractTableSchema
       );
 
   /**
-   * Whether a system table is planned as a {@code SystemTableDataSource} instead of on the Bindable path. The native
-   * engine does so when {@code useDruidEngineForSystemTables} is set, if the table offers a datasource representation.
+   * Whether a system table is planned as a {@code SystemTableDataSource} instead of on the Bindable path.
+   * The native engine does so when {@code useDruidEngineForSystemTables} is set, or always for a table that only the
+   * Druid engine can serve, if the table offers a datasource representation.
    */
   public static boolean canUseSystemTableDataSource(
       final RelOptTable table,
       final PlannerContext plannerContext
   )
   {
-    return plannerContext.useDruidEngineForSystemTables()
+    final SystemTableDataSourceTable dataSourceTable = table.unwrap(SystemTableDataSourceTable.class);
+    return dataSourceTable != null
+           && (plannerContext.useDruidEngineForSystemTables() || dataSourceTable.isDruidEngineOnly())
            && NativeSqlEngine.NAME.equals(plannerContext.getEngine().name())
-           && getSystemTableDataSourceTable(table) != null;
+           && dataSourceTable.asDataSourceTable() != null;
   }
 
   /**
@@ -285,6 +289,9 @@ public class SystemSchema extends AbstractTableSchema
           properties,
           authorizerMapper,
           authenticationResult,
+          SystemTableModule.isEnabled(properties)
+      );
+      case UnusedSegmentsTableDescriptor.TABLE_NAME -> new SystemUnusedSegmentsTable(
           SystemTableModule.isEnabled(properties)
       );
       case QUERIES_TABLE -> new QueriesTable(

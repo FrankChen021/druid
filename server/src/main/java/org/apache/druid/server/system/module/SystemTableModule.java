@@ -34,6 +34,7 @@ import org.apache.druid.server.system.table.ServersTableDescriptor;
 import org.apache.druid.server.system.table.SystemTableDataProvider;
 import org.apache.druid.server.system.table.SystemTableDescriptor;
 import org.apache.druid.server.system.table.SystemTableSegmentWrangler;
+import org.apache.druid.server.system.table.UnusedSegmentsTableDescriptor;
 
 import java.util.Properties;
 
@@ -79,6 +80,9 @@ public class SystemTableModule implements Module
     // Only Brokers bind the provider of the query context parameters table, whose effective defaults are a Broker's.
     descriptorBinder.addBinding(QueryContextParametersTableDescriptor.TABLE_NAME)
                     .toInstance(new QueryContextParametersTableDescriptor());
+    // Only Coordinators bind the provider of sys.unused_segments, which reads the metadata store.
+    descriptorBinder.addBinding(UnusedSegmentsTableDescriptor.TABLE_NAME)
+                    .toInstance(new UnusedSegmentsTableDescriptor());
     final MapBinder<String, SystemTableDataProvider> dataProviderBinder =
         MapBinder.newMapBinder(binder, String.class, SystemTableDataProvider.class);
     dataProviderBinder.addBinding(ServerPropertiesTableDescriptor.TABLE_NAME)

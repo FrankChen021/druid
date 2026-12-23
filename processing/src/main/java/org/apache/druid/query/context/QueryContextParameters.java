@@ -2568,6 +2568,13 @@ public final class QueryContextParameters
           .visibility(Visibility.SYSTEM)
           .build();
 
+  public static final QueryContextParameter<Integer> SYSTEM_TABLE_ROW_LIMIT =
+      integerParameter("systemTableRowLimit")
+          .since("40.0.0").query(Query.JSON, Query.SQL).engine(Engine.NATIVE)
+          .description("Most rows that a Scan of a system table returns, counting the rows its offset skips. Set by the service that runs the Scan, from the Scan's limit and offset.")
+          .visibility(Visibility.SYSTEM)
+          .build();
+
   public static final QueryContextParameter<String> MAX_TIME_ARRAY_OUTPUT_NAME =
       stringParameter("maxTimeArrayOutputName")
           .since("24.0.0").query(Query.SQL).engine(Engine.NATIVE)
