@@ -32,6 +32,8 @@ import org.apache.druid.server.system.table.ServerPropertiesTableDescriptor;
 import org.apache.druid.server.system.table.ServersTableDataProvider;
 import org.apache.druid.server.system.table.ServersTableDescriptor;
 import org.apache.druid.server.system.table.SystemTableDataProvider;
+import org.apache.druid.server.system.table.UnusedSegmentsTableDataProvider;
+import org.apache.druid.server.system.table.UnusedSegmentsTableDescriptor;
 import org.apache.druid.sql.calcite.schema.SegmentsTableDataProvider;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -133,6 +135,22 @@ public class MainTest
       Assertions.assertInstanceOf(
           ServersTableDataProvider.class,
           systemTableDataProviders(brokerInjector).get(ServersTableDescriptor.TABLE_NAME)
+      );
+    }
+    finally {
+      System.clearProperty(SystemTableModule.ENABLE_DRUID_ENGINE_FOR_SYSTEM_TABLES_PROPERTY);
+    }
+  }
+
+  @Test
+  public void testCoordinatorNativeUnusedSegmentsProviderInjection()
+  {
+    // The startup injector reads system properties.
+    System.setProperty(SystemTableModule.ENABLE_DRUID_ENGINE_FOR_SYSTEM_TABLES_PROPERTY, "true");
+    try {
+      Assertions.assertInstanceOf(
+          UnusedSegmentsTableDataProvider.class,
+          systemTableDataProviders(makeInjector(new CliCoordinator())).get(UnusedSegmentsTableDescriptor.TABLE_NAME)
       );
     }
     finally {

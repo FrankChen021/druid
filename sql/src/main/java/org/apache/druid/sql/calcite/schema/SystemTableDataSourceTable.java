@@ -39,4 +39,14 @@ interface SystemTableDataSourceTable
    */
   @Nullable
   DruidTable asDataSourceTable();
+
+  /**
+   * Whether the table is planned with the Druid engine whatever the query context parameter
+   * {@link org.apache.druid.query.context.QueryContextParameters#USE_DRUID_ENGINE_FOR_SYSTEM_TABLES} says, because the
+   * Broker's SQL interpreter can't serve it.
+   */
+  default boolean isDruidEngineOnly()
+  {
+    return false;
+  }
 }
