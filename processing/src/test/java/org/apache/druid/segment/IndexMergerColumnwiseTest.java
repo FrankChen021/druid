@@ -355,13 +355,17 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
     for (IndexableAdapter adapter : adapters) {
       Assertions.assertEquals(0, ((ListeningAdapter) adapter).numOpenResources.get());
     }
-    // No helper thread still writes a column.
+    // No helper thread still writes a column or a dictionary.
     Assertions.assertFalse(
         Thread.getAllStackTraces()
               .values()
               .stream()
               .flatMap(Arrays::stream)
-              .anyMatch(frame -> frame.getClassName().startsWith(ColumnwiseRowMerger.class.getName()))
+              .map(StackTraceElement::getClassName)
+              .anyMatch(
+                  className -> className.startsWith(ColumnwiseRowMerger.class.getName())
+                               || className.startsWith(DictionaryEncodedColumnMerger.class.getName())
+              )
     );
     // These are the files that the row by row merge leaves too.
     for (String name : readFiles(outDir).keySet()) {

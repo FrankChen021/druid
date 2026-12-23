@@ -195,6 +195,7 @@ public class ColumnTaskRunnerTest
     final long helperCpuNanos = HelperThreadPool.getThreadCpuTimeWithHelpers() - startCpuNanosWithHelpers
                                 - (JvmUtils.safeGetThreadCpuTime() - startCpuNanos);
     Assertions.assertTrue(helperCpuNanos > 3.5 * taskCpuNanos, () -> "helperCpuNanos " + helperCpuNanos);
+    Assertions.assertTrue(helperCpuNanos < 7 * taskCpuNanos, () -> "helperCpuNanos " + helperCpuNanos);
   }
 
   @Test

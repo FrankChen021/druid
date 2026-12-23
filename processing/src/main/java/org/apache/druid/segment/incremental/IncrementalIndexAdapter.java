@@ -192,6 +192,10 @@ public class IncrementalIndexAdapter implements ColumnarIndexableAdapter
   {
     final DimensionAccessor accessor = accessors.get(columnName);
     if (accessor != null && accessor.stringColumn != null) {
+      if (!accessor.dimensionDesc.getCapabilities().hasBitmapIndexes()) {
+        // With bitmap indexes, the ids are still needed for getBitmapValues().
+        closer.register(accessor.stringColumn::release);
+      }
       return accessor.stringColumn.makeSelector(rowOffset);
     }
 

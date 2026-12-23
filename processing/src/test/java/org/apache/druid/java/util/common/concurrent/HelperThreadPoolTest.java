@@ -82,6 +82,19 @@ public class HelperThreadPoolTest
   }
 
   @Test
+  public void testRunsOnCallingThreadIfHelperCannotStart() throws Exception
+  {
+    final HelperThreadPool pool = new HelperThreadPool(
+        1,
+        runnable -> {
+          throw new OutOfMemoryError("unable to create native thread");
+        }
+    );
+    Assertions.assertSame(Thread.currentThread(), pool.submit(Thread::currentThread).get());
+    Assertions.assertSame(Thread.currentThread(), pool.submit(Thread::currentThread).get());
+  }
+
+  @Test
   public void testFailure() throws Exception
   {
     for (HelperThreadPool pool : new HelperThreadPool[]{this.pool, new HelperThreadPool(0)}) {

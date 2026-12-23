@@ -41,8 +41,11 @@ import java.util.Arrays;
  * The values of a string dimension for {@link IncrementalIndexAdapter}, in arrays with the order of the persisted rows.
  *
  * First all rows are set. The conversion to ids of the sorted dictionary happens when the values are first read,
- * so that it is done by the thread that writes the column. The converted ids are released after the rows of the last id
- * were read, which is the last step of writing a column. They are made again if they are still needed after that.
+ * so that it is done by the thread that writes the column.
+ *
+ * The converted ids are released by {@link #release()} and when the rows of the last id are read,
+ * because that is the last step of writing a column with bitmap indexes.
+ * They are made again if they are still needed after that.
  */
 class SortedStringColumn
 {
@@ -149,11 +152,7 @@ class SortedStringColumn
     final int start = rowStarts[sortedId];
     final int size = rowStops[sortedId] - start;
     if (sortedId == cardinality - 1) {
-      ids = null;
-      rowEnds = null;
-      this.rowsById = null;
-      rowStarts = null;
-      rowStops = null;
+      release();
     }
     return new BitmapValues()
     {
@@ -169,6 +168,18 @@ class SortedStringColumn
         return IntIterators.wrap(rowsById, start, size);
       }
     };
+  }
+
+  /**
+   * Releases the converted ids. Selectors and {@link BitmapValues} that were made before can still be used.
+   */
+  void release()
+  {
+    ids = null;
+    rowEnds = null;
+    rowsById = null;
+    rowStarts = null;
+    rowStops = null;
   }
 
   private void makeIds()

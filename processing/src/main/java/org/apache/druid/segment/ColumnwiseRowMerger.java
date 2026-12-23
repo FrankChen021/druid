@@ -94,7 +94,7 @@ class ColumnwiseRowMerger
       final int[] conversion = new int[adapter.getNumRows()];
       Arrays.fill(conversion, IndexMerger.INVALID_ROW);
       conversions.add(IntBuffer.wrap(conversion));
-      maxInputRows += conversion.length;
+      maxInputRows = Math.addExact(maxInputRows, conversion.length);
     }
 
     final int[] indexes = new int[maxInputRows];

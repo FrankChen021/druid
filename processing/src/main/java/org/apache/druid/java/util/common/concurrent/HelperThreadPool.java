@@ -30,6 +30,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -40,6 +41,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * All users in a JVM share {@link #getInstance()}, so that the number of threads is limited for all of them together.
  * A task is run by a helper thread if one is free, otherwise by the thread that needs its result.
  * So that thread always makes progress, also when all helper threads are busy, or when there are none.
+ *
+ * This only works if a task never waits for something that another task has to do,
+ * like filling a queue or releasing a lock. The only exception are tasks that it has submitted itself.
  */
 public class HelperThreadPool
 {
@@ -70,6 +74,12 @@ public class HelperThreadPool
   @VisibleForTesting
   public HelperThreadPool(int numThreads)
   {
+    this(numThreads, Execs.makeThreadFactory("ingestion-helper-%d"));
+  }
+
+  @VisibleForTesting
+  HelperThreadPool(int numThreads, ThreadFactory threadFactory)
+  {
     this.numThreads = numThreads;
     if (numThreads > 0) {
       executor = new ThreadPoolExecutor(
@@ -78,7 +88,7 @@ public class HelperThreadPool
           KEEP_ALIVE_SECONDS,
           TimeUnit.SECONDS,
           new LinkedBlockingQueue<>(),
-          Execs.makeThreadFactory("ingestion-helper-%d")
+          threadFactory
       );
       executor.allowCoreThreadTimeOut(true);
     } else {
@@ -113,6 +123,7 @@ public class HelperThreadPool
    * A user with a lot of work should submit it in small tasks one after the other, to share the threads with others.
    *
    * The caller must call {@link Task#get()} or {@link Task#cancel()} for each task, also after a failure.
+   * Helper threads are never interrupted, so a task that takes long must check on its own whether it should stop.
    */
   public <T> Task<T> submit(Callable<T> callable)
   {
@@ -123,7 +134,7 @@ public class HelperThreadPool
       }
       catch (OutOfMemoryError e) {
         // The calling thread can still run the task.
-        log.warn(e, "Could not start a helper thread");
+        log.noStackTrace().warn(e, "Could not start a helper thread");
       }
     }
     return task;
@@ -181,8 +192,6 @@ public class HelperThreadPool
     /**
      * Makes sure that the task does not run any more.
      * If a helper thread has already started it, waits until it has ended, also if the calling thread is interrupted.
-     * The helper thread is not interrupted,
-     * so a task that takes long must check on its own whether it should stop.
      */
     public void cancel()
     {
@@ -210,12 +219,19 @@ public class HelperThreadPool
     private void runOnHelperThread()
     {
       if (started.compareAndSet(false, true)) {
-        final long startCpuNanos = getThreadCpuTimeWithHelpers();
-        Thread.currentThread().setContextClassLoader(contextClassLoader);
-        run();
-        Thread.currentThread().setContextClassLoader(null);
-        helperCpuNanos = getThreadCpuTimeWithHelpers() - startCpuNanos;
-        ended.countDown();
+        try {
+          final long startCpuNanos = getThreadCpuTimeWithHelpers();
+          Thread.currentThread().setContextClassLoader(contextClassLoader);
+          run();
+          Thread.currentThread().setContextClassLoader(null);
+          helperCpuNanos = getThreadCpuTimeWithHelpers() - startCpuNanos;
+        }
+        catch (Throwable t) {
+          failure = t;
+        }
+        finally {
+          ended.countDown();
+        }
       }
     }
 
