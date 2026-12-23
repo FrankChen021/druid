@@ -20,6 +20,7 @@
 package org.apache.druid.segment;
 
 import org.apache.druid.java.util.common.ISE;
+import org.apache.druid.java.util.common.concurrent.HelperThreadPool;
 import org.apache.druid.utils.JvmUtils;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -36,15 +37,15 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 public class ColumnTaskRunnerTest
 {
-  private final ColumnTaskRunner runner = new ColumnTaskRunner(4, new BaseProgressIndicator());
+  private final ColumnTaskRunner runner = new ColumnTaskRunner(new HelperThreadPool(4), new BaseProgressIndicator());
 
   @Test
   public void testRunsAllTasksOnSeveralThreads() throws IOException
   {
     final Set<Thread> threads = ConcurrentHashMap.newKeySet();
     final AtomicInteger numRuns = new AtomicInteger();
-    final CyclicBarrier barrier = new CyclicBarrier(4);
-    // The barrier only opens if 4 threads run tasks at the same time.
+    final CyclicBarrier barrier = new CyclicBarrier(5);
+    // The barrier only opens if 5 threads run tasks at the same time.
     runner.run(
         Collections.nCopies(
             40,
@@ -56,9 +57,8 @@ public class ColumnTaskRunnerTest
         )
     );
     Assertions.assertEquals(40, numRuns.get());
-    Assertions.assertEquals(4, threads.size());
-    Assertions.assertTrue(threads.remove(Thread.currentThread()));
-    threads.forEach(thread -> Assertions.assertFalse(thread.isAlive()));
+    Assertions.assertEquals(5, threads.size());
+    Assertions.assertTrue(threads.contains(Thread.currentThread()));
   }
 
   @Test
@@ -76,7 +76,7 @@ public class ColumnTaskRunnerTest
           }
       );
     }
-    new ColumnTaskRunner(1, new BaseProgressIndicator()).run(tasks);
+    new ColumnTaskRunner(new HelperThreadPool(0), new BaseProgressIndicator()).run(tasks);
     Assertions.assertEquals(List.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9), runs);
   }
 
@@ -143,7 +143,7 @@ public class ColumnTaskRunnerTest
   {
     final RuntimeException e = Assertions.assertThrows(
         RuntimeException.class,
-        () -> new ColumnTaskRunner(1, new BaseProgressIndicator()).run(
+        () -> new ColumnTaskRunner(new HelperThreadPool(0), new BaseProgressIndicator()).run(
             List.of(
                 () -> Thread.currentThread().interrupt(),
                 () -> Assertions.fail("must not run")
@@ -157,13 +157,13 @@ public class ColumnTaskRunnerTest
   @Test
   public void testCpuTimeOfHelpers() throws IOException
   {
-    final CyclicBarrier barrier = new CyclicBarrier(4);
+    final CyclicBarrier barrier = new CyclicBarrier(5);
     final long startCpuNanos = JvmUtils.safeGetThreadCpuTime();
-    final long startCpuNanosWithHelpers = JvmUtils.safeGetThreadCpuTimeWithHelpers();
+    final long startCpuNanosWithHelpers = HelperThreadPool.getThreadCpuTimeWithHelpers();
     final long taskCpuNanos = TimeUnit.MILLISECONDS.toNanos(20);
     runner.run(
         Collections.nCopies(
-            4,
+            5,
             () -> {
               await(barrier);
               final long taskStartCpuNanos = JvmUtils.safeGetThreadCpuTime();
@@ -173,9 +173,9 @@ public class ColumnTaskRunnerTest
             }
         )
     );
-    final long helperCpuNanos = JvmUtils.safeGetThreadCpuTimeWithHelpers() - startCpuNanosWithHelpers
+    final long helperCpuNanos = HelperThreadPool.getThreadCpuTimeWithHelpers() - startCpuNanosWithHelpers
                                 - (JvmUtils.safeGetThreadCpuTime() - startCpuNanos);
-    Assertions.assertTrue(helperCpuNanos > 2.5 * taskCpuNanos, () -> "helperCpuNanos " + helperCpuNanos);
+    Assertions.assertTrue(helperCpuNanos > 3.5 * taskCpuNanos, () -> "helperCpuNanos " + helperCpuNanos);
   }
 
   @Test
@@ -183,7 +183,7 @@ public class ColumnTaskRunnerTest
   {
     final Set<Thread> threads = ConcurrentHashMap.newKeySet();
     final ColumnTaskRunner runner = new ColumnTaskRunner(
-        2,
+        new HelperThreadPool(1),
         new BaseProgressIndicator()
         {
           @Override

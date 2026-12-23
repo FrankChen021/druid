@@ -27,6 +27,7 @@ import org.apache.druid.data.input.impl.DimensionsSpec;
 import org.apache.druid.data.input.impl.StringDimensionSchema;
 import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.StringUtils;
+import org.apache.druid.java.util.common.concurrent.HelperThreadPool;
 import org.apache.druid.java.util.common.io.Closer;
 import org.apache.druid.query.aggregation.AggregatorFactory;
 import org.apache.druid.query.aggregation.CountAggregatorFactory;
@@ -81,6 +82,7 @@ import java.util.stream.Stream;
 public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
 {
   private static final int NUM_RANDOM_TESTS = 40;
+  private static final HelperThreadPool HELPER_THREAD_POOL = new HelperThreadPool(4);
   private static final IndexIO INDEX_IO = TestHelper.getTestIndexIO();
   private static final IndexSpec INDEX_SPEC = IndexSpec.getDefault();
   private static final AggregatorFactory[] AGGREGATORS = {
@@ -97,8 +99,8 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
     for (int seed = 0; seed < NUM_RANDOM_TESTS; seed++) {
       assertSameFilesAsRowByRow(
           seed,
-          new TestMergerV9(true, 4, writeOutMediumFactory(seed)),
-          new TestMergerV9(false, 4, writeOutMediumFactory(seed))
+          new TestMergerV9(true, HELPER_THREAD_POOL, writeOutMediumFactory(seed)),
+          new TestMergerV9(false, HELPER_THREAD_POOL, writeOutMediumFactory(seed))
       );
     }
   }
@@ -279,8 +281,10 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
     final List<IndexableAdapter> adapters = makeAdapters(
         (columnName, row) -> threads.add(Thread.currentThread())
     );
-    final File expected = merge(new TestMergerV9(false, 1, TmpFileSegmentWriteOutMediumFactory.instance()), adapters);
-    final File actual = merge(new TestMergerV9(true, 1, TmpFileSegmentWriteOutMediumFactory.instance()), adapters);
+    final HelperThreadPool noHelpers = new HelperThreadPool(0);
+    final SegmentWriteOutMediumFactory writeOutMediumFactory = TmpFileSegmentWriteOutMediumFactory.instance();
+    final File expected = merge(new TestMergerV9(false, noHelpers, writeOutMediumFactory), adapters);
+    final File actual = merge(new TestMergerV9(true, noHelpers, writeOutMediumFactory), adapters);
     assertSameFiles(expected, actual, 0);
     Assertions.assertEquals(Collections.singleton(Thread.currentThread()), threads);
   }
@@ -300,7 +304,7 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
       final File outDir = temporaryFolder.newFolder();
       final RuntimeException e = Assertions.assertThrows(
           RuntimeException.class,
-          () -> merge(new TestMergerV9(true, 4, TmpFileSegmentWriteOutMediumFactory.instance()), adapters, outDir)
+          () -> merge(new TestMergerV9(true, HELPER_THREAD_POOL, TmpFileSegmentWriteOutMediumFactory.instance()), adapters, outDir)
       );
       Assertions.assertSame(failure, e);
       assertNothingLeft(outDir);
@@ -321,7 +325,7 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
     final File outDir = temporaryFolder.newFolder();
     final RuntimeException e = Assertions.assertThrows(
         RuntimeException.class,
-        () -> merge(new TestMergerV9(true, 4, OnHeapMemorySegmentWriteOutMediumFactory.instance()), adapters, outDir)
+        () -> merge(new TestMergerV9(true, HELPER_THREAD_POOL, OnHeapMemorySegmentWriteOutMediumFactory.instance()), adapters, outDir)
     );
     Assertions.assertTrue(Thread.interrupted());
     Assertions.assertInstanceOf(InterruptedException.class, e.getCause());
@@ -330,15 +334,13 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
 
   private static void assertNothingLeft(File outDir) throws IOException
   {
-    final String helperNamePrefix = Thread.currentThread().getName() + "-columns-";
-    Assertions.assertEquals(
-        Collections.emptyList(),
+    // No helper thread still writes a column.
+    Assertions.assertFalse(
         Thread.getAllStackTraces()
-              .keySet()
+              .values()
               .stream()
-              .map(Thread::getName)
-              .filter(name -> name.startsWith(helperNamePrefix))
-              .collect(Collectors.toList())
+              .flatMap(Arrays::stream)
+              .anyMatch(frame -> frame.getClassName().startsWith(ColumnwiseRowMerger.class.getName()))
     );
     // These are the files that the row by row merge leaves too.
     for (String name : readFiles(outDir).keySet()) {
@@ -534,13 +536,17 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
   private static class TestMergerV9 extends IndexMergerV9
   {
     private final boolean columnwise;
-    private final int maxThreads;
+    private final HelperThreadPool helperThreadPool;
 
-    TestMergerV9(boolean columnwise, int maxThreads, SegmentWriteOutMediumFactory writeOutMediumFactory)
+    TestMergerV9(
+        boolean columnwise,
+        HelperThreadPool helperThreadPool,
+        SegmentWriteOutMediumFactory writeOutMediumFactory
+    )
     {
       super(TestHelper.JSON_MAPPER, INDEX_IO, writeOutMediumFactory, true);
       this.columnwise = columnwise;
-      this.maxThreads = maxThreads;
+      this.helperThreadPool = helperThreadPool;
     }
 
     @Override
@@ -551,9 +557,9 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
     }
 
     @Override
-    protected int getMaxColumnThreads()
+    protected HelperThreadPool getHelperThreadPool()
     {
-      return maxThreads;
+      return helperThreadPool;
     }
   }
 
@@ -575,9 +581,9 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
     }
 
     @Override
-    protected int getMaxColumnThreads()
+    protected HelperThreadPool getHelperThreadPool()
     {
-      return 4;
+      return HELPER_THREAD_POOL;
     }
   }
 }

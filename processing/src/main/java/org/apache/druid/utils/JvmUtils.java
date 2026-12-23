@@ -43,11 +43,6 @@ public class JvmUtils
   private static final ThreadMXBean THREAD_MX_BEAN = ManagementFactory.getThreadMXBean();
   private static final OperatingSystemMXBean OPERATING_SYSTEM_MX_BEAN = (OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
 
-  /**
-   * CPU time in nanoseconds of the helper threads of each thread, see {@link #addHelperThreadCpuTime(long)}.
-   */
-  private static final ThreadLocal<Long> HELPER_THREAD_CPU_TIME = ThreadLocal.withInitial(() -> 0L);
-
   private static int computeMajorVersion()
   {
     final StringTokenizer st = new StringTokenizer(System.getProperty("java.specification.version"), ".");
@@ -85,24 +80,6 @@ public class JvmUtils
     } else {
       return getCurrentThreadCpuTime();
     }
-  }
-
-  /**
-   * Same as {@link #safeGetThreadCpuTime()}, but includes the helper threads that have worked for the current thread,
-   * see {@link #addHelperThreadCpuTime(long)}.
-   */
-  public static long safeGetThreadCpuTimeWithHelpers()
-  {
-    return safeGetThreadCpuTime() + HELPER_THREAD_CPU_TIME.get();
-  }
-
-  /**
-   * Must be called by a thread that has let other threads do a part of its work, with the CPU time that they have used,
-   * so that {@link #safeGetThreadCpuTimeWithHelpers()} includes it.
-   */
-  public static void addHelperThreadCpuTime(long nanos)
-  {
-    HELPER_THREAD_CPU_TIME.set(HELPER_THREAD_CPU_TIME.get() + nanos);
   }
 
   /**

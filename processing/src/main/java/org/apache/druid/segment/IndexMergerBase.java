@@ -31,6 +31,7 @@ import org.apache.druid.java.util.common.FileUtils;
 import org.apache.druid.java.util.common.IAE;
 import org.apache.druid.java.util.common.ISE;
 import org.apache.druid.java.util.common.Pair;
+import org.apache.druid.java.util.common.concurrent.HelperThreadPool;
 import org.apache.druid.java.util.common.guava.Comparators;
 import org.apache.druid.java.util.common.io.Closer;
 import org.apache.druid.query.aggregation.AggregatorFactory;
@@ -81,8 +82,6 @@ import java.util.stream.Collectors;
  */
 public abstract class IndexMergerBase implements IndexMerger
 {
-  private static final int MAX_COLUMN_THREADS = 4;
-
   /**
    * Handlers of dimensions that {@link #mergeColumns} can write independently of other columns.
    */
@@ -525,7 +524,7 @@ public abstract class IndexMergerBase implements IndexMerger
 
     final Map<String, DimensionHandler> handlers = makeDimensionHandlers(mergedDimensions, dimFormats);
     final ColumnTaskRunner taskRunner = canMergeColumnwise(adapters, handlers.values())
-                                        ? new ColumnTaskRunner(getMaxColumnThreads(), progress)
+                                        ? new ColumnTaskRunner(getHelperThreadPool(), progress)
                                         : null;
 
     final Map<String, DimensionMergerV9> mergersMap = Maps.newHashMapWithExpectedSize(mergedDimensions.size());
@@ -645,13 +644,10 @@ public abstract class IndexMergerBase implements IndexMerger
            && handlers.stream().allMatch(handler -> COLUMNWISE_DIMENSION_HANDLERS.contains(handler.getClass()));
   }
 
-  /**
-   * Maximum number of threads that write columns at the same time, including the calling thread.
-   */
   @VisibleForTesting
-  protected int getMaxColumnThreads()
+  protected HelperThreadPool getHelperThreadPool()
   {
-    return Math.min(MAX_COLUMN_THREADS, Runtime.getRuntime().availableProcessors());
+    return HelperThreadPool.getInstance();
   }
 
   private IndexMergeResult mergeColumnwise(
