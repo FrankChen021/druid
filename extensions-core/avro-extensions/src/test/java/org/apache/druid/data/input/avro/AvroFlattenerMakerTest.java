@@ -38,6 +38,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -73,6 +74,22 @@ public class AvroFlattenerMakerTest
   public void makeJsonPathExtractor_flattenerWithoutExtractUnionsByType()
   {
     makeJsonPathExtractor_common(RECORD, FLATTENER_WITHOUT_EXTRACT_UNION_BY_TYPE);
+  }
+
+  @Test
+  public void makeJsonPathExtractor_functionsWithArgumentsOnSeveralRecords()
+  {
+    final SomeAvroDatum record1 = AvroStreamInputFormatTest.createSomeAvroDatumBuilderDefaults()
+                                                           .setSomeIntArray(Arrays.asList(1, 2, 3))
+                                                           .build();
+    final SomeAvroDatum record2 = AvroStreamInputFormatTest.createSomeAvroDatumBuilderDefaults()
+                                                           .setSomeIntArray(Arrays.asList(10, 20))
+                                                           .build();
+
+    final Function<GenericRecord, Object> sum =
+        FLATTENER_WITHOUT_EXTRACT_UNION_BY_TYPE.makeJsonPathExtractor("$.sum($.someIntArray[*])");
+    Assertions.assertEquals(6.0, sum.apply(record1));
+    Assertions.assertEquals(30.0, sum.apply(record2));
   }
 
   @Test
