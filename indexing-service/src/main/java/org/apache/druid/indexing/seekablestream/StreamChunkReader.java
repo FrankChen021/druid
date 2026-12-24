@@ -27,6 +27,8 @@ import org.apache.druid.data.input.impl.ByteEntity;
 import org.apache.druid.error.InvalidInput;
 import org.apache.druid.indexing.common.task.FilteringCloseableInputRowIterator;
 import org.apache.druid.indexing.common.task.InputRowFilter;
+import org.apache.druid.java.util.common.CloseableIterators;
+import org.apache.druid.java.util.common.parsers.CloseableIterator;
 import org.apache.druid.java.util.common.parsers.ParseException;
 import org.apache.druid.segment.incremental.InputRowFilterResult;
 import org.apache.druid.segment.incremental.ParseExceptionHandler;
@@ -119,6 +121,20 @@ class StreamChunkReader<RecordType extends ByteEntity>
   List<InputRow> parse(@Nullable List<RecordType> streamChunk, boolean isEndOfShard, boolean isFiltered)
       throws IOException
   {
+    return parse(streamChunk, isEndOfShard, isFiltered, null);
+  }
+
+  /**
+   * Same as {@link #parse(List, boolean, boolean)},
+   * but takes the rows from another reader's {@link #readAhead}, unless they are null.
+   */
+  List<InputRow> parse(
+      @Nullable final List<RecordType> streamChunk,
+      final boolean isEndOfShard,
+      final boolean isFiltered,
+      @Nullable final List<List<InputRow>> rowsReadAhead
+  ) throws IOException
+  {
     if (isFiltered) {
       if (streamChunk != null) {
         for (RecordType valueBytes : streamChunk) {
@@ -137,11 +153,13 @@ class StreamChunkReader<RecordType extends ByteEntity>
       return Collections.emptyList();
     } else {
       final List<InputRow> rows = new ArrayList<>();
-      for (RecordType valueBytes : streamChunk) {
+      for (int i = 0; i < streamChunk.size(); i++) {
+        final RecordType valueBytes = streamChunk.get(i);
         rowIngestionMeters.incrementProcessedBytes(valueBytes.getBuffer().remaining());
-        byteEntityReader.setEntity(valueBytes);
         try (FilteringCloseableInputRowIterator rowIterator = new FilteringCloseableInputRowIterator(
-            byteEntityReader.read(),
+            rowsReadAhead == null
+            ? read(valueBytes)
+            : CloseableIterators.withEmptyBaggage(rowsReadAhead.get(i).iterator()),
             rowFilter,
             rowIngestionMeters,
             parseExceptionHandler
@@ -154,5 +172,33 @@ class StreamChunkReader<RecordType extends ByteEntity>
       }
       return rows;
     }
+  }
+
+  private CloseableIterator<InputRow> read(final RecordType valueBytes) throws IOException
+  {
+    byteEntityReader.setEntity(valueBytes);
+    return byteEntityReader.read();
+  }
+
+  /**
+   * Reads the rows of a stream chunk, one list per entity, without filtering or counting anything.
+   * Returns null if that fails for any reason.
+   * The caller then has to parse the chunk with {@link #parse(List, boolean, boolean)}, which handles the failure.
+   */
+  @Nullable
+  List<List<InputRow>> readAhead(final List<RecordType> streamChunk)
+  {
+    final List<List<InputRow>> rowsOfEntities = new ArrayList<>(streamChunk.size());
+    for (final RecordType valueBytes : streamChunk) {
+      final List<InputRow> rows = new ArrayList<>(1);
+      try (CloseableIterator<InputRow> iterator = read(valueBytes)) {
+        iterator.forEachRemaining(rows::add);
+      }
+      catch (Throwable t) {
+        return null;
+      }
+      rowsOfEntities.add(rows);
+    }
+    return rowsOfEntities;
   }
 }

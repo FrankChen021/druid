@@ -69,4 +69,13 @@ public class TimestampSpecTest
       Assertions.assertEquals(expectedDateTime, dateTime);
     }
   }
+
+  @Test
+  public void testSameInputWithDifferentFormatsOnOneThread()
+  {
+    final TimestampSpec dayFirst = new TimestampSpec(null, "dd/MM/yyyy", null);
+    final TimestampSpec monthFirst = new TimestampSpec(null, "MM/dd/yyyy", null);
+    Assertions.assertEquals(DateTimes.of("2026-04-03"), dayFirst.parseDateTime("03/04/2026"));
+    Assertions.assertEquals(DateTimes.of("2026-03-04"), monthFirst.parseDateTime("03/04/2026"));
+  }
 }

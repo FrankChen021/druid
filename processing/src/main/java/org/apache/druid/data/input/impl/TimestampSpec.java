@@ -101,12 +101,14 @@ public class TimestampSpec
     DateTime extracted = missingValue;
     if (input != null) {
       ParseCtx ctx = PARSE_CTX.get();
-      // Check if the input is equal to the last input, so we don't need to parse it again
-      if (input.equals(ctx.lastTimeObject)) {
+      // Check if the input is equal to the last input, so we don't need to parse it again.
+      // The thread may have parsed the last input with another spec, which can have another format.
+      if (ctx.lastTimestampConverter == timestampConverter && input.equals(ctx.lastTimeObject)) {
         extracted = ctx.lastDateTime;
       } else {
         extracted = timestampConverter.apply(input);
         ParseCtx newCtx = new ParseCtx();
+        newCtx.lastTimestampConverter = timestampConverter;
         newCtx.lastTimeObject = input;
         newCtx.lastDateTime = extracted;
         PARSE_CTX.set(newCtx);
@@ -179,6 +181,7 @@ public class TimestampSpec
 
   private static class ParseCtx
   {
+    Function<Object, DateTime> lastTimestampConverter = null;
     Object lastTimeObject = null;
     DateTime lastDateTime = null;
   }

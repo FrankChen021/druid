@@ -67,6 +67,7 @@ import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.FileUtils;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.java.util.common.concurrent.Execs;
+import org.apache.druid.java.util.common.concurrent.HelperThreadPool;
 import org.apache.druid.math.expr.ExprMacroTable;
 import org.apache.druid.math.expr.ExpressionProcessing;
 import org.apache.druid.query.DefaultQueryRunnerFactoryConglomerate;
@@ -107,6 +108,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -114,7 +116,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Queue;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -718,6 +722,91 @@ public class KinesisIndexTaskTest extends SeekableStreamIndexTaskTestBase
     verifyPersistAndMergeTimeMetricsArePositive(observedSegmentGenerationMetrics);
   }
 
+
+  /**
+   * The polls return enough records for {@link KinesisIndexTaskRunner} to poll and parse ahead.
+   */
+  @Test
+  @Timeout(value = 120_000L, unit = TimeUnit.MILLISECONDS)
+  public void testRunWithLargePolls() throws Exception
+  {
+    final int numPolls = 10;
+    final int recordsPerPoll = 200;
+    final int numRecords = numPolls * recordsPerPoll;
+    final Queue<List<OrderedPartitionableRecord<String, String, KinesisRecordEntity>>> polls =
+        new ConcurrentLinkedQueue<>();
+    final Queue<String> pollers = new ConcurrentLinkedQueue<>();
+    final List<String> expectedRows = new ArrayList<>();
+    long bytes = 0;
+    for (int i = 0; i < numPolls; i++) {
+      final List<OrderedPartitionableRecord<String, String, KinesisRecordEntity>> records = new ArrayList<>();
+      for (int j = 0; j < recordsPerPoll; j++) {
+        final int offset = i * recordsPerPoll + j;
+        final byte[] value = jbb("2011", "row" + offset, "y", "10", "20.0", "1.0");
+        bytes += value.length;
+        expectedRows.add("row" + offset);
+        records.add(
+            new OrderedPartitionableRecord<>(
+                STREAM,
+                SHARD_ID1,
+                String.valueOf(offset),
+                List.of(new KinesisRecordEntity(buildKinesisClientRecord(ByteBuffer.wrap(value))))
+            )
+        );
+      }
+      polls.add(records);
+    }
+
+    recordSupplier.assign(EasyMock.anyObject());
+    EasyMock.expectLastCall().anyTimes();
+    EasyMock.expect(recordSupplier.getEarliestSequenceNumber(EasyMock.anyObject())).andReturn("0").anyTimes();
+    recordSupplier.seek(EasyMock.anyObject(), EasyMock.anyString());
+    EasyMock.expectLastCall().anyTimes();
+    EasyMock.expect(recordSupplier.poll(EasyMock.anyLong()))
+            .andAnswer(() -> {
+              pollers.add(Thread.currentThread().getName());
+              return polls.isEmpty() ? List.of() : polls.remove();
+            })
+            .anyTimes();
+    recordSupplier.close();
+    EasyMock.expectLastCall().once();
+    replayAll();
+
+    final Map<String, String> endOffsets = ImmutableMap.of(SHARD_ID1, String.valueOf(numRecords - 1));
+    final KinesisIndexTask task = createTask(0, ImmutableMap.of(SHARD_ID1, "0"), endOffsets);
+    Assertions.assertEquals(TaskState.SUCCESS, runTask(task).get().getStatusCode());
+    verifyAll();
+
+    verifyTaskMetrics(task, RowMeters.with().bytes(bytes).totalProcessed(numRecords));
+    Assertions.assertEquals(
+        new KinesisDataSourceMetadata(new SeekableStreamEndSequenceNumbers<>(STREAM, endOffsets)),
+        newDataSchemaMetadata()
+    );
+    final List<String> publishedRows = new ArrayList<>();
+    for (final SegmentDescriptor descriptor : publishedDescriptors()) {
+      publishedRows.addAll(readSegmentColumn("dim1", descriptor));
+    }
+    Collections.sort(expectedRows);
+    Collections.sort(publishedRows);
+    Assertions.assertEquals(expectedRows, publishedRows);
+    Assertions.assertEquals(
+        HelperThreadPool.getInstance().getNumThreads() > 0,
+        pollers.stream().anyMatch(poller -> poller.startsWith("ingestion-helper-"))
+    );
+  }
+
+  @Test
+  public void testPollAheadDoesNotWait() throws Exception
+  {
+    final List<OrderedPartitionableRecord<String, String, KinesisRecordEntity>> records = clone(RECORDS, 0, 5);
+    EasyMock.expect(recordSupplier.poll(0)).andReturn(records).once();
+    replayAll();
+
+    final KinesisIndexTask task = createTask(0, ImmutableMap.of(SHARD_ID1, "0"), ImmutableMap.of(SHARD_ID1, "4"));
+    final KinesisIndexTaskRunner runner = new KinesisIndexTaskRunner(task, LockGranularity.TIME_CHUNK);
+    Assertions.assertSame(records, runner.pollAhead(recordSupplier, 200));
+    verifyAll();
+  }
 
   @Test
   @Timeout(value = 120_000L, unit = TimeUnit.MILLISECONDS)
