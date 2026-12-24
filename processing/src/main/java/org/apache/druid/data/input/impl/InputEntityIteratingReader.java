@@ -19,6 +19,7 @@
 
 package org.apache.druid.data.input.impl;
 
+import com.google.common.annotations.VisibleForTesting;
 import org.apache.druid.data.input.BytesCountingInputEntity;
 import org.apache.druid.data.input.InputEntity;
 import org.apache.druid.data.input.InputEntityReader;
@@ -28,13 +29,18 @@ import org.apache.druid.data.input.InputRowListPlusRawValues;
 import org.apache.druid.data.input.InputRowSchema;
 import org.apache.druid.data.input.InputSourceReader;
 import org.apache.druid.data.input.InputStats;
+import org.apache.druid.data.input.ReadAheadInputStats;
+import org.apache.druid.data.input.TextReader;
 import org.apache.druid.data.input.impl.systemfield.SystemFieldDecoratorFactory;
+import org.apache.druid.java.util.common.concurrent.HelperThreadPool;
 import org.apache.druid.java.util.common.parsers.CloseableIterator;
 import org.apache.druid.segment.RowAdapter;
 
+import javax.annotation.Nullable;
 import java.io.File;
 import java.io.IOException;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -48,6 +54,7 @@ public class InputEntityIteratingReader implements InputSourceReader
   private final CloseableIterator<InputEntity> sourceIterator;
   private final SystemFieldDecoratorFactory systemFieldDecoratorFactory;
   private final File temporaryDirectory;
+  private final HelperThreadPool helpers;
 
   public InputEntityIteratingReader(
       InputRowSchema inputRowSchema,
@@ -57,11 +64,32 @@ public class InputEntityIteratingReader implements InputSourceReader
       File temporaryDirectory
   )
   {
+    this(
+        inputRowSchema,
+        inputFormat,
+        sourceIterator,
+        systemFieldDecoratorFactory,
+        temporaryDirectory,
+        HelperThreadPool.getInstance()
+    );
+  }
+
+  @VisibleForTesting
+  public InputEntityIteratingReader(
+      InputRowSchema inputRowSchema,
+      InputFormat inputFormat,
+      CloseableIterator<? extends InputEntity> sourceIterator,
+      SystemFieldDecoratorFactory systemFieldDecoratorFactory,
+      File temporaryDirectory,
+      HelperThreadPool helpers
+  )
+  {
     this.inputRowSchema = inputRowSchema;
     this.inputFormat = inputFormat;
     this.sourceIterator = (CloseableIterator<InputEntity>) sourceIterator;
     this.systemFieldDecoratorFactory = systemFieldDecoratorFactory;
     this.temporaryDirectory = temporaryDirectory;
+    this.helpers = helpers;
   }
 
   @Override
@@ -71,9 +99,7 @@ public class InputEntityIteratingReader implements InputSourceReader
       // InputEntityReader is stateful and so a new one should be created per entity.
       final Function<InputRow, InputRow> systemFieldDecorator = systemFieldDecoratorFactory.decorator(entity);
       try {
-        final InputEntity entityToRead = inputStats == null ? entity : new BytesCountingInputEntity(entity, inputStats);
-        final InputEntityReader reader = inputFormat.createReader(inputRowSchema, entityToRead, temporaryDirectory);
-        return reader.read().map(systemFieldDecorator);
+        return readEntity(entity, inputStats).map(systemFieldDecorator);
       }
       catch (IOException e) {
         throw new RuntimeException(entity.getUri() != null ?
@@ -81,6 +107,28 @@ public class InputEntityIteratingReader implements InputSourceReader
                                    "Error occurred while reading input", e);
       }
     });
+  }
+
+  private CloseableIterator<InputRow> readEntity(final InputEntity entity, @Nullable final InputStats inputStats)
+      throws IOException
+  {
+    if (helpers.getNumThreads() == 0 || !inputFormat.supportsConcurrentReaders()) {
+      return createReader(entity, inputStats).read();
+    }
+
+    final ReadAheadInputStats readAheadStats = new ReadAheadInputStats(inputStats);
+    final Supplier<InputEntityReader> createReader =
+        () -> createReader(entity, inputStats == null ? null : readAheadStats);
+    final InputEntityReader reader = createReader.get();
+    return reader instanceof TextReader
+           ? ((TextReader<?>) reader).readWithHelpers(helpers, createReader, readAheadStats)
+           : reader.read();
+  }
+
+  private InputEntityReader createReader(final InputEntity entity, @Nullable final InputStats inputStats)
+  {
+    final InputEntity entityToRead = inputStats == null ? entity : new BytesCountingInputEntity(entity, inputStats);
+    return inputFormat.createReader(inputRowSchema, entityToRead, temporaryDirectory);
   }
 
   @Override

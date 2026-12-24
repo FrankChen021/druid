@@ -21,6 +21,7 @@ package org.apache.druid.data.input;
 
 import org.apache.druid.data.input.impl.FastLineIterator;
 import org.apache.druid.java.util.common.StringUtils;
+import org.apache.druid.java.util.common.concurrent.HelperThreadPool;
 import org.apache.druid.java.util.common.parsers.CloseableIterator;
 import org.apache.druid.java.util.common.parsers.CloseableIteratorWithMetadata;
 import org.apache.druid.java.util.common.parsers.ParseException;
@@ -30,10 +31,12 @@ import org.apache.druid.segment.column.RowSignature;
 import javax.annotation.Nullable;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * Abstract {@link InputEntityReader} for text format readers such as CSV or JSON.
@@ -54,22 +57,86 @@ public abstract class TextReader<T> extends IntermediateRowParsingReader<T>
     return inputRowSchema;
   }
 
+  /**
+   * Same as {@link #read()}, but helper threads parse lines ahead of the thread that takes the rows.
+   * Does not call {@link #read()} or {@link #intermediateRowIteratorWithMetadata()}.
+   *
+   * @param createReader creates more readers like this one, for the helper threads
+   * @param inputStats   counts the bytes that are read from the source
+   *
+   * @see TextReadAhead
+   */
+  public CloseableIterator<InputRow> readWithHelpers(
+      final HelperThreadPool helpers,
+      final Supplier<InputEntityReader> createReader,
+      final ReadAheadInputStats inputStats
+  ) throws IOException
+  {
+    final CloseableIterator<T> lines = makeSourceIterator(source.open());
+    final T headerLine = readHeader(lines);
+    final TextReadAhead<T> readAhead = new TextReadAhead<>(
+        this,
+        lines,
+        helpers,
+        () -> createReaderWithHeader(createReader, headerLine),
+        inputStats
+    );
+    return read(withLineNumber(readAhead), readAhead::parse);
+  }
+
+  @SuppressWarnings("unchecked")
+  private static <T> TextReader<T> createReaderWithHeader(
+      final Supplier<InputEntityReader> createReader,
+      @Nullable final T headerLine
+  )
+  {
+    final TextReader<T> reader = (TextReader<T>) createReader.get();
+    if (headerLine != null) {
+      try {
+        reader.processHeaderLine(headerLine);
+      }
+      catch (IOException e) {
+        throw new UncheckedIOException(e);
+      }
+    }
+    return reader;
+  }
+
   @Override
   public CloseableIteratorWithMetadata<T> intermediateRowIteratorWithMetadata() throws IOException
   {
     final CloseableIterator<T> delegate = makeSourceIterator(source.open());
+    readHeader(delegate);
+    return withLineNumber(delegate);
+  }
+
+  /**
+   * Skips and processes the header lines. Returns the line that was processed, if any.
+   */
+  @Nullable
+  private T readHeader(final CloseableIterator<T> delegate) throws IOException
+  {
     final int numHeaderLines = getNumHeaderLinesToSkip();
     for (int i = 0; i < numHeaderLines && delegate.hasNext(); i++) {
       delegate.next(); // skip lines
     }
     if (needsToProcessHeaderLine() && delegate.hasNext()) {
-      processHeaderLine(delegate.next());
+      final T headerLine = delegate.next();
+      processHeaderLine(headerLine);
+      return headerLine;
     }
+    return null;
+  }
 
+  /**
+   * @param delegate iterates over the lines after the header
+   */
+  private CloseableIteratorWithMetadata<T> withLineNumber(final CloseableIterator<T> delegate)
+  {
     return new CloseableIteratorWithMetadata<>()
     {
       private static final String LINE_KEY = "Line";
-      private long currentLineNumber = numHeaderLines + (needsToProcessHeaderLine() ? 1 : 0);
+      private long currentLineNumber = getNumHeaderLinesToSkip() + (needsToProcessHeaderLine() ? 1 : 0);
 
       @Override
       public Map<String, Object> currentMetadata()

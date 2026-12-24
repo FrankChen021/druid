@@ -46,8 +46,17 @@ public abstract class IntermediateRowParsingReader<T> implements InputEntityRead
   @Override
   public CloseableIterator<InputRow> read() throws IOException
   {
-    final CloseableIteratorWithMetadata<T> intermediateRowIteratorWithMetadata = intermediateRowIteratorWithMetadata();
+    return read(intermediateRowIteratorWithMetadata(), this::parseInputRows);
+  }
 
+  /**
+   * @param parser called instead of {@link #parseInputRows}, with the intermediate row that the iterator returned last
+   */
+  CloseableIterator<InputRow> read(
+      final CloseableIteratorWithMetadata<T> intermediateRowIteratorWithMetadata,
+      final IntermediateRowParser<T> parser
+  )
+  {
     return new CloseableIterator<>()
     {
       // since parseInputRows() returns a list, the below line always iterates over the list,
@@ -68,7 +77,7 @@ public abstract class IntermediateRowParsingReader<T> implements InputEntityRead
           }
           final T row = intermediateRowIteratorWithMetadata.next();
           try {
-            rows = parseInputRows(row).iterator();
+            rows = parser.parse(row).iterator();
             ++currentRecordNumber;
           }
           catch (IOException e) {
@@ -300,6 +309,11 @@ public abstract class IntermediateRowParsingReader<T> implements InputEntityRead
     }
     sb.setLength(sb.length() - 2); // Erase the last stray ", "
     return baseExceptionMessage + " (" + sb + ")"; // Wrap extra information in a bracket before returning
+  }
+
+  interface IntermediateRowParser<T>
+  {
+    List<InputRow> parse(T intermediateRow) throws IOException, ParseException;
   }
 
   private static class ExceptionThrowingIterator implements CloseableIterator<InputRow>
