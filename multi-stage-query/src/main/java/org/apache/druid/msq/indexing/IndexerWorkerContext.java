@@ -20,6 +20,7 @@
 package org.apache.druid.msq.indexing;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.inject.Injector;
 import com.google.inject.Key;
 import com.google.inject.TypeLiteral;
@@ -41,22 +42,34 @@ import org.apache.druid.msq.exec.MSQMetricsQuery;
 import org.apache.druid.msq.exec.MemoryIntrospector;
 import org.apache.druid.msq.exec.ProcessingBuffersProvider;
 import org.apache.druid.msq.exec.ProcessingBuffersSet;
+import org.apache.druid.msq.exec.StageProcessor;
 import org.apache.druid.msq.exec.Worker;
 import org.apache.druid.msq.exec.WorkerClient;
 import org.apache.druid.msq.exec.WorkerContext;
 import org.apache.druid.msq.exec.WorkerMemoryParameters;
 import org.apache.druid.msq.exec.WorkerStorageParameters;
 import org.apache.druid.msq.guice.MultiStageQuery;
+import org.apache.druid.msq.guice.TaskMemoryManagementConfig;
 import org.apache.druid.msq.indexing.client.IndexerControllerClient;
 import org.apache.druid.msq.indexing.client.IndexerWorkerClient;
 import org.apache.druid.msq.indexing.client.WorkerChatHandler;
+import org.apache.druid.msq.indexing.processor.SegmentGeneratorStageProcessor;
+import org.apache.druid.msq.input.InputSlice;
 import org.apache.druid.msq.input.InputSliceReaderProvider;
+import org.apache.druid.msq.input.external.ExternalInputSlice;
+import org.apache.druid.msq.input.table.SegmentsInputSlice;
+import org.apache.druid.msq.kernel.StageDefinition;
 import org.apache.druid.msq.kernel.WorkOrder;
+import org.apache.druid.msq.querykit.BaseLeafStageProcessor;
+import org.apache.druid.msq.querykit.WindowOperatorQueryStageProcessor;
+import org.apache.druid.msq.querykit.groupby.GroupByPreShuffleStageProcessor;
 import org.apache.druid.msq.sql.MSQTaskSqlEngine;
 import org.apache.druid.msq.util.MultiStageQueryContext;
+import org.apache.druid.query.DruidProcessingConfig;
 import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.QueryMetrics;
 import org.apache.druid.query.context.QueryContextParameters;
+import org.apache.druid.query.groupby.GroupByQuery;
 import org.apache.druid.query.policy.PolicyEnforcer;
 import org.apache.druid.rpc.ServiceClientFactory;
 import org.apache.druid.rpc.ServiceLocator;
@@ -112,6 +125,8 @@ public class IndexerWorkerContext implements WorkerContext
   private final boolean includeAllCounters;
   private final boolean debug;
   private final int threadCount;
+  private final boolean useDefaultThreads;
+  private final int maxProcessingBuffers;
 
   // Written under synchronized(this) using double-checked locking.
   private volatile ResourceHolder<ProcessingBuffersSet> processingBuffersSet;
@@ -131,7 +146,9 @@ public class IndexerWorkerContext implements WorkerContext
       final MemoryIntrospector memoryIntrospector,
       final ProcessingBuffersProvider processingBuffersProvider,
       final IndexerDataServerQueryHandlerFactory dataServerQueryHandlerFactory,
-      final List<InputSliceReaderProvider> inputSliceReaderProviders
+      final List<InputSliceReaderProvider> inputSliceReaderProviders,
+      final TaskMemoryManagementConfig taskMemoryManagementConfig,
+      final DruidProcessingConfig processingConfig
   )
   {
     this.task = task;
@@ -162,6 +179,8 @@ public class IndexerWorkerContext implements WorkerContext
     final int baseThreadCount = memoryIntrospector.numProcessingThreads();
     final Integer maxThreads = MultiStageQueryContext.getMaxThreads(queryContext);
     this.threadCount = (maxThreads != null && maxThreads > 0) ? Math.min(baseThreadCount, maxThreads) : baseThreadCount;
+    this.useDefaultThreads = taskMemoryManagementConfig.getMaxThreads() == null;
+    this.maxProcessingBuffers = PeonProcessingBuffersProvider.getMaxBufferCount(processingConfig);
     final StorageConnectorProvider storageConnectorProvider = injector.getInstance(Key.get(
         StorageConnectorProvider.class,
         MultiStageQuery.class
@@ -233,7 +252,9 @@ public class IndexerWorkerContext implements WorkerContext
             serviceClientFactory,
             smileMapper
         ),
-        List.copyOf(inputSliceReaderProviders)
+        List.copyOf(inputSliceReaderProviders),
+        injector.getInstance(TaskMemoryManagementConfig.class),
+        injector.getInstance(DruidProcessingConfig.class)
     );
   }
 
@@ -356,9 +377,14 @@ public class IndexerWorkerContext implements WorkerContext
       }
     }
 
-    final WorkerMemoryParameters memoryParameters =
-        WorkerMemoryParameters.createProductionInstance(workOrder, memoryIntrospector, maxConcurrentStages);
-    log.info("Memory parameters for stage[%s]: %s", workOrder.getStageDefinition().getId(), memoryParameters);
+    final int numThreads = threadCount(workOrder);
+    final WorkerMemoryParameters memoryParameters = memoryParameters(workOrder);
+    log.info(
+        "Memory parameters for stage[%s] with up to [%d] threads: %s",
+        workOrder.getStageDefinition().getId(),
+        numThreads,
+        memoryParameters
+    );
 
     return new IndexerFrameContext(
         workOrder.getStageDefinition().getId(),
@@ -375,10 +401,115 @@ public class IndexerWorkerContext implements WorkerContext
     );
   }
 
+  @VisibleForTesting
+  WorkerMemoryParameters memoryParameters(final WorkOrder workOrder)
+  {
+    if (useDefaultThreads) {
+      return WorkerMemoryParameters.createProductionInstance(
+          workOrder,
+          memoryIntrospector,
+          threadCount(workOrder),
+          maxConcurrentStages
+      );
+    } else {
+      return WorkerMemoryParameters.createProductionInstance(workOrder, memoryIntrospector, maxConcurrentStages);
+    }
+  }
+
   @Override
   public int threadCount()
   {
     return threadCount;
+  }
+
+  /**
+   * If the user has not set the number of threads, uses only as many as there are enough memory and buffers for,
+   * so that queries which work with one thread do not need more.
+   */
+  @Override
+  public int threadCount(final WorkOrder workOrder)
+  {
+    if (!useDefaultThreads) {
+      return threadCount;
+    } else if (workOrder.getStageDefinition().getProcessor() instanceof SegmentGeneratorStageProcessor) {
+      // Generates one segment after the other, so memory that is reserved for more threads would never be used.
+      return 1;
+    } else if (mayNeedMuchMemoryPerThread(workOrder)) {
+      return 1;
+    } else {
+      final boolean usesProcessingBuffers = workOrder.getStageDefinition().getProcessor().usesProcessingBuffers();
+      return WorkerMemoryParameters.computeThreadCount(
+          workOrder,
+          memoryIntrospector,
+          WorkerMemoryParameters.computeThreadCountForColumns(
+              getNumSegmentColumns(workOrder),
+              usesProcessingBuffers ? Math.min(threadCount, maxProcessingBuffers) : threadCount
+          ),
+          maxConcurrentStages
+      );
+    }
+  }
+
+  /**
+   * Whether the query groups by arrays or by complex types such as JSON.
+   */
+  static boolean hasArrayOrComplexDimension(final GroupByQuery query)
+  {
+    return query.getDimensions().stream().anyMatch(dimension -> !dimension.getOutputType().isPrimitive());
+  }
+
+  /**
+   * Whether each thread may need a lot of memory that {@link WorkerMemoryParameters} does not consider.
+   */
+  private static boolean mayNeedMuchMemoryPerThread(final WorkOrder workOrder)
+  {
+    final StageProcessor<?, ?> processor = workOrder.getStageDefinition().getProcessor();
+    if (processor instanceof WindowOperatorQueryStageProcessor) {
+      // Each thread would hold all rows of a window.
+      return true;
+    }
+
+    if (processor instanceof GroupByPreShuffleStageProcessor
+        && hasArrayOrComplexDimension(((GroupByPreShuffleStageProcessor) processor).getQuery())) {
+      // Each thread would hold a dictionary of arrays or JSON objects, which are much larger than estimated.
+      return true;
+    }
+
+    for (final InputSlice slice : workOrder.getInputs()) {
+      if (slice instanceof ExternalInputSlice) {
+        final ExternalInputSlice externalSlice = (ExternalInputSlice) slice;
+        // Each thread would hold a large part of an ORC file. Sources without a format can also read files like this.
+        // BaseLeafStageProcessor has its own limit for Parquet.
+        if (externalSlice.getInputFormat().getClass().getName().contains("Orc")
+            || externalSlice.getInputSources().stream().anyMatch(inputSource -> !inputSource.needsFormat())) {
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * Number of columns that each thread reads from segments, or 0 if the stage does not read segments.
+   */
+  private static int getNumSegmentColumns(final WorkOrder workOrder)
+  {
+    final StageDefinition stageDefinition = workOrder.getStageDefinition();
+    if (stageDefinition.getProcessor() instanceof BaseLeafStageProcessor
+        && workOrder.getInputs().stream().anyMatch(slice -> slice instanceof SegmentsInputSlice)) {
+      final Set<String> columns = ((BaseLeafStageProcessor) stageDefinition.getProcessor()).getRequiredColumns();
+      // There can be more output columns than columns to read, for example many fields of one JSON column.
+      return Math.max(columns != null ? columns.size() : 0, stageDefinition.getSignature().size());
+    } else {
+      return 0;
+    }
+  }
+
+  @Override
+  public boolean usesHelperThreads()
+  {
+    return useDefaultThreads && threadCount > 1;
   }
 
   @Override

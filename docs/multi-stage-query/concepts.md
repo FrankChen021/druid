@@ -248,8 +248,29 @@ different worker tasks. However, EXTERN does not split individual files across m
 small number of very large input files, you can increase query parallelism by splitting up your input files.
 
 The `druid.worker.capacity` server property on each [Middle Manager](../design/architecture.md#druid-services)
-determines the maximum number of worker tasks that can run on each server at once. Worker tasks run single-threaded,
-which also determines the maximum number of processors on the server that can contribute towards multi-stage queries.
+determines the maximum number of worker tasks that can run on each server at once.
+
+On Peons launched by Middle Managers, each worker task uses up to four threads by default, but not more than the number
+of processors. A worker task uses fewer threads, down to one:
+
+- If it does not have enough memory for all of them, for example because it reads the output of many workers.
+- If there are fewer files, segments, or partitions to work on.
+- If it groups rows, and there are fewer processing and merge buffers than threads.
+- If it reads more than 500 columns from segments, because each thread needs off-heap memory for every column.
+- For files in Parquet or ORC format, for input sources without an input format, for window functions, and for grouping
+  by arrays or JSON, because each thread could need a lot of memory.
+- If you limit the disk space for temporary files with `druid.worker.baseTaskDirSize`, and a task has less than 25 GB for
+  each thread. Each thread needs disk space for its input and output.
+
+A worker task always generates one segment after the other, regardless of the number of threads.
+
+On [Indexers](../design/indexer.md), each worker task uses one thread by default, because the tasks share the memory and
+the processing threads of the Indexer.
+
+To change the maximum number of threads, set
+[`druid.msq.task.memory.maxThreads`](../configuration/index.md#additional-peon-configuration) for all tasks, or the
+context parameter [`maxThreads`](../querying/query-context-reference.md#maxthreads) to use fewer threads for one query.
+If the tasks on a server use more processors than you want, you can also reduce `druid.worker.capacity`.
 
 ### Memory usage
 
@@ -277,15 +298,16 @@ The worker memory bundle is used for sorting stage output data prior to shuffle.
 memory; in this case, they will switch to using disk.
 
 Worker tasks also use off-heap ("direct") memory. Set the amount of direct memory available (`-XX:MaxDirectMemorySize`)
-to at least `(druid.processing.numThreads + 1) * druid.processing.buffer.sizeBytes`. Increasing the amount of direct
-memory available beyond the minimum does not speed up processing.
+to at least `(druid.processing.numThreads + druid.processing.numMergeBuffers + 1) * druid.processing.buffer.sizeBytes`.
+Reading and writing segments needs additional direct memory if there are many columns or distinct values.
+Increasing the amount of direct memory available beyond that does not speed up processing.
 
 ### Disk usage
 
 Worker tasks use local disk for four purposes:
 
-- Temporary copies of input data. Each temporary file is deleted before the next one is read. You only need
-  enough temporary disk space to store one input file at a time per task.
+- Temporary copies of input data. Each temporary file is deleted after it is read. You need enough temporary disk space
+  to store the input files that the threads of a task read at the same time, and the files that they read next.
 - Temporary data related to segment generation. You only need enough temporary disk space to store one segments' worth
   of data at a time per task. This is generally less than 2 GB per task.
 - External sort of data prior to shuffle. Requires enough space to store a compressed copy of the entire output dataset

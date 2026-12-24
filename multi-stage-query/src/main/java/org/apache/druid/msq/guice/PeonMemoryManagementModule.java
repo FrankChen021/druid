@@ -26,8 +26,10 @@ import org.apache.druid.discovery.NodeRole;
 import org.apache.druid.guice.LazySingleton;
 import org.apache.druid.guice.annotations.Global;
 import org.apache.druid.guice.annotations.LoadScope;
+import org.apache.druid.indexing.common.config.TaskConfig;
 import org.apache.druid.initialization.DruidModule;
 import org.apache.druid.java.util.common.IAE;
+import org.apache.druid.java.util.common.concurrent.HelperThreadPool;
 import org.apache.druid.msq.exec.MemoryIntrospector;
 import org.apache.druid.msq.exec.MemoryIntrospectorImpl;
 import org.apache.druid.msq.exec.ProcessingBuffersProvider;
@@ -57,6 +59,18 @@ public class PeonMemoryManagementModule implements DruidModule
    */
   private static final double USABLE_MEMORY_FRACTION = 0.75;
 
+  /**
+   * Default for the maximum number of threads of a task. All but one of them are from {@link HelperThreadPool},
+   * so this can only be raised if that pool has more threads.
+   */
+  private static final int DEFAULT_MAX_THREADS = 4;
+
+  /**
+   * Disk space for temporary files that a task must have for each thread if the number of threads is not set.
+   * Each thread needs space for its own input files and output, and a query can fail if there is not enough.
+   */
+  private static final long MIN_TMP_STORAGE_BYTES_PER_THREAD = 25_000_000_000L;
+
   @Override
   public void configure(Binder binder)
   {
@@ -69,6 +83,7 @@ public class PeonMemoryManagementModule implements DruidModule
       final LookupExtractorFactoryContainerProvider lookupProvider,
       final DruidProcessingConfig processingConfig,
       final TaskMemoryManagementConfig taskMemoryManagementConfig,
+      final TaskConfig taskConfig,
       final RuntimeInfo runtimeInfo
   )
   {
@@ -76,7 +91,7 @@ public class PeonMemoryManagementModule implements DruidModule
         runtimeInfo.getMaxHeapSizeBytes(),
         USABLE_MEMORY_FRACTION,
         NUM_WORKERS_IN_JVM,
-        getNumThreads(taskMemoryManagementConfig, processingConfig),
+        getNumThreads(taskMemoryManagementConfig, processingConfig, getDefaultNumThreads(taskConfig, runtimeInfo)),
         lookupProvider
     );
   }
@@ -85,21 +100,48 @@ public class PeonMemoryManagementModule implements DruidModule
   @LazySingleton
   public ProcessingBuffersProvider createProcessingBuffersProvider(
       @Global final NonBlockingPool<ByteBuffer> processingPool,
+      final DruidProcessingConfig processingConfig,
       final MemoryIntrospector memoryIntrospector
   )
   {
     return new PeonProcessingBuffersProvider(
         processingPool,
-        memoryIntrospector.numProcessingThreads()
+        // If there are fewer buffers than threads, IndexerWorkerContext uses fewer threads for stages that need them.
+        Math.min(
+            memoryIntrospector.numProcessingThreads(),
+            PeonProcessingBuffersProvider.getMaxBufferCount(processingConfig)
+        )
     );
   }
 
-  public static int getNumThreads(
+  /**
+   * Number of threads of a task if {@link TaskMemoryManagementConfig#getMaxThreads()} is not set.
+   *
+   * {@link DruidProcessingConfig#getNumThreads()} is not considered. It is usually low for tasks,
+   * because it is meant for queries of the data that streaming tasks have in memory.
+   */
+  static int getDefaultNumThreads(final TaskConfig taskConfig, final RuntimeInfo runtimeInfo)
+  {
+    long numThreads = Math.min(DEFAULT_MAX_THREADS, runtimeInfo.getAvailableProcessors());
+
+    // Middle Managers always set this. It is a very high value if the user has not limited the disk space.
+    final long tmpStorageBytes = taskConfig.getTmpStorageBytesPerTask();
+    if (tmpStorageBytes > 0) {
+      numThreads = Math.min(numThreads, tmpStorageBytes / MIN_TMP_STORAGE_BYTES_PER_THREAD);
+    }
+
+    return (int) Math.max(1, numThreads);
+  }
+
+  static int getNumThreads(
       final TaskMemoryManagementConfig taskMemoryManagementConfig,
-      final DruidProcessingConfig processingConfig
+      final DruidProcessingConfig processingConfig,
+      final int defaultNumThreads
   )
   {
-    if (taskMemoryManagementConfig.getMaxThreads() == TaskMemoryManagementConfig.UNLIMITED) {
+    if (taskMemoryManagementConfig.getMaxThreads() == null) {
+      return defaultNumThreads;
+    } else if (taskMemoryManagementConfig.getMaxThreads() == TaskMemoryManagementConfig.UNLIMITED) {
       return processingConfig.getNumThreads();
     } else if (taskMemoryManagementConfig.getMaxThreads() > 0) {
       return Math.min(taskMemoryManagementConfig.getMaxThreads(), processingConfig.getNumThreads());

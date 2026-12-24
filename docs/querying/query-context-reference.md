@@ -1568,7 +1568,7 @@ The following parameters apply to [SQL-based ingestion](../multi-stage-query/ind
 |---|---|
 |**Description**|Number of partitions Druid generates for each worker. This number controls how much parallelism can be maintained throughout a query.|
 |**Type**|Integer|
-|**Default**|`1` for Dart, the number of processing threads for the MSQ task engine|
+|**Default**|`1` for Dart, the maximum number of threads of a task for the MSQ task engine, or fewer if there are many workers or if the query groups by arrays or JSON|
 |**Query**|SQL|
 |**Engine**|MSQ, Dart|
 |**Statement**|SELECT, INSERT, REPLACE|

@@ -137,7 +137,7 @@ You can use any SQL query context parameters to control Dart's behavior unless o
 |[`maxThreads`](query-context-reference.md#maxthreads)|Maximum number of threads to use for processing.|Not set (use default thread count)|
 |[`removeNullBytes`](query-context-reference.md#removenullbytes)|If `true`, the MSQ engine removes null bytes from string fields when reading data, instead of failing with `InvalidNullByteFault`.|`false`|
 |[`sqlJoinAlgorithm`](query-context-reference.md#sqljoinalgorithm)|Algorithm to use for `JOIN`: `broadcast` for broadcast hash join or `sortMerge` for sort-merge join.|`broadcast`|
-|[`targetPartitionsPerWorker`](query-context-reference.md#targetpartitionsperworker)|Number of partitions Druid generates for each worker.|`1` for Dart, the number of processing threads for the MSQ task engine|
+|[`targetPartitionsPerWorker`](query-context-reference.md#targetpartitionsperworker)|Number of partitions Druid generates for each worker.|`1` for Dart, the maximum number of threads of a task for the MSQ task engine, or fewer if there are many workers or if the query groups by arrays or JSON|
 
 <!-- END GENERATED QUERY CONTEXT PARAMETER TABLE -->
 

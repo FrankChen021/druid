@@ -2088,7 +2088,7 @@ public final class QueryContextParameters
               This number controls how much parallelism can be maintained throughout a query.
               """
           )
-          .defaultDescription("`1` for Dart, the number of processing threads for the MSQ task engine")
+          .defaultDescription("`1` for Dart, the maximum number of threads of a task for the MSQ task engine, or fewer if there are many workers or if the query groups by arrays or JSON")
           .statement(StatementType.SELECT, StatementType.INSERT, StatementType.REPLACE)
           .build();
 

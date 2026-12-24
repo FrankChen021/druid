@@ -19,6 +19,7 @@
 
 package org.apache.druid.msq.exec;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.Iterables;
 import com.google.common.primitives.Ints;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
@@ -74,7 +75,7 @@ import java.util.Objects;
  * where:
  *
  * <ul>
- *   <li>P is the smaller of numProcessingThreads and {@link #computeNumInputPartitions}</li>
+ *   <li>P is the smaller of the number of threads and {@link #computeNumInputPartitions}</li>
  *   <li>f is the frame size in MB, by default 1</li>
  *   <li>o is {@link #computeFramesPerOutputChannel}</li>
  *   <li>W is the total number of workers</li>
@@ -92,6 +93,12 @@ public class WorkerMemoryParameters
    * channels. This memory is used for miscellaneous purposes within the various {@link FrameProcessor}.
    */
   private static final long EXTRA_MEMORY_PER_PROCESSOR = 25_000_000;
+
+  /**
+   * Maximum percent of each bundle that the processors of all threads may use if there is more than one thread,
+   * see {@link #computeThreadCount}.
+   */
+  private static final double MULTI_THREAD_BUNDLE_MEMORY_FRACTION = 0.25;
 
   /**
    * Percent of each bundle's free memory that we allocate to appenderators. It is less than 100% because appenderators
@@ -167,7 +174,7 @@ public class WorkerMemoryParameters
   }
 
   /**
-   * Create a production instance for a given {@link WorkOrder}.
+   * Create a production instance for a given {@link WorkOrder}, for all processing threads.
    */
   public static WorkerMemoryParameters createProductionInstance(
       final WorkOrder workOrder,
@@ -175,15 +182,83 @@ public class WorkerMemoryParameters
       final int maxConcurrentStages
   )
   {
+    return createProductionInstance(
+        workOrder,
+        memoryIntrospector,
+        memoryIntrospector.numProcessingThreads(),
+        maxConcurrentStages,
+        0
+    );
+  }
+
+  /**
+   * Create a production instance for a given {@link WorkOrder} and a number of threads from {@link #computeThreadCount}.
+   *
+   * If a leaf stage uses more than one thread, this reserves all memory that its processors may use.
+   * Otherwise, the memory of these processors is not considered, because they do not read from other workers.
+   * This is fine for one of them, but each one can also hold other data, like a dictionary of the values to group by.
+   */
+  public static WorkerMemoryParameters createProductionInstance(
+      final WorkOrder workOrder,
+      final MemoryIntrospector memoryIntrospector,
+      final int numThreads,
+      final int maxConcurrentStages
+  )
+  {
+    final boolean isLeaf = workOrder.getInputs().stream().anyMatch(slice -> !(slice instanceof StageInputSlice));
+    final long bundleMemory = computeBundleMemory(memoryIntrospector.memoryPerTask(), maxConcurrentStages);
+    return createProductionInstance(
+        workOrder,
+        memoryIntrospector,
+        numThreads,
+        maxConcurrentStages,
+        isLeaf && numThreads > 1 ? computeMultiThreadProcessorsMemory(bundleMemory) : 0
+    );
+  }
+
+  private static WorkerMemoryParameters createProductionInstance(
+      final WorkOrder workOrder,
+      final MemoryIntrospector memoryIntrospector,
+      final int numThreads,
+      final int maxConcurrentStages,
+      final long minProcessorsMemory
+  )
+  {
     final StageDefinition stageDef = workOrder.getStageDefinition();
     return createInstance(
         memoryIntrospector,
+        numThreads,
         MultiStageQueryContext.getFrameSize(workOrder.getWorkerContext()),
         workOrder.getInputs(),
         stageDef.getBroadcastInputNumbers(),
         stageDef.doesShuffle() ? stageDef.getShuffleSpec() : null,
         maxConcurrentStages,
-        computeFramesPerOutputChannel(workOrder.getOutputChannelMode())
+        computeFramesPerOutputChannel(workOrder.getOutputChannelMode()),
+        minProcessorsMemory
+    );
+  }
+
+  @VisibleForTesting
+  static WorkerMemoryParameters createInstance(
+      final MemoryIntrospector memoryIntrospector,
+      final int frameSize,
+      final List<InputSlice> inputSlices,
+      final IntSet broadcastInputNumbers,
+      @Nullable final ShuffleSpec shuffleSpec,
+      final int maxConcurrentStages,
+      final int numFramesPerOutputChannel
+  )
+  {
+    return createInstance(
+        memoryIntrospector,
+        memoryIntrospector.numProcessingThreads(),
+        frameSize,
+        inputSlices,
+        broadcastInputNumbers,
+        shuffleSpec,
+        maxConcurrentStages,
+        numFramesPerOutputChannel,
+        0
     );
   }
 
@@ -194,24 +269,28 @@ public class WorkerMemoryParameters
    * yield a workable memory situation.
    *
    * @param memoryIntrospector           memory introspector
+   * @param numThreads                   maximum number of threads for the {@link WorkOrder}
    * @param frameSize                    frame size
    * @param inputSlices                  from {@link WorkOrder#getInputs()}
    * @param broadcastInputNumbers        from {@link StageDefinition#getBroadcastInputNumbers()}
    * @param shuffleSpec                  from {@link StageDefinition#getShuffleSpec()}
    * @param maxConcurrentStages          figure from {@link WorkerContext#maxConcurrentStages()}
    * @param numFramesPerOutputChannel    figure from {@link #computeFramesPerOutputChannel(OutputChannelMode)}
+   * @param minProcessorsMemory          minimum amount of memory to reserve for all processors together
    *
    * @throws MSQException with {@link TooManyWorkersFault} or {@link NotEnoughMemoryFault} if not enough memory
    *                      is available to generate a usable instance
    */
   public static WorkerMemoryParameters createInstance(
       final MemoryIntrospector memoryIntrospector,
+      final int numThreads,
       final int frameSize,
       final List<InputSlice> inputSlices,
       final IntSet broadcastInputNumbers,
       @Nullable final ShuffleSpec shuffleSpec,
       final int maxConcurrentStages,
-      final int numFramesPerOutputChannel
+      final int numFramesPerOutputChannel,
+      final long minProcessorsMemory
   )
   {
     final long bundleMemory = computeBundleMemory(memoryIntrospector.memoryPerTask(), maxConcurrentStages);
@@ -222,15 +301,14 @@ public class WorkerMemoryParameters
     final boolean hasBroadcastInputs = !broadcastInputNumbers.isEmpty();
     final long broadcastBufferMemory =
         hasBroadcastInputs ? computeBroadcastBufferMemoryIncludingOverhead(bundleMemory) : 0;
-    final int numProcessingThreads = memoryIntrospector.numProcessingThreads();
-    final int maxSimultaneousWorkProcessors = Math.min(numProcessingThreads, computeNumInputPartitions(inputSlices));
-    final long bundleFreeMemory =
-        bundleMemory - maxSimultaneousWorkProcessors * processorMemory - broadcastBufferMemory;
+    final int maxSimultaneousWorkProcessors = Math.min(numThreads, computeNumInputPartitions(inputSlices));
+    final long processorsMemory = Math.max(minProcessorsMemory, maxSimultaneousWorkProcessors * processorMemory);
+    final long bundleFreeMemory = bundleMemory - processorsMemory - broadcastBufferMemory;
 
     final long minimumBundleFreeMemory = computeMinimumBundleFreeMemory(frameSize, numFramesPerOutputChannel);
     if (bundleFreeMemory < minimumBundleFreeMemory) {
       final long requiredBundleMemory = computeRequiredBundleMemory(
-          maxSimultaneousWorkProcessors * processorMemory,
+          processorsMemory,
           hasBroadcastInputs,
           minimumBundleFreeMemory
       );
@@ -241,7 +319,7 @@ public class WorkerMemoryParameters
               memoryIntrospector.totalMemoryInJvm(),
               memoryIntrospector.memoryPerTask(),
               memoryIntrospector.numTasksInJvm(),
-              memoryIntrospector.numProcessingThreads(),
+              numThreads,
               computeNumInputWorkers(inputSlices),
               maxConcurrentStages
           )
@@ -258,9 +336,9 @@ public class WorkerMemoryParameters
     int superSorterMaxChannelsPerMerger = -1;
 
     if (maxOutputPartitions == 0) {
-      superSorterConcurrentProcessors = numProcessingThreads;
+      superSorterConcurrentProcessors = numThreads;
     } else {
-      superSorterConcurrentProcessors = Math.min(maxOutputPartitions, numProcessingThreads);
+      superSorterConcurrentProcessors = Math.min(maxOutputPartitions, numThreads);
     }
 
     for (; superSorterConcurrentProcessors > 0; superSorterConcurrentProcessors--) {
@@ -288,7 +366,7 @@ public class WorkerMemoryParameters
               memoryIntrospector.totalMemoryInJvm(),
               memoryIntrospector.memoryPerTask(),
               memoryIntrospector.numTasksInJvm(),
-              memoryIntrospector.numProcessingThreads(),
+              numThreads,
               computeNumInputWorkers(inputSlices),
               maxConcurrentStages
           )
@@ -303,6 +381,63 @@ public class WorkerMemoryParameters
         partitionStatsMemory,
         hasBroadcastInputs ? computeBroadcastBufferMemory(bundleMemory) : 0
     );
+  }
+
+  /**
+   * Number of threads for a {@link WorkOrder} so that the processors of all threads use only a small part of the bundle.
+   * So most of the memory is left for sorting and for generating segments, like with one thread.
+   *
+   * Returns 1 if there is not enough memory for more threads, which does not mean that there is enough for one.
+   *
+   * @param workOrder           work order
+   * @param memoryIntrospector  memory introspector
+   * @param maxThreads          maximum number of threads
+   * @param maxConcurrentStages figure from {@link WorkerContext#maxConcurrentStages()}
+   */
+  public static int computeThreadCount(
+      final WorkOrder workOrder,
+      final MemoryIntrospector memoryIntrospector,
+      final int maxThreads,
+      final int maxConcurrentStages
+  )
+  {
+    final long processorMemory = computeProcessorMemory(
+        computeMaxSimultaneousInputChannelsPerProcessor(
+            workOrder.getInputs(),
+            workOrder.getStageDefinition().getBroadcastInputNumbers()
+        ),
+        MultiStageQueryContext.getFrameSize(workOrder.getWorkerContext())
+    );
+    return computeThreadCount(
+        computeBundleMemory(memoryIntrospector.memoryPerTask(), maxConcurrentStages),
+        processorMemory,
+        maxThreads
+    );
+  }
+
+  /**
+   * Number of threads that can read segments with the given number of columns, which is at least 1.
+   *
+   * Each thread needs direct memory for every column.
+   * All threads together need at most as much as one thread with {@link Limits#MAX_FRAME_COLUMNS} columns.
+   */
+  public static int computeThreadCountForColumns(final int numColumns, final int maxThreads)
+  {
+    return Math.max(1, Math.min(maxThreads, Limits.MAX_FRAME_COLUMNS / Math.max(1, numColumns)));
+  }
+
+  static int computeThreadCount(final long bundleMemory, final long processorMemory, final int maxThreads)
+  {
+    final long affordableThreads = computeMultiThreadProcessorsMemory(bundleMemory) / processorMemory;
+    return (int) Math.max(1, Math.min(maxThreads, affordableThreads));
+  }
+
+  /**
+   * Memory within each bundle that the processors of all threads may use if there is more than one thread.
+   */
+  static long computeMultiThreadProcessorsMemory(final long bundleMemory)
+  {
+    return (long) (bundleMemory * MULTI_THREAD_BUNDLE_MEMORY_FRACTION);
   }
 
   public int getSuperSorterConcurrentProcessors()

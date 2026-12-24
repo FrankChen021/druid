@@ -23,6 +23,9 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.google.inject.Binder;
 import org.apache.druid.guice.JsonConfigProvider;
 import org.apache.druid.java.util.common.StringUtils;
+import org.apache.druid.query.DruidProcessingConfig;
+
+import javax.annotation.Nullable;
 
 /**
  * Server configuration for {@link PeonMemoryManagementModule} and {@link IndexerMemoryManagementModule}.
@@ -33,7 +36,8 @@ public class TaskMemoryManagementConfig
   public static final int UNLIMITED = -1;
 
   @JsonProperty("maxThreads")
-  private int maxThreads = 1;
+  @Nullable
+  private Integer maxThreads;
 
   public static void bind(final Binder binder)
   {
@@ -44,7 +48,15 @@ public class TaskMemoryManagementConfig
     );
   }
 
-  public int getMaxThreads()
+  /**
+   * Maximum number of processing threads for each task, or {@link #UNLIMITED}.
+   * In both cases, there are at most {@link DruidProcessingConfig#getNumThreads()}.
+   *
+   * Null if it is not set. The default depends on the type of server then,
+   * see {@link PeonMemoryManagementModule} and {@link IndexerMemoryManagementModule}.
+   */
+  @Nullable
+  public Integer getMaxThreads()
   {
     return maxThreads;
   }

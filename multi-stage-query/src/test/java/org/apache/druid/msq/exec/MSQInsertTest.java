@@ -59,6 +59,7 @@ import org.apache.druid.msq.indexing.report.MSQSegmentReport;
 import org.apache.druid.msq.kernel.WorkerAssignmentStrategy;
 import org.apache.druid.msq.test.CounterSnapshotMatcher;
 import org.apache.druid.msq.test.MSQTestBase;
+import org.apache.druid.msq.test.MSQTestWorkerContext;
 import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.QueryContexts;
 import org.apache.druid.query.aggregation.CountAggregatorFactory;
@@ -128,6 +129,37 @@ public class MSQInsertTest extends MSQTestBase
         {USE_COMBINER, USE_COMBINER_MSQ_CONTEXT}
     };
     return Arrays.asList(data);
+  }
+
+  @Test
+  public void testInsertWithHelperThreads()
+  {
+    final RowSignature rowSignature = RowSignature.builder()
+                                                  .add("__time", ColumnType.LONG)
+                                                  .add("dim1", ColumnType.STRING)
+                                                  .add("cnt", ColumnType.LONG)
+                                                  .build();
+
+    System.setProperty(MSQTestWorkerContext.THREAD_COUNT_PROPERTY, "4");
+    try {
+      testIngestQuery().setSql(
+                           "insert into foo1 select __time, dim1, cnt from foo where dim1 is not null"
+                           + " partitioned by day clustered by dim1"
+                       )
+                       .setExpectedDataSource("foo1")
+                       .setQueryContext(DEFAULT_MSQ_CONTEXT)
+                       .setExpectedRowSignature(rowSignature)
+                       .setExpectedSegments(expectedFooSegments())
+                       .setExpectedResultRows(expectedFooRows())
+                       .setExpectedSegmentGenerationProgressCountersForStageWorker(
+                           CounterSnapshotMatcher.with().segmentRowsProcessed(expectedFooRows().size()),
+                           1, 0
+                       )
+                       .verifyResults();
+    }
+    finally {
+      System.clearProperty(MSQTestWorkerContext.THREAD_COUNT_PROPERTY);
+    }
   }
 
   @MethodSource("data")

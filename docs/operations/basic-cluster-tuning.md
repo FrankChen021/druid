@@ -219,6 +219,8 @@ For Tasks, 1 or 2 processing threads are often enough, as the Tasks tend to hold
 - `druid.indexer.fork.property.druid.processing.numMergeBuffers`: set this to 2
 - `druid.indexer.fork.property.druid.processing.buffer.sizeBytes`: can be set to 100MiB
 
+These threads are for queries on the data of Tasks. The number of threads that [SQL-based ingestion](../multi-stage-query/concepts.md#parallelism) uses for processing does not depend on `druid.processing.numThreads`, unless you set `druid.msq.task.memory.maxThreads`.
+
 ##### Direct memory sizing
 
 The processing and merge buffers described above are direct memory buffers.

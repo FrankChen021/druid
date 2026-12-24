@@ -43,6 +43,7 @@ import org.apache.druid.java.util.common.RE;
 import org.apache.druid.java.util.common.Stopwatch;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.java.util.common.concurrent.DecoratedExecutorService;
+import org.apache.druid.java.util.common.concurrent.HelperThreadPool;
 import org.apache.druid.java.util.common.io.Closer;
 import org.apache.druid.java.util.common.logger.Logger;
 import org.apache.druid.msq.counters.CounterSnapshotsTree;
@@ -882,13 +883,15 @@ public class WorkerImpl implements Worker
    * <p>
    * In production, the underlying {@link QueryProcessingPool} pool is set up by
    * {@link org.apache.druid.guice.DruidProcessingModule}.
+   * <p>
+   * If the context {@link WorkerContext#usesHelperThreads()}, only one thread of that pool is used.
    */
   private ExecutorService makeProcessingPool()
   {
     final QueryProcessingPool queryProcessingPool = context.injector().getInstance(QueryProcessingPool.class);
     final int priority = 0;
 
-    return new DecoratedExecutorService(
+    final ExecutorService processingPool = new DecoratedExecutorService(
         queryProcessingPool,
         new DecoratedExecutorService.Decorator()
         {
@@ -931,6 +934,12 @@ public class WorkerImpl implements Worker
           }
         }
     );
+
+    if (context.usesHelperThreads()) {
+      return new HelperThreadExecutor(processingPool, HelperThreadPool.getInstance(), context.threadCount() - 1);
+    } else {
+      return processingPool;
+    }
   }
 
   /**

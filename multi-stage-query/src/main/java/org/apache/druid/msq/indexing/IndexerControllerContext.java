@@ -46,6 +46,7 @@ import org.apache.druid.msq.exec.WorkerClient;
 import org.apache.druid.msq.exec.WorkerFailureListener;
 import org.apache.druid.msq.exec.WorkerManager;
 import org.apache.druid.msq.guice.MultiStageQuery;
+import org.apache.druid.msq.guice.TaskMemoryManagementConfig;
 import org.apache.druid.msq.indexing.MSQWorkerTaskLauncher.MSQWorkerTaskLauncherConfig;
 import org.apache.druid.msq.indexing.client.ControllerChatHandler;
 import org.apache.druid.msq.indexing.client.IndexerWorkerClient;
@@ -57,11 +58,14 @@ import org.apache.druid.msq.kernel.WorkOrder;
 import org.apache.druid.msq.kernel.controller.ControllerQueryKernelConfig;
 import org.apache.druid.msq.sql.MSQTaskSqlEngine;
 import org.apache.druid.msq.util.MultiStageQueryContext;
+import org.apache.druid.query.DataSource;
 import org.apache.druid.query.DruidMetrics;
 import org.apache.druid.query.Query;
 import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.QueryMetrics;
 import org.apache.druid.query.context.QueryContextParameters;
+import org.apache.druid.query.groupby.GroupByQuery;
 import org.apache.druid.rpc.ServiceClientFactory;
 import org.apache.druid.rpc.indexing.OverlordClient;
 import org.apache.druid.segment.realtime.ChatHandler;
@@ -86,6 +90,12 @@ public class IndexerControllerContext implements ControllerContext
 {
   public static final int DEFAULT_MAX_CONCURRENT_STAGES = 1;
   public static final SegmentSource DEFAULT_SEGMENT_SOURCE = SegmentSource.NONE;
+
+  /**
+   * Frames that a worker holds in memory for each partition that it writes:
+   * one in the frame writer, one in the allocator of the output channel, and one to compress frames for the file.
+   */
+  private static final int FRAMES_PER_OUTPUT_PARTITION = 3;
 
   private static final Logger log = new Logger(IndexerControllerContext.class);
 
@@ -122,6 +132,7 @@ public class IndexerControllerContext implements ControllerContext
   private final ServiceClientFactory clientFactory;
   private final OverlordClient overlordClient;
   private final MemoryIntrospector memoryIntrospector;
+  private final boolean useDefaultThreads;
   private final List<InputSpecSlicerProvider> inputSpecSlicerProviders;
 
   public IndexerControllerContext(
@@ -141,6 +152,7 @@ public class IndexerControllerContext implements ControllerContext
     this.clientFactory = clientFactory;
     this.overlordClient = overlordClient;
     this.memoryIntrospector = injector.getInstance(MemoryIntrospector.class);
+    this.useDefaultThreads = injector.getInstance(TaskMemoryManagementConfig.class).getMaxThreads() == null;
     final StorageConnectorProvider storageConnectorProvider = injector.getInstance(Key.get(StorageConnectorProvider.class, MultiStageQuery.class));
     final StorageConnector storageConnector = storageConnectorProvider.createStorageConnector(toolbox.getIndexingTmpDir());
     final Set<InputSpecSlicerProvider> inputSpecSlicerProviders =
@@ -304,12 +316,51 @@ public class IndexerControllerContext implements ControllerContext
   @Override
   public int targetPartitionsPerWorker()
   {
-    // Assume tasks are symmetric: workers have the same number of processors available as a controller.
+    // Assume tasks are symmetric: workers have the same number of processors and memory available as a controller.
     // Create one partition per processor per worker, for maximum parallelism.
+    int defaultPartitionsPerWorker = memoryIntrospector.numProcessingThreads();
+
+    if (useDefaultThreads) {
+      // A worker holds some frames for each partition of all workers while it writes them.
+      // If there are many workers, use fewer partitions than processors, so that this needs less than half of the memory.
+      final int maxConcurrentStages =
+          MultiStageQueryContext.getMaxConcurrentStagesWithDefault(taskQuerySpecContext, DEFAULT_MAX_CONCURRENT_STAGES);
+      final long memoryPerPartition =
+          (long) FRAMES_PER_OUTPUT_PARTITION * MultiStageQueryContext.getFrameSize(taskQuerySpecContext);
+      final long maxPartitions =
+          memoryIntrospector.memoryPerTask() / maxConcurrentStages / 2 / memoryPerPartition;
+      defaultPartitionsPerWorker =
+          (int) Math.max(1, Math.min(defaultPartitionsPerWorker, maxPartitions / Math.max(1, maxNonLeafWorkerCount())));
+
+      final Integer maxThreads = MultiStageQueryContext.getMaxThreads(taskQuerySpecContext);
+      if (maxThreads != null && maxThreads > 0) {
+        defaultPartitionsPerWorker = Math.min(defaultPartitionsPerWorker, maxThreads);
+      }
+
+      if (groupsByArrayOrComplexType(new QueryDataSource(task.getQuerySpec().getQuery()))) {
+        // The stage that groups by these types uses one thread anyway.
+        // More partitions would need statistics of the keys, which are slow for JSON, because each comparison parses the keys.
+        defaultPartitionsPerWorker = 1;
+      }
+    }
+
     return MultiStageQueryContext.getTargetPartitionsPerWorkerWithDefault(
         taskQuerySpecContext,
-        memoryIntrospector.numProcessingThreads()
+        defaultPartitionsPerWorker
     );
+  }
+
+  /**
+   * Whether a query in this data source, or in one that it reads, groups by arrays or by complex types such as JSON.
+   */
+  private static boolean groupsByArrayOrComplexType(final DataSource dataSource)
+  {
+    if (dataSource instanceof QueryDataSource
+        && ((QueryDataSource) dataSource).getQuery() instanceof GroupByQuery groupByQuery
+        && IndexerWorkerContext.hasArrayOrComplexDimension(groupByQuery)) {
+      return true;
+    }
+    return dataSource.getChildren().stream().anyMatch(IndexerControllerContext::groupsByArrayOrComplexType);
   }
 
   @Override

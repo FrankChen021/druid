@@ -26,6 +26,7 @@ import org.apache.druid.error.DruidException;
 import org.apache.druid.java.util.common.io.Closer;
 import org.apache.druid.msq.exec.ProcessingBuffersProvider;
 import org.apache.druid.msq.exec.ProcessingBuffersSet;
+import org.apache.druid.query.DruidProcessingConfig;
 import org.apache.druid.utils.CloseableUtils;
 
 import java.nio.ByteBuffer;
@@ -49,6 +50,15 @@ public class PeonProcessingBuffersProvider implements ProcessingBuffersProvider
   {
     this.bufferPool = bufferPool;
     this.bufferCount = bufferCount;
+  }
+
+  /**
+   * Maximum number of buffers for each stage. Direct memory is large enough for all processing and merge buffers,
+   * and MSQ tasks do not use merge buffers.
+   */
+  public static int getMaxBufferCount(final DruidProcessingConfig processingConfig)
+  {
+    return processingConfig.getNumThreads() + processingConfig.getNumMergeBuffers();
   }
 
   @Override

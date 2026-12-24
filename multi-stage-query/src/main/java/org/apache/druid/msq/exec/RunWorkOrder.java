@@ -391,7 +391,7 @@ public class RunWorkOrder
         stagePartitionBoundariesFuture,
         frameContext,
         counterTracker,
-        workerContext.threadCount(),
+        workerContext.threadCount(workOrder),
         workerContext.segmentLoadAheadCount(workOrder),
         cancellationId,
         listener
