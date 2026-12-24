@@ -25,13 +25,16 @@ import com.google.common.primitives.Ints;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.google.common.util.concurrent.SettableFuture;
+import it.unimi.dsi.fastutil.ints.IntSet;
 import org.apache.druid.data.input.MapBasedRow;
 import org.apache.druid.data.input.Row;
 import org.apache.druid.frame.Frame;
 import org.apache.druid.frame.FrameType;
 import org.apache.druid.frame.allocation.ArenaMemoryAllocator;
 import org.apache.druid.frame.channel.BlockingQueueFrameChannel;
+import org.apache.druid.frame.channel.ReadableFileFrameChannel;
 import org.apache.druid.frame.channel.ReadableFrameChannel;
+import org.apache.druid.frame.channel.WritableFrameChannel;
 import org.apache.druid.frame.key.ClusterBy;
 import org.apache.druid.frame.key.ClusterByPartition;
 import org.apache.druid.frame.key.ClusterByPartitions;
@@ -52,6 +55,7 @@ import org.apache.druid.java.util.common.concurrent.Execs;
 import org.apache.druid.java.util.common.guava.Sequence;
 import org.apache.druid.java.util.common.guava.Sequences;
 import org.apache.druid.java.util.common.logger.Logger;
+import org.apache.druid.query.rowsandcols.RowsAndColumns;
 import org.apache.druid.segment.CursorFactory;
 import org.apache.druid.segment.QueryableIndexCursorFactory;
 import org.apache.druid.segment.RowAdapters;
@@ -111,8 +115,8 @@ public class SuperSorterTest
     private static final int SMALL_FRAME_SIZE = 1_000;
 
     /**
-     * maxChannelsPerMerger for the row limit tests: a buffer of 4 frames per processor, so the retained run is capped
-     * at one frame per processor.
+     * maxChannelsPerMerger for the tests that use {@code sort}: a buffer of 4 frames per processor.
+     * In the row limit tests, the retained run is therefore capped at one frame per processor.
      */
     private static final int MAX_CHANNELS_PER_MERGER = 4;
 
@@ -447,6 +451,106 @@ public class SuperSorterTest
       }
     }
 
+    @Test
+    public void testExternalSort_runningMergers_framesInMemoryAreLimited() throws Exception
+    {
+      final int maxActiveProcessors = 3;
+      final int maxFrames = maxActiveProcessors * MAX_CHANNELS_PER_MERGER;
+      final SortInput input = makeInput(ColumnType.LONG, shuffledLongs(100), 1, 3);
+
+      final AtomicInteger framesHeld = new AtomicInteger();
+      final AtomicInteger maxFramesHeld = new AtomicInteger();
+      final SortInput countingInput = new SortInput(
+          input.type(),
+          input.channels().stream().<ReadableFrameChannel>map(channel -> new AlwaysAsyncReadableFrameChannel(channel)
+          {
+            @Override
+            public RowsAndColumns read()
+            {
+              maxFramesHeld.accumulateAndGet(framesHeld.incrementAndGet(), Math::max);
+              return super.read();
+            }
+          }).toList()
+      );
+
+      // Mergers start slowly, so with a single thread the sorter always reads as much as it can while they are running.
+      final FrameProcessorDecorator slowMergers = new FrameProcessorDecorator()
+      {
+        @Override
+        public <T> FrameProcessor<T> decorate(final FrameProcessor<T> processor)
+        {
+          final boolean isLevelZeroMerger =
+              processor instanceof FrameChannelMerger
+              && processor.inputChannels().stream().noneMatch(ReadableFileFrameChannel.class::isInstance);
+          if (!isLevelZeroMerger) {
+            return processor;
+          }
+          return FrameProcessors.withBaggage(
+              new SlowFrameProcessor<>(processor),
+              () -> framesHeld.addAndGet(-processor.inputChannels().size())
+          );
+        }
+      };
+
+      final SortResult result = sort(
+          countingInput,
+          ClusterByPartitions.oneUniversalPartition(),
+          true,
+          exec,
+          maxActiveProcessors,
+          SuperSorter.UNLIMITED,
+          slowMergers
+      );
+
+      Assertions.assertEquals(List.of(longRange(0, 100)), result.partitions());
+      MatcherAssert.assertThat(result.mergingLevels(), Matchers.greaterThan(1));
+      Assertions.assertEquals(0, framesHeld.get(), "level zero mergers must read all frames");
+      Assertions.assertEquals(maxFrames, maxFramesHeld.get(), "buffered frames and frames of running mergers");
+    }
+
+    /**
+     * Yields many times before it runs another processor.
+     */
+    private static class SlowFrameProcessor<T> implements FrameProcessor<T>
+    {
+      private final FrameProcessor<T> delegate;
+      private int yields = 100;
+
+      private SlowFrameProcessor(final FrameProcessor<T> delegate)
+      {
+        this.delegate = delegate;
+      }
+
+      @Override
+      public List<ReadableFrameChannel> inputChannels()
+      {
+        return delegate.inputChannels();
+      }
+
+      @Override
+      public List<WritableFrameChannel> outputChannels()
+      {
+        return delegate.outputChannels();
+      }
+
+      @Override
+      public ReturnOrAwait<T> runIncrementally(final IntSet readableInputs) throws InterruptedException, IOException
+      {
+        if (yields > 0) {
+          yields--;
+          return ReturnOrAwait.runAgain();
+        }
+
+        return delegate.runIncrementally(readableInputs);
+      }
+
+      @Override
+      public void cleanup() throws IOException
+      {
+        delegate.cleanup();
+      }
+    }
+
     /**
      * Asserts that every truncating merge the sort launched completed without overflowing, and that they dropped frames.
      */
@@ -484,6 +588,26 @@ public class SuperSorterTest
       return sort(input, ClusterByPartitions.oneUniversalPartition(), false, exec, 1, rowLimit);
     }
 
+    private SortResult sort(
+        final SortInput input,
+        final ClusterByPartitions partitions,
+        final boolean deferPartitions,
+        final FrameProcessorExecutor executor,
+        final int maxActiveProcessors,
+        final long rowLimit
+    ) throws Exception
+    {
+      return sort(
+          input,
+          partitions,
+          deferPartitions,
+          executor,
+          maxActiveProcessors,
+          rowLimit,
+          FrameProcessorDecorator.NONE
+      );
+    }
+
     /**
      * Sorts {@code input} with frames of {@link #SMALL_FRAME_SIZE} for in-memory merges. If {@code deferPartitions},
      * the sorter learns {@code partitions} only once it has no other work.
@@ -494,7 +618,8 @@ public class SuperSorterTest
         final boolean deferPartitions,
         final FrameProcessorExecutor executor,
         final int maxActiveProcessors,
-        final long rowLimit
+        final long rowLimit,
+        final FrameProcessorDecorator decorator
     ) throws Exception
     {
       final SettableFuture<ClusterByPartitions> partitionsFuture = SettableFuture.create();
@@ -512,7 +637,7 @@ public class SuperSorterTest
           if (processor.outputChannels().stream().anyMatch(channel -> channel instanceof ListWritableFrameChannel)) {
             truncatingMerges.incrementAndGet();
           }
-          return processor;
+          return decorator.decorate(processor);
         }
       };
 
