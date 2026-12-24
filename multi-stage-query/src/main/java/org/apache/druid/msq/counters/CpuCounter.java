@@ -23,7 +23,7 @@ import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonTypeName;
-import org.apache.druid.utils.JvmUtils;
+import org.apache.druid.java.util.common.concurrent.HelperThreadPool;
 
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
@@ -41,7 +41,7 @@ public class CpuCounter implements QueryCounter
 
   public <E extends Throwable> void run(final Doer<E> doer) throws E
   {
-    final long startCpu = JvmUtils.getCurrentThreadCpuTime();
+    final long startCpu = HelperThreadPool.getThreadCpuTimeWithHelpers();
     final long startWall = System.nanoTime();
 
     try {
@@ -49,7 +49,7 @@ public class CpuCounter implements QueryCounter
     }
     finally {
       accumulate(
-          JvmUtils.getCurrentThreadCpuTime() - startCpu,
+          HelperThreadPool.getThreadCpuTimeWithHelpers() - startCpu,
           System.nanoTime() - startWall
       );
     }
@@ -57,7 +57,7 @@ public class CpuCounter implements QueryCounter
 
   public <T, E extends Throwable> T run(final Returner<T, E> returner) throws E
   {
-    final long startCpu = JvmUtils.getCurrentThreadCpuTime();
+    final long startCpu = HelperThreadPool.getThreadCpuTimeWithHelpers();
     final long startWall = System.nanoTime();
 
     try {
@@ -65,7 +65,7 @@ public class CpuCounter implements QueryCounter
     }
     finally {
       accumulate(
-          JvmUtils.getCurrentThreadCpuTime() - startCpu,
+          HelperThreadPool.getThreadCpuTimeWithHelpers() - startCpu,
           System.nanoTime() - startWall
       );
     }

@@ -22,6 +22,7 @@ package org.apache.druid.data.input.impl;
 import org.apache.druid.data.input.InputEntity;
 import org.apache.druid.utils.CompressionUtils;
 
+import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -30,6 +31,11 @@ import java.net.URI;
 
 public class FileEntity implements InputEntity
 {
+  /**
+   * Readers of text files read a few hundred bytes at a time, which would be slow without a buffer.
+   */
+  private static final int READ_BUFFER_SIZE = 64 * 1024;
+
   private final File file;
 
   public FileEntity(File file)
@@ -76,7 +82,10 @@ public class FileEntity implements InputEntity
   @Override
   public InputStream open() throws IOException
   {
-    return CompressionUtils.decompress(new FileInputStream(file), file.getName());
+    return CompressionUtils.decompress(
+        new BufferedInputStream(new FileInputStream(file), READ_BUFFER_SIZE),
+        file.getName()
+    );
   }
 
   @Override

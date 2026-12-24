@@ -24,7 +24,7 @@ import org.apache.druid.frame.channel.ReadableFrameChannel;
 import org.apache.druid.frame.channel.WritableFrameChannel;
 import org.apache.druid.frame.processor.FrameProcessor;
 import org.apache.druid.frame.processor.ReturnOrAwait;
-import org.apache.druid.utils.JvmUtils;
+import org.apache.druid.java.util.common.concurrent.HelperThreadPool;
 
 import java.io.IOException;
 import java.util.List;
@@ -59,7 +59,7 @@ public class CpuTimeAccumulatingFrameProcessor<T> implements FrameProcessor<T>
   public ReturnOrAwait<T> runIncrementally(IntSet readableInputs) throws InterruptedException, IOException
   {
     // Can't use counter.run, because it turns "throws InterruptedException, IOException" into "throws Exception".
-    final long startCpu = JvmUtils.getCurrentThreadCpuTime();
+    final long startCpu = HelperThreadPool.getThreadCpuTimeWithHelpers();
     final long startWall = System.nanoTime();
 
     try {
@@ -67,7 +67,7 @@ public class CpuTimeAccumulatingFrameProcessor<T> implements FrameProcessor<T>
     }
     finally {
       counter.accumulate(
-          JvmUtils.getCurrentThreadCpuTime() - startCpu,
+          HelperThreadPool.getThreadCpuTimeWithHelpers() - startCpu,
           System.nanoTime() - startWall
       );
     }
@@ -76,7 +76,7 @@ public class CpuTimeAccumulatingFrameProcessor<T> implements FrameProcessor<T>
   @Override
   public void cleanup() throws IOException
   {
-    final long startCpu = JvmUtils.getCurrentThreadCpuTime();
+    final long startCpu = HelperThreadPool.getThreadCpuTimeWithHelpers();
     final long startWall = System.nanoTime();
 
     try {
@@ -84,7 +84,7 @@ public class CpuTimeAccumulatingFrameProcessor<T> implements FrameProcessor<T>
     }
     finally {
       counter.accumulate(
-          JvmUtils.getCurrentThreadCpuTime() - startCpu,
+          HelperThreadPool.getThreadCpuTimeWithHelpers() - startCpu,
           System.nanoTime() - startWall
       );
     }

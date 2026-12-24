@@ -105,7 +105,10 @@ public interface InputFormat
    * Whether different threads can call {@link #createReader} and use the readers at the same time, one reader each.
    * If true, the rows of a reader must also stay valid while the same reader reads the next entity,
    * and it must be safe to read an entity again with another reader.
-   * Streaming ingestion then parses records ahead on helper threads.
+   * Streaming ingestion then parses records ahead on helper threads,
+   * and batch ingestion does the same with the lines of a file if the readers are {@link TextReader}s.
+   * In that case, a reader must be able to parse any line of the file if it has only processed the header line,
+   * and its rows must stay valid while it parses more lines.
    */
   default boolean supportsConcurrentReaders()
   {

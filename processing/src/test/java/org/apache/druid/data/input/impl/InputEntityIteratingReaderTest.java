@@ -32,6 +32,7 @@ import org.apache.druid.data.input.impl.systemfield.SystemFields;
 import org.apache.druid.java.util.common.CloseableIterators;
 import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.StringUtils;
+import org.apache.druid.java.util.common.concurrent.HelperThreadPool;
 import org.apache.druid.java.util.common.parsers.CloseableIterator;
 import org.apache.druid.testing.InitializedNullHandlingTest;
 import org.apache.druid.testing.TemporaryFolderExtension;
@@ -40,7 +41,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.Writer;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -49,6 +52,7 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.zip.GZIPOutputStream;
 
 public class InputEntityIteratingReaderTest extends InitializedNullHandlingTest
 {
@@ -184,6 +188,109 @@ public class InputEntityIteratingReaderTest extends InitializedNullHandlingTest
       }
       Assertions.assertEquals(numFiles, i);
     }
+  }
+
+  @Test
+  public void testLargeFilesWithHelperThreads() throws IOException
+  {
+    final int numFiles = 4;
+    final int numRows = 3_000;
+    final List<File> files = new ArrayList<>();
+    long totalFileSize = 0;
+    for (int i = 0; i < numFiles; i++) {
+      final boolean isCompressed = i % 2 == 1;
+      final File file = temporaryFolder.newFile("test_" + i + (isCompressed ? ".csv.gz" : ".csv"));
+      files.add(file);
+      try (OutputStream fileOut = new FileOutputStream(file);
+           OutputStream out = isCompressed ? new GZIPOutputStream(fileOut) : fileOut) {
+        // The columns do not have the same order in all files.
+        out.write(StringUtils.toUtf8(i < 2 ? "time,name\n" : "name,time\n"));
+        for (int row = 0; row < numRows; row++) {
+          final String name = "name_" + i + "_" + row;
+          out.write(StringUtils.toUtf8(i < 2 ? "2019-01-01," + name + "\n" : name + ",2019-01-01\n"));
+          totalFileSize += isCompressed ? name.length() + 12 : 0;
+        }
+      }
+      totalFileSize += isCompressed ? "time,name\n".length() : file.length();
+    }
+
+    final InputEntityIteratingReader reader = new InputEntityIteratingReader(
+        new InputRowSchema(
+            new TimestampSpec("time", null, null),
+            new DimensionsSpec(
+                DimensionsSpec.getDefaultSchemas(ImmutableList.of("name", SystemField.PATH.getFieldName()))
+            ),
+            ColumnsFilter.all()
+        ),
+        new CsvInputFormat(null, null, null, true, 0, null),
+        CloseableIterators.withEmptyBaggage(files.stream().map(FileEntity::new).iterator()),
+        SystemFieldDecoratorFactory.fromInputSource(
+            new LocalInputSource(
+                temporaryFolder.getRoot(),
+                "test_*",
+                null,
+                new SystemFields(EnumSet.of(SystemField.PATH))
+            )
+        ),
+        temporaryFolder.getRoot(),
+        new HelperThreadPool(2)
+    );
+
+    final InputStats inputStats = new InputStatsImpl();
+    try (CloseableIterator<InputRow> iterator = reader.read(inputStats)) {
+      for (int i = 0; i < numFiles; i++) {
+        for (int row = 0; row < numRows; row++) {
+          Assertions.assertTrue(iterator.hasNext());
+          final InputRow inputRow = iterator.next();
+          Assertions.assertEquals(DateTimes.of("2019-01-01"), inputRow.getTimestamp());
+          Assertions.assertEquals(List.of("name_" + i + "_" + row), inputRow.getDimension("name"));
+          Assertions.assertEquals(
+              List.of(files.get(i).getAbsolutePath()),
+              inputRow.getDimension(SystemField.PATH.getFieldName())
+          );
+        }
+      }
+      Assertions.assertFalse(iterator.hasNext());
+    }
+    Assertions.assertEquals(totalFileSize, inputStats.getProcessedBytes());
+  }
+
+  /**
+   * The reader of this format does not read lines, so helper threads cannot parse them.
+   */
+  @Test
+  public void testJsonOverSeveralLinesWithHelperThreads() throws IOException
+  {
+    final int numRows = 3_000;
+    final File file = temporaryFolder.newFile("test.json");
+    try (Writer writer = Files.newBufferedWriter(file.toPath(), StandardCharsets.UTF_8)) {
+      for (int row = 0; row < numRows; row++) {
+        writer.write("{\"time\":\"2019-01-01\",\n\"name\":\"name_" + row + "\"}\n");
+      }
+    }
+
+    final InputEntityIteratingReader reader = new InputEntityIteratingReader(
+        new InputRowSchema(
+            new TimestampSpec("time", null, null),
+            new DimensionsSpec(DimensionsSpec.getDefaultSchemas(ImmutableList.of("name"))),
+            ColumnsFilter.all()
+        ),
+        new JsonInputFormat(null, null, null, null, null).withLineSplittable(false),
+        CloseableIterators.withEmptyBaggage(List.of(new FileEntity(file)).iterator()),
+        SystemFieldDecoratorFactory.NONE,
+        temporaryFolder.getRoot(),
+        new HelperThreadPool(2)
+    );
+
+    final InputStats inputStats = new InputStatsImpl();
+    try (CloseableIterator<InputRow> iterator = reader.read(inputStats)) {
+      for (int row = 0; row < numRows; row++) {
+        Assertions.assertTrue(iterator.hasNext());
+        Assertions.assertEquals(List.of("name_" + row), iterator.next().getDimension("name"));
+      }
+      Assertions.assertFalse(iterator.hasNext());
+    }
+    Assertions.assertEquals(file.length(), inputStats.getProcessedBytes());
   }
 
   @Test
