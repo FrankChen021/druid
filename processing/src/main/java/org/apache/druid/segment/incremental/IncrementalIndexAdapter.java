@@ -128,7 +128,8 @@ public class IncrementalIndexAdapter implements ColumnarIndexableAdapter
   @Override
   public int getNumRows()
   {
-    return index.numRows();
+    // index.numRows() can be different from the number of rows that were read, for example if the index was closed.
+    return sortedRows.size();
   }
 
   @Override
