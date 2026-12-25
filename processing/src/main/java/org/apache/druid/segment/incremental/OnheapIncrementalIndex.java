@@ -874,7 +874,7 @@ public class OnheapIncrementalIndex extends IncrementalIndex
    */
   private abstract static class SortOnReadFactsHolder implements FactsHolder
   {
-    final Comparator<IncrementalIndexRow> incrementalIndexRowComparator;
+    final IncrementalIndexRowComparator incrementalIndexRowComparator;
     /**
      * The rows of all {@link #append} calls, in the order they were added.
      */
@@ -897,7 +897,7 @@ public class OnheapIncrementalIndex extends IncrementalIndex
     private volatile long minTime = DateTimes.MAX.getMillis();
     private volatile long maxTime = DateTimes.MIN.getMillis();
 
-    private SortOnReadFactsHolder(Comparator<IncrementalIndexRow> incrementalIndexRowComparator)
+    private SortOnReadFactsHolder(IncrementalIndexRowComparator incrementalIndexRowComparator)
     {
       this.incrementalIndexRowComparator = incrementalIndexRowComparator;
     }
@@ -969,7 +969,7 @@ public class OnheapIncrementalIndex extends IncrementalIndex
         }
         sorted = rows.toArray(new IncrementalIndexRow[0]);
       }
-      Arrays.sort(sorted, incrementalIndexRowComparator);
+      incrementalIndexRowComparator.sort(sorted);
       final List<IncrementalIndexRow> result = Collections.unmodifiableList(Arrays.asList(sorted));
       rowsToPersist = result;
       return result;
@@ -1005,7 +1005,7 @@ public class OnheapIncrementalIndex extends IncrementalIndex
     private final boolean timeOrdered;
 
     RollupFactsHolder(
-        Comparator<IncrementalIndexRow> incrementalIndexRowComparator,
+        IncrementalIndexRowComparator incrementalIndexRowComparator,
         List<DimensionDesc> dimensionDescsList,
         boolean timeOrdered
     )
@@ -1122,7 +1122,7 @@ public class OnheapIncrementalIndex extends IncrementalIndex
      */
     private final ConcurrentNavigableMap<Long, Deque<IncrementalIndexRow>> rowsByTime = new ConcurrentSkipListMap<>();
 
-    public PlainTimeOrderedFactsHolder(Comparator<IncrementalIndexRow> incrementalIndexRowComparator)
+    public PlainTimeOrderedFactsHolder(IncrementalIndexRowComparator incrementalIndexRowComparator)
     {
       super(incrementalIndexRowComparator);
     }
@@ -1191,11 +1191,11 @@ public class OnheapIncrementalIndex extends IncrementalIndex
   static final class PlainNonTimeOrderedFactsHolder implements FactsHolder
   {
     private final Deque<IncrementalIndexRow> facts;
-    private final Comparator<IncrementalIndexRow> incrementalIndexRowComparator;
+    private final IncrementalIndexRowComparator incrementalIndexRowComparator;
     private volatile long minTime = DateTimes.MAX.getMillis();
     private volatile long maxTime = DateTimes.MIN.getMillis();
 
-    public PlainNonTimeOrderedFactsHolder(Comparator<IncrementalIndexRow> incrementalIndexRowComparator)
+    public PlainNonTimeOrderedFactsHolder(IncrementalIndexRowComparator incrementalIndexRowComparator)
     {
       this.facts = new ArrayDeque<>();
       this.incrementalIndexRowComparator = incrementalIndexRowComparator;
@@ -1244,9 +1244,9 @@ public class OnheapIncrementalIndex extends IncrementalIndex
     @Override
     public Iterable<IncrementalIndexRow> persistIterable()
     {
-      final List<IncrementalIndexRow> sortedFacts = new ArrayList<>(facts);
-      sortedFacts.sort(incrementalIndexRowComparator);
-      return sortedFacts;
+      final IncrementalIndexRow[] sortedFacts = facts.toArray(new IncrementalIndexRow[0]);
+      incrementalIndexRowComparator.sort(sortedFacts);
+      return Arrays.asList(sortedFacts);
     }
 
     @Override

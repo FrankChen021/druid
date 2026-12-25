@@ -60,6 +60,7 @@ public abstract class DictionaryEncodedColumnIndexer<KeyType, ActualType extends
   {
     if (!isSparse) {
       dimLookup.add(null);
+      sortedLookup = null;
       isSparse = true;
     }
   }
@@ -233,6 +234,20 @@ public abstract class DictionaryEncodedColumnIndexer<KeyType, ActualType extends
   protected SortedDimensionDictionary<ActualType> sortedLookup()
   {
     return sortedLookup == null ? sortedLookup = dimLookup.sort() : sortedLookup;
+  }
+
+  /**
+   * Returns the sorted dictionary with all values that were added before the call.
+   * Another thread can add more of them at the same time.
+   */
+  public SortedDimensionDictionary<ActualType> getSortedDictionary()
+  {
+    SortedDimensionDictionary<ActualType> sorted = sortedLookup;
+    if (sorted == null || sorted.size() != dimLookup.size()) {
+      sorted = dimLookup.sort();
+      sortedLookup = sorted;
+    }
+    return sorted;
   }
 
   @Nullable
