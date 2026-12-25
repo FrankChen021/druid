@@ -109,7 +109,7 @@ public final class DictionaryIdLookup implements Closeable
   public void setHeapDictionary(SortedValueDictionary heapDictionary)
   {
     for (String value : heapDictionary.getSortedStrings()) {
-      if (value != null && hasUnpairedSurrogate(value)) {
+      if (value != null && StringUtils.hasUnpairedSurrogate(value)) {
         return;
       }
     }
@@ -266,19 +266,6 @@ public final class DictionaryIdLookup implements Closeable
   private static <T> int getHeapOffset(Indexed<T> heapValues, DictionaryWriter<T> writer)
   {
     return writer.getCardinality() - heapValues.size();
-  }
-
-  private static boolean hasUnpairedSurrogate(String value)
-  {
-    int position = 0;
-    while (position < value.length()) {
-      final int codePoint = value.codePointAt(position);
-      if (codePoint >= Character.MIN_SURROGATE && codePoint <= Character.MAX_SURROGATE) {
-        return true;
-      }
-      position += Character.charCount(codePoint);
-    }
-    return false;
   }
 
   private int longOffset()
