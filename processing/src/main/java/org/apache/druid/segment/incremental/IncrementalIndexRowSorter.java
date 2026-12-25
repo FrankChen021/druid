@@ -157,9 +157,10 @@ final class IncrementalIndexRowSorter
 
     final int dimIndex = column < timePosition ? column : column - 1;
     final DimensionIndexer<?, ?, ?> indexer = dimensions[dimIndex].getIndexer();
-    if (indexer instanceof StringDimensionIndexer) {
+    // Subclasses of these indexers could have another order.
+    if (indexer.getClass() == StringDimensionIndexer.class) {
       if (dictionaries[dimIndex] == null) {
-        dictionaries[dimIndex] = ((StringDimensionIndexer) indexer).getSortedDictionary();
+        dictionaries[dimIndex] = ((StringDimensionIndexer) indexer).sortedLookup();
       }
       final SortedDimensionDictionary<?> dictionary = dictionaries[dimIndex];
       for (int i = start; i < end; i++) {
@@ -177,7 +178,7 @@ final class IncrementalIndexRowSorter
       }
       return true;
     }
-    if (indexer instanceof LongDimensionIndexer) {
+    if (indexer.getClass() == LongDimensionIndexer.class) {
       for (int i = start; i < end; i++) {
         final Long value = (Long) getValue(rows[i], dimIndex);
         if (value == null) {

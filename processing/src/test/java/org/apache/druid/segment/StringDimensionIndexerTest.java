@@ -224,7 +224,7 @@ public class StringDimensionIndexerTest extends InitializedNullHandlingTest
   }
 
   @Test
-  public void testAddValuesAfterGettingSortedDictionary()
+  public void testAddValuesAfterSortingDictionary()
   {
     final StringDimensionIndexer indexer = new StringDimensionIndexer(
         DimensionSchema.MultiValueHandling.SORTED_ARRAY,
@@ -232,18 +232,22 @@ public class StringDimensionIndexerTest extends InitializedNullHandlingTest
         false
     );
     indexer.processRowValsToUnsortedEncodedKeyComponent("b", false);
-    final SortedDimensionDictionary<String> dictionary = indexer.getSortedDictionary();
+    final SortedDimensionDictionary<String> dictionary = indexer.sortedLookup();
     Assertions.assertEquals(List.of("b"), Lists.newArrayList(indexer.getSortedIndexedValues()));
     indexer.processRowValsToUnsortedEncodedKeyComponent("b", false);
-    Assertions.assertSame(dictionary, indexer.getSortedDictionary());
+    Assertions.assertSame(dictionary, indexer.sortedLookup());
 
     indexer.processRowValsToUnsortedEncodedKeyComponent("a", false);
-    Assertions.assertEquals(2, indexer.getSortedDictionary().size());
+    Assertions.assertEquals(2, indexer.sortedLookup().size());
+    Assertions.assertEquals(List.of("a", "b"), Lists.newArrayList(indexer.getSortedIndexedValues()));
+
+    // A thread that started to sort the dictionary before a value was added can store its result after that.
+    indexer.sortedLookup = dictionary;
     Assertions.assertEquals(List.of("a", "b"), Lists.newArrayList(indexer.getSortedIndexedValues()));
 
     indexer.setSparseIndexed();
     Assertions.assertEquals(Arrays.asList(null, "a", "b"), Lists.newArrayList(indexer.getSortedIndexedValues()));
-    Assertions.assertEquals(3, indexer.getSortedDictionary().size());
+    Assertions.assertEquals(3, indexer.sortedLookup().size());
     Assertions.assertEquals(1, dictionary.size());
   }
 

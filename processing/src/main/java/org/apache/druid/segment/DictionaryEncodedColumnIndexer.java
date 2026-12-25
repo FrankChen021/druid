@@ -60,7 +60,6 @@ public abstract class DictionaryEncodedColumnIndexer<KeyType, ActualType extends
   {
     if (!isSparse) {
       dimLookup.add(null);
-      sortedLookup = null;
       isSparse = true;
     }
   }
@@ -151,6 +150,7 @@ public abstract class DictionaryEncodedColumnIndexer<KeyType, ActualType extends
   public ColumnValueSelector convertUnsortedValuesToSorted(ColumnValueSelector selectorWithUnsortedValues)
   {
     DimensionSelector dimSelectorWithUnsortedValues = (DimensionSelector) selectorWithUnsortedValues;
+    final SortedDimensionDictionary<ActualType> sortedDictionary = sortedLookup();
     class SortedDimensionSelector implements DimensionSelector, IndexedInts
     {
       @Override
@@ -162,7 +162,7 @@ public abstract class DictionaryEncodedColumnIndexer<KeyType, ActualType extends
       @Override
       public int get(int index)
       {
-        return sortedLookup().getSortedIdFromUnsortedId(dimSelectorWithUnsortedValues.getRow().get(index));
+        return sortedDictionary.getSortedIdFromUnsortedId(dimSelectorWithUnsortedValues.getRow().get(index));
       }
 
       @Override
@@ -231,16 +231,11 @@ public abstract class DictionaryEncodedColumnIndexer<KeyType, ActualType extends
     return new SortedDimensionSelector();
   }
 
-  protected SortedDimensionDictionary<ActualType> sortedLookup()
-  {
-    return sortedLookup == null ? sortedLookup = dimLookup.sort() : sortedLookup;
-  }
-
   /**
    * Returns the sorted dictionary with all values that were added before the call.
    * Another thread can add more of them at the same time.
    */
-  public SortedDimensionDictionary<ActualType> getSortedDictionary()
+  public SortedDimensionDictionary<ActualType> sortedLookup()
   {
     SortedDimensionDictionary<ActualType> sorted = sortedLookup;
     if (sorted == null || sorted.size() != dimLookup.size()) {

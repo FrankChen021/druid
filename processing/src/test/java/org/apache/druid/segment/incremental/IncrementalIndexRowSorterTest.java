@@ -103,6 +103,28 @@ public class IncrementalIndexRowSorterTest extends InitializedNullHandlingTest
     }
   }
 
+  /**
+   * There are enough rows with the same values in all columns, so that no column is sorted by comparing rows.
+   */
+  @ParameterizedTest
+  @ValueSource(ints = {0, 1, 3})
+  public void testRowsWithFewDifferentValues(int timePosition)
+  {
+    final List<DimensionSchema> dimensions = new ArrayList<>(
+        List.of(new StringDimensionSchema("a"), new LongDimensionSchema("b"), new StringDimensionSchema("c"))
+    );
+    dimensions.add(timePosition, new LongDimensionSchema(ColumnHolder.TIME_COLUMN_NAME));
+    final Random random = new Random(timePosition);
+    try (OnheapIncrementalIndex index = makeIndex(dimensions, false)) {
+      for (int i = 0; i < 5000; i++) {
+        final Map<String, Object> event =
+            Map.of("a", "a" + random.nextInt(3), "b", random.nextInt(3), "c", "c" + random.nextInt(3));
+        index.add(new MapBasedInputRow(TIME + random.nextInt(2), List.of("a", "b", "c"), event));
+      }
+      assertSorted(index, "time position " + timePosition);
+    }
+  }
+
   private static void assertSorted(OnheapIncrementalIndex index, String message)
   {
     final IncrementalIndexRow[] expected = new IncrementalIndexRow[index.numRows()];
@@ -190,7 +212,7 @@ public class IncrementalIndexRowSorterTest extends InitializedNullHandlingTest
       case 0 -> () -> TIME;
       case 1 -> () -> TIME + random.nextInt(5);
       case 2 -> () -> TIME + random.nextInt(86_400_000);
-      // The difference between these does not fit into a long.
+      // The difference between these is too large for the numbers of the sorter.
       default -> () -> random.nextBoolean() ? DateTimes.MIN.getMillis() : DateTimes.MAX.getMillis();
     };
   }
