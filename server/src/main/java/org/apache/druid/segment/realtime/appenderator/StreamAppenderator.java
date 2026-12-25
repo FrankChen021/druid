@@ -57,6 +57,7 @@ import org.apache.druid.query.Query;
 import org.apache.druid.query.QueryRunner;
 import org.apache.druid.query.QuerySegmentWalker;
 import org.apache.druid.query.SegmentDescriptor;
+import org.apache.druid.segment.AutoTypeColumnIndexer;
 import org.apache.druid.segment.BaseProgressIndicator;
 import org.apache.druid.segment.ColumnTaskRunner;
 import org.apache.druid.segment.DataSegmentWithMetadata;
@@ -136,8 +137,7 @@ public class StreamAppenderator implements Appenderator
   private static final EmittingLogger log = new EmittingLogger(StreamAppenderator.class);
   private static final int WARN_DELAY = 1000;
   /**
-   * Limits how many hydrants are persisted at the same time, because each column needs about 128 KiB of direct memory.
-   * Hydrants with more columns than this are persisted one after the other.
+   * Limits how many hydrants are persisted at the same time, because each column needs up to 128 KiB of direct memory.
    */
   private static final int MAX_CONCURRENT_PERSIST_COLUMNS = 500;
   private static final String IDENTIFIER_FILE_NAME = "identifier.json";
@@ -1738,12 +1738,12 @@ public class StreamAppenderator implements Appenderator
         new ColumnTaskRunner(HelperThreadPool.getInstance(), new BaseProgressIndicator());
     // The log messages of helper threads belong to this task too.
     final Map<String, String> loggingContext = ThreadContext.getImmutableContext();
-    int maxColumns = 1;
+    final List<IncrementalIndex> indexes = new ArrayList<>();
     final List<Pair<Integer, ColumnTaskRunner.ColumnTask>> tasks = new ArrayList<>();
     for (Pair<FireHydrant, SegmentIdWithShardSpec> hydrant : hydrants) {
       final IncrementalIndex index = hydrant.lhs.getIndex();
       if (index != null) {
-        maxColumns = Math.max(maxColumns, index.getDimensionNames(true).size() + index.getMetricNames().size());
+        indexes.add(index);
       }
       tasks.add(
           Pair.of(
@@ -1762,8 +1762,42 @@ public class StreamAppenderator implements Appenderator
     tasks.sort(Comparator.comparing(task -> -task.lhs));
     taskRunner.run(
         tasks.stream().map(task -> task.rhs).collect(Collectors.toList()),
-        Math.max(1, MAX_CONCURRENT_PERSIST_COLUMNS / maxColumns)
+        canPersistConcurrently() ? getMaxConcurrentPersists(schema, indexes) : 1
     );
+  }
+
+  /**
+   * Whether helper threads can persist hydrants at the same time as {@link #persistExecutor}.
+   */
+  protected boolean canPersistConcurrently()
+  {
+    return true;
+  }
+
+  /**
+   * Returns how many of the indexes can be persisted at the same time, which is always at least one.
+   */
+  @VisibleForTesting
+  static int getMaxConcurrentPersists(DataSchema schema, List<IncrementalIndex> indexes)
+  {
+    if (schema.getClusterSpec() != null) {
+      // Each cluster group has its own columns, and there can be many groups.
+      return 1;
+    }
+    int maxColumns = 1;
+    for (IncrementalIndex index : indexes) {
+      int numColumns = 1 + index.getMetricNames().size();
+      for (IncrementalIndex.DimensionDesc dimension : index.getDimensions()) {
+        // Each field of a JSON column is written like a column.
+        numColumns += dimension.getIndexer() instanceof AutoTypeColumnIndexer autoIndexer
+                      ? Math.max(1, autoIndexer.getFieldTypeInfo().size())
+                      : 1;
+      }
+      maxColumns = Math.max(maxColumns, numColumns);
+    }
+    // Projections have their own columns too, usually fewer than the base table.
+    final int numProjections = schema.getProjections() == null ? 0 : schema.getProjections().size();
+    return Math.max(1, MAX_CONCURRENT_PERSIST_COLUMNS / (maxColumns * (1 + numProjections)));
   }
 
   /**

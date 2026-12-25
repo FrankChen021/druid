@@ -207,6 +207,13 @@ public class UnifiedIndexerAppenderatorsManager implements AppenderatorsManager
             Appenderators.setTaskThreadContextForIndexers(taskId, taskDirectory.getTaskLogFile(taskId));
           }
         }
+
+        @Override
+        protected boolean canPersistConcurrently()
+        {
+          // The hydrants are persisted by the threads of mergeExecutor, helper threads would only wait for them.
+          return false;
+        }
       };
 
       datasourceBundle.addAppenderator(taskId, appenderator);

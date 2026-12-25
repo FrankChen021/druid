@@ -29,7 +29,13 @@ import com.google.common.util.concurrent.Uninterruptibles;
 import org.apache.druid.data.input.Committer;
 import org.apache.druid.data.input.InputRow;
 import org.apache.druid.data.input.MapBasedInputRow;
+import org.apache.druid.data.input.impl.AggregateProjectionSpec;
+import org.apache.druid.data.input.impl.ClusteredValueGroupsBaseTableProjectionSpec;
+import org.apache.druid.data.input.impl.LongDimensionSchema;
+import org.apache.druid.data.input.impl.StringDimensionSchema;
+import org.apache.druid.data.input.impl.TimestampSpec;
 import org.apache.druid.error.DruidException;
+import org.apache.druid.indexer.granularity.UniformGranularitySpec;
 import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.Intervals;
 import org.apache.druid.java.util.common.Pair;
@@ -46,6 +52,7 @@ import org.apache.druid.query.RestrictedDataSource;
 import org.apache.druid.query.Result;
 import org.apache.druid.query.SegmentDescriptor;
 import org.apache.druid.query.TableDataSource;
+import org.apache.druid.query.aggregation.CountAggregatorFactory;
 import org.apache.druid.query.aggregation.LongSumAggregatorFactory;
 import org.apache.druid.query.context.ResponseContext;
 import org.apache.druid.query.policy.NoRestrictionPolicy;
@@ -55,9 +62,14 @@ import org.apache.druid.query.scan.ScanResultValue;
 import org.apache.druid.query.spec.MultipleSpecificSegmentSpec;
 import org.apache.druid.query.timeseries.TimeseriesQuery;
 import org.apache.druid.query.timeseries.TimeseriesResultValue;
+import org.apache.druid.segment.AutoTypeColumnSchema;
 import org.apache.druid.segment.column.ColumnType;
+import org.apache.druid.segment.incremental.IncrementalIndex;
+import org.apache.druid.segment.incremental.IncrementalIndexSchema;
+import org.apache.druid.segment.incremental.OnheapIncrementalIndex;
 import org.apache.druid.segment.incremental.RowIngestionMeters;
 import org.apache.druid.segment.incremental.SimpleRowIngestionMeters;
+import org.apache.druid.segment.indexing.DataSchema;
 import org.apache.druid.segment.metadata.CentralizedDatasourceSchemaConfig;
 import org.apache.druid.segment.realtime.SegmentGenerationMetrics;
 import org.apache.druid.segment.realtime.sink.Committers;
@@ -74,6 +86,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.util.HashMap;
 import javax.annotation.Nullable;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -1256,7 +1269,7 @@ public class StreamAppenderatorTest extends InitializedNullHandlingTest
           appenderator.persistAll(committerSupplierFromConcurrentMap(commitMetadata).get()).get()
       );
       Assertions.assertEquals(List.of("task", "task"), List.copyOf(loggingContexts));
-      Assertions.assertNull(HelperThreadPool.getInstance().submit(() -> ThreadContext.get("testPersist")).get());
+      assertHelperThreadsHaveNoLoggingContext();
       Assertions.assertEquals(4, tester.getMetrics().rowOutput());
       Assertions.assertTrue(tester.getMetrics().persistCpuTime() > 0);
       appenderator.close();
@@ -1323,6 +1336,102 @@ public class StreamAppenderatorTest extends InitializedNullHandlingTest
         Assertions.assertEquals(List.of(), tester2.getAppenderator().getSegments());
       }
     }
+  }
+
+  private static void assertHelperThreadsHaveNoLoggingContext() throws Exception
+  {
+    final HelperThreadPool pool = HelperThreadPool.getInstance();
+    // Each task waits for the others, so that all helper threads get one.
+    final CyclicBarrier barrier = new CyclicBarrier(pool.getNumThreads() + 1);
+    final List<HelperThreadPool.Task<String>> tasks = new ArrayList<>();
+    for (int i = 0; i < pool.getNumThreads(); i++) {
+      tasks.add(
+          pool.submit(
+              () -> {
+                await(barrier);
+                return ThreadContext.get("testPersist");
+              }
+          )
+      );
+    }
+    await(barrier);
+    for (HelperThreadPool.Task<String> task : tasks) {
+      Assertions.assertNull(task.get());
+    }
+  }
+
+  @Test
+  public void testMaxConcurrentPersists()
+  {
+    final DataSchema schema =
+        DataSchema.builder()
+                  .withDataSource("foo")
+                  .withTimestamp(new TimestampSpec("ts", "auto", null))
+                  .withDimensions(new StringDimensionSchema("dim"), AutoTypeColumnSchema.of("json"))
+                  .withAggregators(new CountAggregatorFactory("count"), new LongSumAggregatorFactory("met", "met"))
+                  .withGranularity(new UniformGranularitySpec(Granularities.DAY, Granularities.NONE, null))
+                  .build();
+    try (
+        IncrementalIndex index = makeIndex(schema);
+        IncrementalIndex indexWith96Fields = makeIndex(schema);
+        IncrementalIndex indexWith600Fields = makeIndex(schema)
+    ) {
+      addRowWithFields(indexWith96Fields, 96);
+      addRowWithFields(indexWith600Fields, 600);
+
+      Assertions.assertEquals(100, StreamAppenderator.getMaxConcurrentPersists(schema, List.of(index)));
+      Assertions.assertEquals(
+          5,
+          StreamAppenderator.getMaxConcurrentPersists(schema, List.of(index, indexWith96Fields, index))
+      );
+      Assertions.assertEquals(1, StreamAppenderator.getMaxConcurrentPersists(schema, List.of(indexWith600Fields)));
+
+      final AggregateProjectionSpec projection =
+          AggregateProjectionSpec.builder("projection").groupingColumns(new StringDimensionSchema("dim")).build();
+      Assertions.assertEquals(
+          2,
+          StreamAppenderator.getMaxConcurrentPersists(
+              DataSchema.builder(schema).withProjections(List.of(projection)).build(),
+              List.of(indexWith96Fields)
+          )
+      );
+
+      final DataSchema clusteredSchema =
+          DataSchema.builder()
+                    .withDataSource("foo")
+                    .withTimestamp(new TimestampSpec("ts", "auto", null))
+                    .withBaseTable(
+                        ClusteredValueGroupsBaseTableProjectionSpec
+                            .builder()
+                            .columns(new StringDimensionSchema("dim"), new LongDimensionSchema("__time"))
+                            .clusteringColumns("dim")
+                            .build()
+                    )
+                    .build();
+      Assertions.assertEquals(1, StreamAppenderator.getMaxConcurrentPersists(clusteredSchema, List.of(index)));
+    }
+  }
+
+  private static IncrementalIndex makeIndex(DataSchema schema)
+  {
+    return new OnheapIncrementalIndex.Builder()
+        .setIndexSchema(
+            IncrementalIndexSchema.builder()
+                                  .withDimensionsSpec(schema.getDimensionsSpec())
+                                  .withMetrics(schema.getAggregators())
+                                  .build()
+        )
+        .setMaxRowCount(10)
+        .build();
+  }
+
+  private static void addRowWithFields(IncrementalIndex index, int numFields)
+  {
+    final Map<String, Object> json = new HashMap<>();
+    for (int i = 0; i < numFields; i++) {
+      json.put("field" + i, i);
+    }
+    index.add(new MapBasedInputRow(DateTimes.of("2000"), List.of("dim", "json"), Map.of("dim", "a", "json", json)));
   }
 
   private static void await(CyclicBarrier barrier)

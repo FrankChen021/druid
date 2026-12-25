@@ -42,8 +42,9 @@ import java.util.List;
 /**
  * The values of a string dimension for {@link IncrementalIndexAdapter}, in arrays with the order of the persisted rows.
  *
- * First {@link #readRows} is called for all rows. The conversion to ids of the sorted dictionary happens when the values
- * are first used, so that it is done by the thread that writes the column.
+ * First {@link #readRows} is called for all rows.
+ * The values are converted to ids of the sorted dictionary when they are first used,
+ * so that this is done by the thread that writes the column.
  *
  * The converted ids are released after the last step of writing the column. With bitmap indexes,
  * this is when the rows of the last id are read, otherwise when the closer of the selector is closed.
