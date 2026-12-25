@@ -29,6 +29,7 @@ import org.apache.druid.data.input.impl.FloatDimensionSchema;
 import org.apache.druid.data.input.impl.LongDimensionSchema;
 import org.apache.druid.data.input.impl.NewSpatialDimensionSchema;
 import org.apache.druid.data.input.impl.StringDimensionSchema;
+import org.apache.druid.guice.BuiltInTypesModule;
 import org.apache.druid.jackson.AggregatorsModule;
 import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.query.aggregation.AggregatorFactory;
@@ -40,6 +41,7 @@ import org.apache.druid.query.aggregation.LongSumAggregatorFactory;
 import org.apache.druid.query.aggregation.firstlast.last.StringLastAggregatorFactory;
 import org.apache.druid.query.aggregation.hyperloglog.HyperUniquesAggregatorFactory;
 import org.apache.druid.segment.column.ColumnHolder;
+import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.StringEncodingStrategy;
 import org.apache.druid.segment.data.CompressionFactory;
 import org.apache.druid.segment.data.CompressionStrategy;
@@ -55,9 +57,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -68,6 +72,10 @@ import java.util.stream.Collectors;
 class RandomIncrementalIndexes
 {
   private static final DateTime START = DateTimes.of("2025-01-01");
+  /**
+   * There are at most 27 different combinations of values if each column has two values and null.
+   */
+  private static final Set<String> DIMENSIONS_FOR_FEW_DISTINCT_ROWS = Set.of("single", "long", "autoString");
 
   final Random random;
   final boolean rollup;
@@ -77,14 +85,19 @@ class RandomIncrementalIndexes
   final List<IncrementalIndex> indexes = new ArrayList<>();
 
   private final boolean sortByTime;
+  private final boolean fewDistinctRows;
 
   RandomIncrementalIndexes(long seed)
   {
     AggregatorsModule.registerComplexMetricsAndSerde();
-    random = new Random(seed);
+    BuiltInTypesModule.registerHandlersAndSerde();
+    // The first value of a Random is almost the same for all small seeds.
+    random = new Random(new Random(seed).nextLong());
     rollup = random.nextBoolean();
     sortByTime = random.nextInt(4) > 0;
     useProjection = random.nextInt(3) == 0;
+    // If rows are not sorted by time first, a merge of indexes with different columns doesn't roll up all of them.
+    fewDistinctRows = sortByTime && random.nextInt(3) == 0;
     indexSpec = makeIndexSpec();
 
     final List<AggregatorFactory> allAggregators = new ArrayList<>(
@@ -109,7 +122,10 @@ class RandomIncrementalIndexes
       indexes.add(makeIndex(dimensions, indexAggregators));
       if (!sameSchema) {
         dimensions = makeDimensions();
-        indexAggregators = Arrays.copyOf(aggregators, random.nextInt(aggregators.length + 1));
+        // Rows can't be combined if one of them has no count.
+        indexAggregators = fewDistinctRows
+                           ? aggregators
+                           : Arrays.copyOf(aggregators, random.nextInt(aggregators.length + 1));
       }
     }
   }
@@ -148,6 +164,7 @@ class RandomIncrementalIndexes
     }
     if (useProjection) {
       dimensions.add(new LongDimensionSchema("long"));
+      dimensions.add(new AutoTypeColumnSchema("autoString", null, null));
     }
     final List<DimensionSchema> otherDimensions = new ArrayList<>(
         List.of(
@@ -166,6 +183,26 @@ class RandomIncrementalIndexes
             new DoubleDimensionSchema("double")
         )
     );
+    if (random.nextBoolean()) {
+      otherDimensions.addAll(
+          List.of(
+              new AutoTypeColumnSchema("autoString", null, null),
+              new AutoTypeColumnSchema("autoLong", null, null),
+              new AutoTypeColumnSchema("autoDouble", null, null),
+              new AutoTypeColumnSchema("autoArray", null, null),
+              new AutoTypeColumnSchema("autoMixed", null, null),
+              new AutoTypeColumnSchema("autoNulls", null, null),
+              new AutoTypeColumnSchema("autoConstant", null, null),
+              new AutoTypeColumnSchema("autoCast", ColumnType.LONG, null),
+              new AutoTypeColumnSchema("autoCastArray", ColumnType.STRING_ARRAY, null),
+              new AutoTypeColumnSchema("json", null, null),
+              new NestedDataColumnSchema("json2", 5)
+          )
+      );
+    }
+    if (fewDistinctRows) {
+      otherDimensions.removeIf(dimension -> !DIMENSIONS_FOR_FEW_DISTINCT_ROWS.contains(dimension.getName()));
+    }
     if (random.nextInt(4) == 0) {
       Collections.shuffle(otherDimensions, random);
     }
@@ -196,7 +233,11 @@ class RandomIncrementalIndexes
                     ? List.of(
                         AggregateProjectionSpec
                             .builder("projection")
-                            .groupingColumns(new StringDimensionSchema("single"), new LongDimensionSchema("long"))
+                            .groupingColumns(
+                                new StringDimensionSchema("single"),
+                                new LongDimensionSchema("long"),
+                                new AutoTypeColumnSchema("autoString", null, null)
+                            )
                             .aggregators(new CountAggregatorFactory("projection_count"))
                             .build()
                     )
@@ -207,9 +248,9 @@ class RandomIncrementalIndexes
         .setMaxRowCount(100_000)
         .build();
 
-    final int numRows = 1 + random.nextInt(random.nextInt(8) == 0 ? 3000 : 200);
+    final int numRows = 1 + random.nextInt(random.nextInt(8) == 0 ? 3000 : fewDistinctRows ? 1000 : 200);
     final int numTimestamps = 1 + random.nextInt(5);
-    final int cardinality = 1 + random.nextInt(8);
+    final int cardinality = 1 + random.nextInt(fewDistinctRows ? 2 : 8);
     for (int i = 0; i < numRows; i++) {
       final DateTime timestamp = START.plusMinutes(random.nextInt(numTimestamps));
       final Map<String, Object> event = new HashMap<>();
@@ -226,10 +267,32 @@ class RandomIncrementalIndexes
       event.put("float", nullOr(5, random.nextInt(cardinality) + 0.5f));
       event.put("double", nullOr(5, random.nextInt(cardinality) + 0.25));
       event.put("number", nullOr(3, random.nextInt(1000)));
+      event.put("autoString", nullOr(5, "value" + random.nextInt(cardinality)));
+      event.put("autoLong", nullOr(5, random.nextLong(cardinality)));
+      event.put("autoDouble", nullOr(5, random.nextInt(cardinality) + 0.25));
+      event.put("autoArray", nullOr(5, List.of(random.nextLong(cardinality), random.nextLong(3))));
+      event.put("autoMixed", random.nextBoolean() ? makeMultiValue(cardinality) : random.nextLong(cardinality));
+      event.put("autoConstant", "constant");
+      event.put("autoCast", nullOr(5, String.valueOf(random.nextInt(cardinality))));
+      event.put("autoCastArray", makeMultiValue(cardinality));
+      event.put("json", nullOr(5, makeJson(cardinality)));
+      event.put("json2", random.nextBoolean() ? makeJson(cardinality) : random.nextLong(cardinality));
       event.values().removeIf(value -> value == null && random.nextBoolean());
       index.add(new MapBasedInputRow(timestamp, dimensionNames, event));
     }
     return index;
+  }
+
+  private Map<String, Object> makeJson(int cardinality)
+  {
+    final Map<String, Object> json = new LinkedHashMap<>();
+    json.put("string", nullOr(5, "value" + random.nextInt(cardinality)));
+    json.put("array", makeMultiValue(cardinality));
+    json.put("mixed", random.nextBoolean() ? random.nextInt(cardinality) + 0.5 : "value" + random.nextInt(3));
+    json.put("object", Collections.singletonMap("long", nullOr(5, random.nextLong(cardinality))));
+    json.put("objects", List.of(Collections.singletonMap("a", random.nextLong(cardinality)), Collections.emptyMap()));
+    json.keySet().removeIf(key -> random.nextInt(4) == 0);
+    return json;
   }
 
   private Object nullOr(int nullBound, Object value)

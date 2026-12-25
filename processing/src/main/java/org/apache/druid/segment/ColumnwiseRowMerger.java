@@ -37,15 +37,20 @@ import java.util.Set;
  * Merges the rows of several {@link ColumnarIndexableAdapter} column by column.
  *
  * {@link #setRowOrder} finds out the order of the merged rows once, on the calling thread.
- * After that every column is written on its own by {@link #writeTime}, {@link #writeMetric} or {@link #writeDimension},
- * which can be called by different threads at the same time.
+ * After that every column has its own {@link ColumnWriter},
+ * and {@link #write} can be called by different threads at the same time for different columns.
  */
 class ColumnwiseRowMerger
 {
   /**
-   * Number of rows after which a column checks if it has to stop.
+   * Number of rows after which {@link #setRowOrder} checks if it has to stop.
    */
   private static final int CHECK_STOPPED_ROWS = 1024;
+
+  /**
+   * Number of rows that {@link #write} writes for one column before it continues with the next one.
+   */
+  private static final int ROWS_PER_BLOCK = 64;
 
   private final List<ColumnarIndexableAdapter> adapters;
   private final List<Set<String>> dimensionNames = new ArrayList<>();
@@ -140,75 +145,211 @@ class ColumnwiseRowMerger
   }
 
   /**
-   * Returns the minimum and the maximum timestamp.
+   * Writes all rows of the given columns, a block of rows at a time.
+   * If the adapters are {@link ColumnarIndexableAdapter#isRowBased() row based},
+   * the rows of a block stay in the CPU cache until all these columns are written.
    */
-  long[] writeTime(GenericColumnSerializer writer) throws IOException
+  void write(List<ColumnWriter> writers) throws IOException
   {
-    long minTime = Long.MAX_VALUE;
-    long maxTime = Long.MIN_VALUE;
     try (Closer closer = Closer.create()) {
-      final ColumnReader reader = new ColumnReader(ColumnHolder.TIME_COLUMN_NAME, dimensionNames, closer);
-      while (reader.moveToNext()) {
+      for (ColumnWriter writer : writers) {
+        writer.open(closer);
+      }
+      for (int remainingRows = numInputRows; remainingRows > 0; remainingRows -= ROWS_PER_BLOCK) {
+        taskRunner.checkStopped();
+        for (ColumnWriter writer : writers) {
+          writer.writeBlock();
+        }
+      }
+    }
+    for (ColumnWriter writer : writers) {
+      writer.finish();
+    }
+  }
+
+  /**
+   * Writes one column. These methods are all called by the same thread, but not by the one that made the object.
+   */
+  abstract static class ColumnWriter
+  {
+    /**
+     * Null before {@link #open} and after {@link #finish}, and if the column has only nulls, which are not written.
+     */
+    @Nullable
+    ColumnReader reader;
+
+    /**
+     * @param closer for resources that must be released after the last row
+     */
+    abstract void open(Closer closer);
+
+    /**
+     * Writes the next {@link #ROWS_PER_BLOCK} rows, or all remaining ones if there are fewer.
+     */
+    abstract void writeBlock() throws IOException;
+
+    /**
+     * Called after the last row.
+     */
+    void finish() throws IOException
+    {
+      // It can hold all values of the column, but this object is referenced until all columns are written.
+      reader = null;
+    }
+  }
+
+  class TimeWriter extends ColumnWriter
+  {
+    private final GenericColumnSerializer serializer;
+    private long minTime = Long.MAX_VALUE;
+    private long maxTime = Long.MIN_VALUE;
+
+    TimeWriter(GenericColumnSerializer serializer)
+    {
+      this.serializer = serializer;
+    }
+
+    @Override
+    void open(Closer closer)
+    {
+      reader = new ColumnReader(ColumnHolder.TIME_COLUMN_NAME, dimensionNames, closer);
+    }
+
+    @Override
+    void writeBlock() throws IOException
+    {
+      for (int i = 0; i < ROWS_PER_BLOCK && reader.moveToNext(); i++) {
         if (!reader.isRolledUp()) {
           final ColumnValueSelector<?> selector = reader.getSelector();
           final long timestamp = selector.getLong();
           minTime = Math.min(minTime, timestamp);
           maxTime = Math.max(maxTime, timestamp);
-          writer.serialize(selector);
+          serializer.serialize(selector);
         }
       }
     }
-    return new long[]{minTime, maxTime};
+
+    /**
+     * The minimum and the maximum timestamp can be read by the calling thread when all columns are written.
+     */
+    long getMinTime()
+    {
+      return minTime;
+    }
+
+    long getMaxTime()
+    {
+      return maxTime;
+    }
   }
 
-  /**
-   * @param rollupAggregator combines the values of rows that are rolled up, null if there is no rollup
-   */
-  void writeMetric(String metric, GenericColumnSerializer writer, @Nullable AggregatorFactory rollupAggregator)
-      throws IOException
+  class DimensionWriter extends ColumnWriter
   {
-    try (Closer closer = Closer.create()) {
-      final ColumnReader reader = new ColumnReader(metric, metricNames, closer);
-      if (rollupAggregator == null) {
-        while (reader.moveToNext()) {
-          writer.serialize(reader.getSelector());
-        }
+    private final String dimension;
+    private final DimensionMergerV9 merger;
+
+    DimensionWriter(String dimension, DimensionMergerV9 merger)
+    {
+      this.dimension = dimension;
+      this.merger = merger;
+    }
+
+    @Override
+    void open(Closer closer)
+    {
+      if (!merger.hasOnlyNulls()) {
+        reader = new ColumnReader(dimension, dimensionNames, closer);
+        reader.convertSelectors(merger);
+      }
+    }
+
+    @Override
+    void writeBlock() throws IOException
+    {
+      if (reader == null) {
         return;
       }
+      for (int i = 0; i < ROWS_PER_BLOCK && reader.moveToNext(); i++) {
+        if (!reader.isRolledUp()) {
+          merger.processMergedRow(reader.getSelector());
+        }
+      }
+    }
 
-      final AggregateCombiner combiner = rollupAggregator.makeNullableAggregateCombiner();
-      boolean combined = false;
-      while (reader.moveToNext()) {
+    @Override
+    void finish() throws IOException
+    {
+      super.finish();
+      merger.writeIndexes(rowNumConversions);
+    }
+  }
+
+  class MetricWriter extends ColumnWriter
+  {
+    private final String metric;
+    private final GenericColumnSerializer serializer;
+    @Nullable
+    private final AggregatorFactory rollupAggregator;
+    @Nullable
+    private AggregateCombiner<?> combiner;
+    /**
+     * Whether the combiner has the value of the current merged row, which can continue in the next block.
+     */
+    private boolean combined = false;
+
+    /**
+     * @param rollupAggregator combines the values of rows that are rolled up, null if there is no rollup
+     */
+    MetricWriter(String metric, GenericColumnSerializer serializer, @Nullable AggregatorFactory rollupAggregator)
+    {
+      this.metric = metric;
+      this.serializer = serializer;
+      this.rollupAggregator = rollupAggregator;
+    }
+
+    @Override
+    void open(Closer closer)
+    {
+      reader = new ColumnReader(metric, metricNames, closer);
+      combiner = rollupAggregator == null ? null : rollupAggregator.makeNullableAggregateCombiner();
+    }
+
+    @Override
+    void writeBlock() throws IOException
+    {
+      if (combiner == null) {
+        for (int i = 0; i < ROWS_PER_BLOCK && reader.moveToNext(); i++) {
+          serializer.serialize(reader.getSelector());
+        }
+      } else {
+        writeRolledUpBlock();
+      }
+    }
+
+    private void writeRolledUpBlock() throws IOException
+    {
+      for (int i = 0; i < ROWS_PER_BLOCK && reader.moveToNext(); i++) {
         if (reader.isRolledUp()) {
           combiner.fold(reader.getSelector());
         } else if (reader.isNextRolledUp()) {
           combiner.reset(reader.getSelector());
           combined = true;
         } else {
-          writer.serialize(reader.getSelector());
+          serializer.serialize(reader.getSelector());
         }
         if (combined && !reader.isNextRolledUp()) {
-          writer.serialize(combiner);
+          serializer.serialize(combiner);
           combined = false;
         }
       }
     }
-  }
 
-  void writeDimension(String dimension, DimensionMergerV9 merger) throws IOException
-  {
-    if (!merger.hasOnlyNulls()) {
-      try (Closer closer = Closer.create()) {
-        final ColumnReader reader = new ColumnReader(dimension, dimensionNames, closer);
-        reader.convertSelectors(merger);
-        while (reader.moveToNext()) {
-          if (!reader.isRolledUp()) {
-            merger.processMergedRow(reader.getSelector());
-          }
-        }
-      }
+    @Override
+    void finish() throws IOException
+    {
+      super.finish();
+      combiner = null;
     }
-    merger.writeIndexes(rowNumConversions);
   }
 
   /**
@@ -248,9 +389,6 @@ class ColumnwiseRowMerger
       inputRow++;
       if (inputRow == numInputRows) {
         return false;
-      }
-      if (inputRow % CHECK_STOPPED_ROWS == 0) {
-        taskRunner.checkStopped();
       }
       if (adapterIndexes != null) {
         final int index = adapterIndexes[inputRow];

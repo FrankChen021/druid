@@ -19,15 +19,18 @@
 
 package org.apache.druid.segment.realtime.appenderator;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import org.apache.druid.client.cache.CacheConfig;
 import org.apache.druid.client.cache.CachePopulatorStats;
 import org.apache.druid.client.cache.MapCache;
+import org.apache.druid.data.input.MapBasedInputRow;
 import org.apache.druid.data.input.impl.DimensionsSpec;
 import org.apache.druid.data.input.impl.TimestampSpec;
 import org.apache.druid.indexer.granularity.UniformGranularitySpec;
 import org.apache.druid.indexing.worker.config.WorkerConfig;
+import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.Intervals;
 import org.apache.druid.java.util.common.granularity.Granularities;
 import org.apache.druid.query.DefaultQueryRunnerFactoryConglomerate;
@@ -38,6 +41,7 @@ import org.apache.druid.query.policy.NoopPolicyEnforcer;
 import org.apache.druid.query.scan.ScanQuery;
 import org.apache.druid.query.spec.MultipleIntervalSegmentSpec;
 import org.apache.druid.segment.IndexMerger;
+import org.apache.druid.segment.IndexMergerV9;
 import org.apache.druid.segment.IndexSpec;
 import org.apache.druid.segment.IndexableAdapter;
 import org.apache.druid.segment.ProgressIndicator;
@@ -47,20 +51,28 @@ import org.apache.druid.segment.incremental.IncrementalIndex;
 import org.apache.druid.segment.incremental.NoopRowIngestionMeters;
 import org.apache.druid.segment.incremental.ParseExceptionHandler;
 import org.apache.druid.segment.indexing.DataSchema;
+import org.apache.druid.segment.indexing.TuningConfig;
 import org.apache.druid.segment.loading.NoopDataSegmentPusher;
 import org.apache.druid.segment.metadata.CentralizedDatasourceSchemaConfig;
 import org.apache.druid.segment.realtime.SegmentGenerationMetrics;
+import org.apache.druid.segment.realtime.sink.Committers;
 import org.apache.druid.segment.writeout.OnHeapMemorySegmentWriteOutMediumFactory;
 import org.apache.druid.segment.writeout.SegmentWriteOutMediumFactory;
+import org.apache.druid.server.coordination.NoopDataSegmentAnnouncer;
 import org.apache.druid.server.metrics.NoopServiceEmitter;
 import org.apache.druid.testing.InitializedNullHandlingTest;
+import org.apache.druid.testing.TemporaryFolderExtension;
+import org.apache.druid.timeline.partition.LinearShardSpec;
 import org.apache.druid.utils.RuntimeInfo;
 import org.apache.logging.log4j.ThreadContext;
 import org.easymock.EasyMock;
+import org.joda.time.DateTime;
+import org.joda.time.Hours;
 import org.joda.time.Interval;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 import javax.annotation.Nullable;
 import java.io.File;
@@ -68,6 +80,8 @@ import java.io.IOException;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 
 public class UnifiedIndexerAppenderatorsManagerTest extends InitializedNullHandlingTest
 {
@@ -83,6 +97,9 @@ public class UnifiedIndexerAppenderatorsManagerTest extends InitializedNullHandl
       new NoopServiceEmitter(),
       () -> DefaultQueryRunnerFactoryConglomerate.buildFromQueryRunnerFactories(ImmutableMap.of())
   );
+
+  @RegisterExtension
+  public final TemporaryFolderExtension temporaryFolder = TemporaryFolderExtension.testCaseScoped();
 
   private AppenderatorConfig appenderatorConfig;
   private Appenderator appenderator;
@@ -149,6 +166,94 @@ public class UnifiedIndexerAppenderatorsManagerTest extends InitializedNullHandl
         workerConfig.getGlobalIngestionHeapLimitBytes() / 2,
         batchAppenderator.getMaxBytesTuningConfig()
     );
+  }
+
+  @Test
+  public void test_realtimeAppenderatorDoesNotPersistOnHelperThreads() throws Exception
+  {
+    final Queue<String> persistThreads = new ConcurrentLinkedQueue<>();
+    final ObjectMapper objectMapper = TestHelper.makeJsonMapper();
+    final IndexMerger indexMerger =
+        new IndexMergerV9(objectMapper, TestHelper.getTestIndexIO(), OnHeapMemorySegmentWriteOutMediumFactory.instance())
+        {
+          @Override
+          public File persist(
+              IncrementalIndex index,
+              Interval dataInterval,
+              File outDir,
+              IndexSpec indexSpec,
+              ProgressIndicator progress,
+              @Nullable SegmentWriteOutMediumFactory segmentWriteOutMediumFactory
+          ) throws IOException
+          {
+            persistThreads.add(Thread.currentThread().getName());
+            return super.persist(index, dataInterval, outDir, indexSpec, progress, segmentWriteOutMediumFactory);
+          }
+        };
+    final TaskDirectory taskDirectory = EasyMock.createMock(TaskDirectory.class);
+    EasyMock.expect(taskDirectory.getTaskLogFile("realtimeTask")).andReturn(new File("/mnt/var/taskId")).anyTimes();
+    EasyMock.replay(taskDirectory);
+    final Appenderator realtimeAppenderator = manager.createRealtimeAppenderatorForTask(
+        null,
+        "realtimeTask",
+        DataSchema.builder()
+                  .withDataSource("myDataSource")
+                  .withTimestamp(new TimestampSpec("__time", "millis", null))
+                  .withDimensions(DimensionsSpec.EMPTY)
+                  .withGranularity(new UniformGranularitySpec(Granularities.HOUR, Granularities.NONE, null))
+                  .build(),
+        new TestAppenderatorConfig(
+            TuningConfig.DEFAULT_APPENDABLE_INDEX,
+            100,
+            0L,
+            false,
+            IndexSpec.getDefault(),
+            0,
+            false,
+            0L,
+            OnHeapMemorySegmentWriteOutMediumFactory.instance(),
+            IndexMerger.UNLIMITED_MAX_COLUMNS_TO_MERGE,
+            temporaryFolder.newFolder(),
+            false
+        ),
+        taskDirectory,
+        new SegmentGenerationMetrics(),
+        new NoopDataSegmentPusher(),
+        objectMapper,
+        TestHelper.getTestIndexIO(),
+        indexMerger,
+        null,
+        new NoopDataSegmentAnnouncer(),
+        new NoopServiceEmitter(),
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        new NoopRowIngestionMeters(),
+        new ParseExceptionHandler(new NoopRowIngestionMeters(), false, 0, 0),
+        CentralizedDatasourceSchemaConfig.create(),
+        interval -> {}
+    );
+    realtimeAppenderator.startJob();
+    final int numHydrants = 10;
+    for (int i = 0; i < numHydrants; i++) {
+      final DateTime hour = DateTimes.of("2000").plusHours(i);
+      realtimeAppenderator.add(
+          new SegmentIdWithShardSpec("myDataSource", new Interval(hour, Hours.ONE), "v", new LinearShardSpec(0)),
+          new MapBasedInputRow(hour, List.of("dim"), Map.of("dim", "a")),
+          Committers.nilSupplier()
+      );
+    }
+    realtimeAppenderator.persistAll(null).get();
+    realtimeAppenderator.close();
+
+    Assertions.assertEquals(numHydrants, persistThreads.size());
+    for (String persistThread : persistThreads) {
+      // The merge threads have the name of the thread that waits for them.
+      Assertions.assertTrue(persistThread.endsWith("[[realtimeTask]-appenderator-persist]"), persistThread);
+    }
   }
 
   @Test

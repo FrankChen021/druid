@@ -37,16 +37,18 @@ import org.apache.druid.segment.data.SingleIndexedInt;
 
 import javax.annotation.Nullable;
 import java.util.Arrays;
+import java.util.List;
 
 /**
  * The values of a string dimension for {@link IncrementalIndexAdapter}, in arrays with the order of the persisted rows.
  *
- * First all rows are set. The conversion to ids of the sorted dictionary happens when the values are first read,
- * so that it is done by the thread that writes the column.
+ * First {@link #readRows} is called for all rows.
+ * The values are converted to ids of the sorted dictionary when they are first used,
+ * so that this is done by the thread that writes the column.
  *
  * The converted ids are released after the last step of writing the column. With bitmap indexes,
  * this is when the rows of the last id are read, otherwise when the closer of the selector is closed.
- * The ids are made again if they are still needed after that.
+ * The ids are made again from the rows if they are still needed after that.
  */
 class SortedStringColumn
 {
@@ -56,11 +58,16 @@ class SortedStringColumn
   private static final int NO_ID = -1;
 
   private final StringDimensionIndexer indexer;
+  private final int dimIndex;
+  private final List<IncrementalIndexRow> rows;
+  private final boolean hasMultipleValues;
 
   /**
-   * Ids of the unsorted dictionary for each row, null if the row has no value.
+   * One id of the unsorted dictionary per row, which can be {@link #NO_ID}, until they are converted to {@link #ids}.
+   * Null if the column has rows with multiple values, which are only read for the conversion.
    */
-  private final int[][] unsortedIds;
+  @Nullable
+  private int[] unsortedIds;
 
   /**
    * Ids of the sorted dictionary for all rows, one row after the other.
@@ -84,18 +91,38 @@ class SortedStringColumn
   @Nullable
   private int[] rowStops;
 
-  SortedStringColumn(StringDimensionIndexer indexer, int numRows)
+  SortedStringColumn(StringDimensionIndexer indexer, int dimIndex, List<IncrementalIndexRow> rows)
   {
     this.indexer = indexer;
-    this.unsortedIds = new int[numRows][];
+    this.dimIndex = dimIndex;
+    this.rows = rows;
+    this.hasMultipleValues = indexer.getColumnCapabilities().hasMultipleValues().isTrue();
+    this.unsortedIds = hasMultipleValues ? null : new int[rows.size()];
   }
 
   /**
-   * Must be called before the values are read. Rows without a value do not have to be set.
+   * Must be called for all rows before the values are used. Several threads can read different rows at the same time.
+   *
+   * @return whether any of the rows from start to end has no value
    */
-  void setRow(int row, int[] unsortedRowIds)
+  boolean readRows(int start, int end)
   {
-    unsortedIds[row] = unsortedRowIds;
+    boolean hasMissingValues = false;
+    for (int row = start; row < end; row++) {
+      final int[] unsortedRowIds = getUnsortedRowIds(row);
+      hasMissingValues |= unsortedRowIds == null;
+      if (unsortedIds != null) {
+        unsortedIds[row] = unsortedRowIds == null || unsortedRowIds.length == 0 ? NO_ID : unsortedRowIds[0];
+      }
+    }
+    return hasMissingValues;
+  }
+
+  @Nullable
+  private int[] getUnsortedRowIds(int row)
+  {
+    final Object[] dims = rows.get(row).getDims();
+    return dimIndex < dims.length ? (int[]) dims[dimIndex] : null;
   }
 
   /**
@@ -197,17 +224,19 @@ class SortedStringColumn
       sortedIds[unsortedId] = indexer.getSortedEncodedValueFromUnsorted(unsortedId);
     }
 
-    final int numRows = unsortedIds.length;
-    if (indexer.getColumnCapabilities().hasMultipleValues().isTrue()) {
+    final int numRows = rows.size();
+    if (hasMultipleValues) {
       int numIds = 0;
       rowEnds = new int[numRows];
       for (int row = 0; row < numRows; row++) {
-        numIds += unsortedIds[row] == null ? 0 : unsortedIds[row].length;
+        final int[] unsortedRowIds = getUnsortedRowIds(row);
+        numIds += unsortedRowIds == null ? 0 : unsortedRowIds.length;
         rowEnds[row] = numIds;
       }
       ids = new int[numIds];
       int i = 0;
-      for (int[] unsortedRowIds : unsortedIds) {
+      for (int row = 0; row < numRows; row++) {
+        final int[] unsortedRowIds = getUnsortedRowIds(row);
         if (unsortedRowIds != null) {
           for (int unsortedId : unsortedRowIds) {
             ids[i++] = sortedIds[unsortedId];
@@ -215,10 +244,17 @@ class SortedStringColumn
         }
       }
     } else {
-      ids = new int[numRows];
+      if (unsortedIds == null) {
+        // They were converted and released before.
+        unsortedIds = new int[numRows];
+        readRows(0, numRows);
+      }
+      ids = unsortedIds;
+      unsortedIds = null;
       for (int row = 0; row < numRows; row++) {
-        final int[] unsortedRowIds = unsortedIds[row];
-        ids[row] = unsortedRowIds == null || unsortedRowIds.length == 0 ? NO_ID : sortedIds[unsortedRowIds[0]];
+        if (ids[row] != NO_ID) {
+          ids[row] = sortedIds[ids[row]];
+        }
       }
     }
   }

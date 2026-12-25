@@ -26,6 +26,7 @@ import org.apache.druid.error.DruidException;
 import org.apache.druid.java.util.common.io.Closer;
 import org.apache.druid.query.OrderBy;
 import org.apache.druid.segment.AutoTypeColumnIndexer;
+import org.apache.druid.segment.ColumnTaskRunner;
 import org.apache.druid.segment.ColumnValueSelector;
 import org.apache.druid.segment.ColumnarIndexableAdapter;
 import org.apache.druid.segment.DimensionIndexer;
@@ -45,6 +46,8 @@ import org.apache.druid.segment.projections.TableClusterGroupSpec;
 import org.joda.time.Interval;
 
 import javax.annotation.Nullable;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -55,13 +58,34 @@ import java.util.stream.Collectors;
  */
 public class IncrementalIndexAdapter implements ColumnarIndexableAdapter
 {
+  /**
+   * Rows that a thread reads at once. This is so small that the rows stay in the CPU cache for all columns.
+   */
+  private static final int ROWS_PER_TASK = 1024;
+
   private final Interval dataInterval;
   private final IncrementalIndexRowSelector index;
   private final List<IncrementalIndexRow> sortedRows = new ArrayList<>();
   private final Map<String, DimensionAccessor> accessors;
   private final BitmapFactory bitmapFactory;
 
+  /**
+   * Reads the rows only on the calling thread.
+   */
   public IncrementalIndexAdapter(Interval dataInterval, IncrementalIndexRowSelector index, BitmapFactory bitmapFactory)
+  {
+    this(dataInterval, index, bitmapFactory, null);
+  }
+
+  /**
+   * @param taskRunner reads the rows with several threads, null to read them only on the calling thread
+   */
+  public IncrementalIndexAdapter(
+      Interval dataInterval,
+      IncrementalIndexRowSelector index,
+      BitmapFactory bitmapFactory,
+      @Nullable ColumnTaskRunner taskRunner
+  )
   {
     this.dataInterval = dataInterval;
     this.index = index;
@@ -76,11 +100,11 @@ public class IncrementalIndexAdapter implements ColumnarIndexableAdapter
         .collect(
             Collectors.toMap(
                 IncrementalIndex.DimensionDesc::getName,
-                dimension -> new DimensionAccessor(dimension, sortedRows.size())
+                dimension -> new DimensionAccessor(dimension, sortedRows)
             )
         );
 
-    processRows();
+    processRows(taskRunner);
   }
 
   /**
@@ -93,36 +117,84 @@ public class IncrementalIndexAdapter implements ColumnarIndexableAdapter
    * in row 2. So we should iterate all rows to determine whether one dimension contains
    * a null value.
    */
-  private void processRows()
+  private void processRows(@Nullable ColumnTaskRunner taskRunner)
   {
-    final DimensionAccessor[] accessors = this.accessors.values().toArray(new DimensionAccessor[0]);
-    for (int rowNum = 0; rowNum < sortedRows.size(); rowNum++) {
-      final Object[] dims = sortedRows.get(rowNum).getDims();
-
-      for (DimensionAccessor accessor : accessors) {
-        final int dimIndex = accessor.dimensionDesc.getIndex();
-
-        // Add 'null' to the dimension's dictionary.
-        if (dimIndex >= dims.length || dims[dimIndex] == null) {
-          accessor.indexer.processRowValsToUnsortedEncodedKeyComponent(null, true);
-        } else if (accessor.stringColumn != null) {
-          accessor.stringColumn.setRow(rowNum, (int[]) dims[dimIndex]);
-        } else if (accessor.invertedIndexes != null) {
-          accessor.indexer.fillBitmapsFromUnsortedEncodedKeyComponent(
-              dims[dimIndex],
-              rowNum,
-              accessor.invertedIndexes,
-              bitmapFactory
-          );
+    final List<ColumnTaskRunner.ColumnTask> tasks = new ArrayList<>();
+    for (int start = 0; start < sortedRows.size(); start += ROWS_PER_TASK) {
+      final int firstRow = start;
+      tasks.add(() -> readRows(firstRow, Math.min(firstRow + ROWS_PER_TASK, sortedRows.size())));
+    }
+    try {
+      if (taskRunner != null) {
+        taskRunner.run(tasks);
+      } else {
+        for (ColumnTaskRunner.ColumnTask task : tasks) {
+          task.run();
         }
       }
     }
+    catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+
+    for (DimensionAccessor accessor : accessors.values()) {
+      if (accessor.hasMissingValues) {
+        // Add 'null' to the dimension's dictionary.
+        accessor.indexer.processRowValsToUnsortedEncodedKeyComponent(null, true);
+      }
+      if (accessor.invertedIndexes != null) {
+        for (int rowNum = 0; rowNum < sortedRows.size(); rowNum++) {
+          final Object value = getValue(rowNum, accessor.dimensionDesc.getIndex());
+          if (value != null) {
+            accessor.indexer.fillBitmapsFromUnsortedEncodedKeyComponent(
+                value,
+                rowNum,
+                accessor.invertedIndexes,
+                bitmapFactory
+            );
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Reads the ids of string dimensions, and finds out which dimensions have missing values.
+   */
+  private void readRows(int start, int end)
+  {
+    for (DimensionAccessor accessor : accessors.values()) {
+      boolean hasMissingValues = false;
+      if (accessor.stringColumn != null) {
+        hasMissingValues = accessor.stringColumn.readRows(start, end);
+      } else {
+        for (int rowNum = start; rowNum < end; rowNum++) {
+          hasMissingValues |= getValue(rowNum, accessor.dimensionDesc.getIndex()) == null;
+        }
+      }
+      if (hasMissingValues) {
+        accessor.hasMissingValues = true;
+      }
+    }
+  }
+
+  @Nullable
+  private Object getValue(int rowNum, int dimIndex)
+  {
+    final Object[] dims = sortedRows.get(rowNum).getDims();
+    return dimIndex < dims.length ? dims[dimIndex] : null;
   }
 
   @Override
   public Interval getDataInterval()
   {
     return dataInterval;
+  }
+
+  @Override
+  public boolean isRowBased()
+  {
+    return true;
   }
 
   @Override
@@ -341,13 +413,17 @@ public class IncrementalIndexAdapter implements ColumnarIndexableAdapter
     @Nullable
     private final SortedStringColumn stringColumn;
     private final DimensionIndexer indexer;
+    /**
+     * Volatile because all threads that read rows can set it.
+     */
+    private volatile boolean hasMissingValues = false;
 
-    public DimensionAccessor(IncrementalIndex.DimensionDesc dimensionDesc, int numRows)
+    public DimensionAccessor(IncrementalIndex.DimensionDesc dimensionDesc, List<IncrementalIndexRow> rows)
     {
       this.dimensionDesc = dimensionDesc;
       this.indexer = dimensionDesc.getIndexer();
       this.stringColumn = indexer instanceof StringDimensionIndexer
-                          ? new SortedStringColumn((StringDimensionIndexer) indexer, numRows)
+                          ? new SortedStringColumn((StringDimensionIndexer) indexer, dimensionDesc.getIndex(), rows)
                           : null;
       if (stringColumn == null && dimensionDesc.getCapabilities().hasBitmapIndexes()) {
         this.invertedIndexes = new MutableBitmap[indexer.getCardinality() + 1];

@@ -24,7 +24,7 @@ import org.apache.druid.segment.data.ReadableOffset;
 
 /**
  * An {@link IndexableAdapter} whose columns can be read independently of each other,
- * so that {@link IndexMerger} can write each column of the merged segment on its own, on several threads.
+ * so that {@link IndexMerger} can write the columns of the merged segment on several threads.
  *
  * Different columns can be read by different threads at the same time, through {@link #makeColumnSelector},
  * {@link #getDimValueLookup} and {@link #getBitmapValues}. One column is never read by two threads at the same time.
@@ -46,6 +46,16 @@ public interface ColumnarIndexableAdapter extends IndexableAdapter
    *                   it is only used by the thread that calls this method
    */
   ColumnValueSelector<?> makeColumnSelector(String columnName, ReadableOffset rowOffset, Closer closer);
+
+  /**
+   * Whether the values of a row are close to each other in memory, but those of a column are not.
+   * Then it is much faster to read many columns of a few rows at a time than one column after the other.
+   * String dimensions are an exception, they are always read one after the other.
+   */
+  default boolean isRowBased()
+  {
+    return false;
+  }
 
   /**
    * Same rows as {@link #getRows()}, to find out how the rows of several adapters are merged.

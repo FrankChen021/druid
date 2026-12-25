@@ -84,14 +84,15 @@ public abstract class IndexMergerBase implements IndexMerger
 {
   /**
    * Handlers of dimensions that {@link #mergeColumns} can write independently of other columns.
-   * Their mergers must not close a {@link SegmentWriteOutMedium}, not even a child that they have made,
+   * Their mergers must not close a {@link SegmentWriteOutMedium} there, not even a child that they have made,
    * because the children of all columns can share a directory, which is deleted when the first of them is closed.
    */
   private static final Set<Class<?>> COLUMNWISE_DIMENSION_HANDLERS = ImmutableSet.of(
       StringDimensionHandler.class,
       LongDimensionHandler.class,
       FloatDimensionHandler.class,
-      DoubleDimensionHandler.class
+      DoubleDimensionHandler.class,
+      NestedCommonFormatColumnHandler.class
   );
 
   protected final ObjectMapper mapper;
@@ -176,7 +177,8 @@ public abstract class IndexMergerBase implements IndexMerger
             new IncrementalIndexAdapter(
                 dataInterval,
                 index,
-                indexSpec.getBitmapSerdeFactory().getBitmapFactory()
+                indexSpec.getBitmapSerdeFactory().getBitmapFactory(),
+                new ColumnTaskRunner(getHelperThreadPool(), progress)
             )
         ),
         // if index is not rolled up, then it should be not rollup here
@@ -636,8 +638,8 @@ public abstract class IndexMergerBase implements IndexMerger
 
   /**
    * Whether {@link #mergeColumns} can write each column independently of the others.
-   * This is the case for all metrics and for dimensions of the basic types, including spatial dimensions,
-   * if all adapters support it.
+   * This is the case for all metrics, and for dimensions of the basic types, including spatial dimensions,
+   * and of {@link AutoTypeColumnSchema}, if all adapters support it.
    */
   @VisibleForTesting
   protected boolean canMergeColumnwise(List<IndexableAdapter> adapters, Collection<DimensionHandler> handlers)
@@ -661,8 +663,8 @@ public abstract class IndexMergerBase implements IndexMerger
       final @Nullable AggregatorFactory[] rollupMetricAggs,
       final Map<String, DimensionHandler> handlers,
       final List<DimensionMergerV9> mergers,
-      final GenericColumnSerializer timeWriter,
-      final List<GenericColumnSerializer> metricWriters,
+      final GenericColumnSerializer timeSerializer,
+      final List<GenericColumnSerializer> metricSerializers,
       final Map<String, ColumnFormat> metricFormats,
       final ColumnTaskRunner taskRunner
   ) throws IOException
@@ -670,7 +672,7 @@ public abstract class IndexMergerBase implements IndexMerger
     long startTime = System.currentTimeMillis();
     final List<ColumnTaskRunner.ColumnTask> dictionaryTasks = new ArrayList<>();
     for (DimensionMergerV9 merger : mergers) {
-      if (merger instanceof DictionaryEncodedColumnMerger) {
+      if (merger instanceof DictionaryEncodedColumnMerger || merger instanceof AutoTypeColumnMerger) {
         dictionaryTasks.add(() -> merger.writeMergedValueDictionary(adapters));
       }
     }
@@ -698,54 +700,84 @@ public abstract class IndexMergerBase implements IndexMerger
     }
     log.debug("Completed row order in %,d millis.", System.currentTimeMillis() - startTime);
 
-    // The columns that are likely to take the most time come first, so that no thread is left alone with one at the end.
+    // The weights are for the order of the tasks. Those that are likely to take the most time come first,
+    // so that no thread is left alone with one at the end.
     startTime = System.currentTimeMillis();
-    final List<Pair<Integer, ColumnTaskRunner.ColumnTask>> columnTasks = new ArrayList<>();
-    final long[] minMaxTime = new long[2];
-    columnTasks.add(
-        Pair.of(
-            0,
-            () -> {
-              final long[] result = rowMerger.writeTime(timeWriter);
-              minMaxTime[0] = result[0];
-              minMaxTime[1] = result[1];
-            }
-        )
-    );
+    final List<Pair<Long, List<ColumnwiseRowMerger.ColumnWriter>>> groups = new ArrayList<>();
+    final List<Pair<Long, ColumnwiseRowMerger.ColumnWriter>> columnsToGroup = new ArrayList<>();
+    final ColumnwiseRowMerger.TimeWriter time = rowMerger.new TimeWriter(timeSerializer);
+    columnsToGroup.add(Pair.of(0L, time));
     for (int i = 0; i < mergedMetrics.size(); i++) {
       final String metric = mergedMetrics.get(i);
-      final GenericColumnSerializer writer = metricWriters.get(i);
-      final AggregatorFactory rollupAggregator = rollupMetricAggs == null ? null : rollupMetricAggs[i];
-      columnTasks.add(
+      columnsToGroup.add(
           Pair.of(
-              metricFormats.get(metric).getLogicalType().is(ValueType.COMPLEX) ? Integer.MAX_VALUE : 0,
-              () -> rowMerger.writeMetric(metric, writer, rollupAggregator)
+              metricFormats.get(metric).getLogicalType().is(ValueType.COMPLEX) ? Long.MAX_VALUE : 0L,
+              rowMerger.new MetricWriter(
+                  metric,
+                  metricSerializers.get(i),
+                  rollupMetricAggs == null ? null : rollupMetricAggs[i]
+              )
           )
       );
     }
     for (int i = 0; i < mergedDimensions.size(); i++) {
-      final String dimension = mergedDimensions.get(i);
       final DimensionMergerV9 merger = mergers.get(i);
-      columnTasks.add(
-          Pair.of(
-              merger instanceof DictionaryEncodedColumnMerger
-              ? ((DictionaryEncodedColumnMerger<?>) merger).cardinality
-              : 0,
-              () -> rowMerger.writeDimension(dimension, merger)
-          )
-      );
+      final ColumnwiseRowMerger.ColumnWriter writer =
+          rowMerger.new DimensionWriter(mergedDimensions.get(i), merger);
+      if (merger instanceof DictionaryEncodedColumnMerger<?> stringMerger) {
+        groups.add(Pair.of((long) stringMerger.cardinality, List.of(writer)));
+      } else if (merger instanceof AutoTypeColumnMerger autoMerger) {
+        // Has to find the id of each value, unlike string columns.
+        final long weight = autoMerger.hasNestedFields()
+                            ? Long.MAX_VALUE
+                            : (long) Integer.MAX_VALUE + autoMerger.getCardinality();
+        columnsToGroup.add(Pair.of(weight, writer));
+      } else {
+        columnsToGroup.add(Pair.of(0L, writer));
+      }
     }
-    columnTasks.sort(Comparator.comparing(task -> -task.lhs));
-    taskRunner.run(columnTasks.stream().map(task -> task.rhs).collect(Collectors.toList()));
+    final boolean rowBased = adapters.stream().allMatch(adapter -> ((ColumnarIndexableAdapter) adapter).isRowBased());
+    groups.addAll(groupColumns(columnsToGroup, rowBased ? taskRunner.getMaxThreads() : columnsToGroup.size()));
+    groups.sort(Comparator.comparing(group -> -group.lhs));
+    taskRunner.run(
+        groups.stream()
+              .map(group -> (ColumnTaskRunner.ColumnTask) () -> rowMerger.write(group.rhs))
+              .collect(Collectors.toList())
+    );
     final int rowCount = rowMerger.getNumMergedRows();
     log.debug("Completed columns of %,d rows in %,d millis.", rowCount, System.currentTimeMillis() - startTime);
 
     return new IndexMergeResult(
         rowMerger.getRowNumConversions(),
         rowCount,
-        rowCount == 0 ? null : minMaxTime[0],
-        rowCount == 0 ? null : minMaxTime[1]
+        rowCount == 0 ? null : time.getMinTime(),
+        rowCount == 0 ? null : time.getMaxTime()
     );
+  }
+
+  /**
+   * Distributes the columns to at most the given number of groups, which are written by one thread each.
+   * The weight of a group is that of its first column.
+   */
+  private static List<Pair<Long, List<ColumnwiseRowMerger.ColumnWriter>>> groupColumns(
+      final List<Pair<Long, ColumnwiseRowMerger.ColumnWriter>> columns,
+      final int maxGroups
+  )
+  {
+    final List<Pair<Long, ColumnwiseRowMerger.ColumnWriter>> sortedColumns = new ArrayList<>(columns);
+    sortedColumns.sort(Comparator.comparing(column -> -column.lhs));
+    final int numGroups = Math.min(maxGroups, sortedColumns.size());
+    final List<Pair<Long, List<ColumnwiseRowMerger.ColumnWriter>>> groups = new ArrayList<>(numGroups);
+    for (int i = 0; i < sortedColumns.size(); i++) {
+      final Pair<Long, ColumnwiseRowMerger.ColumnWriter> column = sortedColumns.get(i);
+      if (i < numGroups) {
+        groups.add(Pair.of(column.lhs, new ArrayList<>()));
+      }
+      // Every second round goes backwards, so that all groups take about the same time.
+      final int position = i % (2 * numGroups);
+      groups.get(Math.min(position, 2 * numGroups - 1 - position)).rhs.add(column.rhs);
+    }
+    return groups;
   }
 
   protected Metadata makeProjections(

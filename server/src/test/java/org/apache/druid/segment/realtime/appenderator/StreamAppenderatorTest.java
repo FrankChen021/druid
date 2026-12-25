@@ -29,10 +29,17 @@ import com.google.common.util.concurrent.Uninterruptibles;
 import org.apache.druid.data.input.Committer;
 import org.apache.druid.data.input.InputRow;
 import org.apache.druid.data.input.MapBasedInputRow;
+import org.apache.druid.data.input.impl.AggregateProjectionSpec;
+import org.apache.druid.data.input.impl.ClusteredValueGroupsBaseTableProjectionSpec;
+import org.apache.druid.data.input.impl.LongDimensionSchema;
+import org.apache.druid.data.input.impl.StringDimensionSchema;
+import org.apache.druid.data.input.impl.TimestampSpec;
 import org.apache.druid.error.DruidException;
+import org.apache.druid.indexer.granularity.UniformGranularitySpec;
 import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.Intervals;
 import org.apache.druid.java.util.common.Pair;
+import org.apache.druid.java.util.common.concurrent.HelperThreadPool;
 import org.apache.druid.java.util.common.granularity.Granularities;
 import org.apache.druid.java.util.common.guava.Sequence;
 import org.apache.druid.java.util.metrics.StubServiceEmitter;
@@ -45,6 +52,7 @@ import org.apache.druid.query.RestrictedDataSource;
 import org.apache.druid.query.Result;
 import org.apache.druid.query.SegmentDescriptor;
 import org.apache.druid.query.TableDataSource;
+import org.apache.druid.query.aggregation.CountAggregatorFactory;
 import org.apache.druid.query.aggregation.LongSumAggregatorFactory;
 import org.apache.druid.query.context.ResponseContext;
 import org.apache.druid.query.policy.NoRestrictionPolicy;
@@ -54,9 +62,14 @@ import org.apache.druid.query.scan.ScanResultValue;
 import org.apache.druid.query.spec.MultipleSpecificSegmentSpec;
 import org.apache.druid.query.timeseries.TimeseriesQuery;
 import org.apache.druid.query.timeseries.TimeseriesResultValue;
+import org.apache.druid.segment.AutoTypeColumnSchema;
 import org.apache.druid.segment.column.ColumnType;
+import org.apache.druid.segment.incremental.IncrementalIndex;
+import org.apache.druid.segment.incremental.IncrementalIndexSchema;
+import org.apache.druid.segment.incremental.OnheapIncrementalIndex;
 import org.apache.druid.segment.incremental.RowIngestionMeters;
 import org.apache.druid.segment.incremental.SimpleRowIngestionMeters;
+import org.apache.druid.segment.indexing.DataSchema;
 import org.apache.druid.segment.metadata.CentralizedDatasourceSchemaConfig;
 import org.apache.druid.segment.realtime.SegmentGenerationMetrics;
 import org.apache.druid.segment.realtime.sink.Committers;
@@ -65,8 +78,10 @@ import org.apache.druid.testing.InitializedNullHandlingTest;
 import org.apache.druid.testing.TemporaryFolderExtension;
 import org.apache.druid.timeline.DataSegment;
 import org.apache.druid.timeline.partition.LinearShardSpec;
+import org.apache.logging.log4j.ThreadContext;
 import org.joda.time.Interval;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -76,18 +91,23 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class StreamAppenderatorTest extends InitializedNullHandlingTest
 {
@@ -1191,6 +1211,236 @@ public class StreamAppenderatorTest extends InitializedNullHandlingTest
         Assertions.assertEquals(ImmutableList.of(IDENTIFIERS.get(0)), appenderator2.getSegments());
         Assertions.assertEquals(4, appenderator2.getRowCount(IDENTIFIERS.get(0)));
       }
+    }
+  }
+
+  @Test
+  @Timeout(value = 60_000L, unit = TimeUnit.MILLISECONDS)
+  public void testPersistSeveralHydrantsAtTheSameTime() throws Exception
+  {
+    Assumptions.assumeTrue(HelperThreadPool.getInstance().getNumThreads() > 0);
+    final ConcurrentMap<String, String> commitMetadata = new ConcurrentHashMap<>();
+    // The barrier only opens if two hydrants are persisted at the same time.
+    final AtomicReference<CyclicBarrier> barrier = new AtomicReference<>(new CyclicBarrier(1));
+    final Queue<String> loggingContexts = new ConcurrentLinkedQueue<>();
+    try (
+        final StreamAppenderatorTester tester =
+            new StreamAppenderatorTester.Builder().maxRowsInMemory(100)
+                                                  .basePersistDirectory(temporaryFolder.newFolder())
+                                                  .beforePersist(
+                                                      () -> {
+                                                        await(barrier.get());
+                                                        loggingContexts.add(
+                                                            String.valueOf(ThreadContext.get("testPersist"))
+                                                        );
+                                                      }
+                                                  )
+                                                  .build()) {
+      final Appenderator appenderator = tester.getAppenderator();
+      appenderator.startJob();
+
+      // This is run by the persist thread at the end of the first persist.
+      final Committer setLoggingContext = new Committer()
+      {
+        @Override
+        public Object getMetadata()
+        {
+          return null;
+        }
+
+        @Override
+        public void run()
+        {
+          ThreadContext.put("testPersist", "task");
+        }
+      };
+      appenderator.add(IDENTIFIERS.get(0), ir("2000", "foo", 1), Committers.nilSupplier());
+      appenderator.persistAll(setLoggingContext).get();
+      Assertions.assertEquals(List.of("null"), List.copyOf(loggingContexts));
+      loggingContexts.clear();
+
+      barrier.set(new CyclicBarrier(2));
+      appenderator.add(IDENTIFIERS.get(0), ir("2000", "bar", 1), Committers.nilSupplier());
+      appenderator.add(IDENTIFIERS.get(0), ir("2000", "baz", 1), Committers.nilSupplier());
+      appenderator.add(IDENTIFIERS.get(2), ir("2001", "foo", 1), Committers.nilSupplier());
+      commitMetadata.put("x", "1");
+      Assertions.assertEquals(
+          commitMetadata,
+          appenderator.persistAll(committerSupplierFromConcurrentMap(commitMetadata).get()).get()
+      );
+      Assertions.assertEquals(List.of("task", "task"), List.copyOf(loggingContexts));
+      assertHelperThreadsHaveNoLoggingContext();
+      Assertions.assertEquals(4, tester.getMetrics().rowOutput());
+      Assertions.assertTrue(tester.getMetrics().persistCpuTime() > 0);
+      appenderator.close();
+
+      try (
+          final StreamAppenderatorTester tester2 =
+              new StreamAppenderatorTester.Builder()
+                  .maxRowsInMemory(100)
+                  .basePersistDirectory(tester.getTuningConfig().getBasePersistDirectory())
+                  .build()) {
+        final Appenderator appenderator2 = tester2.getAppenderator();
+        Assertions.assertEquals(commitMetadata, appenderator2.startJob());
+        Assertions.assertEquals(
+            List.of(IDENTIFIERS.get(0), IDENTIFIERS.get(2)),
+            sorted(appenderator2.getSegments())
+        );
+        Assertions.assertEquals(3, appenderator2.getRowCount(IDENTIFIERS.get(0)));
+        Assertions.assertEquals(1, appenderator2.getRowCount(IDENTIFIERS.get(2)));
+      }
+    }
+  }
+
+  @Test
+  public void testFailureOfOneOfSeveralHydrants() throws Exception
+  {
+    final AtomicInteger numPersists = new AtomicInteger();
+    final RuntimeException failure = new RuntimeException("test");
+    try (
+        final StreamAppenderatorTester tester =
+            new StreamAppenderatorTester.Builder().maxRowsInMemory(100)
+                                                  .basePersistDirectory(temporaryFolder.newFolder())
+                                                  .beforePersist(
+                                                      () -> {
+                                                        if (numPersists.incrementAndGet() == 2) {
+                                                          throw failure;
+                                                        }
+                                                      }
+                                                  )
+                                                  .build()) {
+      final Appenderator appenderator = tester.getAppenderator();
+      appenderator.startJob();
+      for (SegmentIdWithShardSpec identifier : IDENTIFIERS) {
+        appenderator.add(
+            identifier,
+            ir(identifier.getInterval().getStart().toString(), "foo", 1),
+            Committers.nilSupplier()
+        );
+      }
+      final ExecutionException e = Assertions.assertThrows(
+          ExecutionException.class,
+          () -> appenderator.persistAll(Committers.nil()).get()
+      );
+      Assertions.assertSame(failure, e.getCause());
+      appenderator.close();
+
+      // Nothing was committed, so a new task does not use the hydrants that were persisted.
+      try (
+          final StreamAppenderatorTester tester2 =
+              new StreamAppenderatorTester.Builder()
+                  .maxRowsInMemory(100)
+                  .basePersistDirectory(tester.getTuningConfig().getBasePersistDirectory())
+                  .build()) {
+        Assertions.assertNull(tester2.getAppenderator().startJob());
+        Assertions.assertEquals(List.of(), tester2.getAppenderator().getSegments());
+      }
+    }
+  }
+
+  private static void assertHelperThreadsHaveNoLoggingContext() throws Exception
+  {
+    final HelperThreadPool pool = HelperThreadPool.getInstance();
+    // Each task waits for the others, so that all helper threads get one.
+    final CyclicBarrier barrier = new CyclicBarrier(pool.getNumThreads() + 1);
+    final List<HelperThreadPool.Task<String>> tasks = new ArrayList<>();
+    for (int i = 0; i < pool.getNumThreads(); i++) {
+      tasks.add(
+          pool.submit(
+              () -> {
+                await(barrier);
+                return ThreadContext.get("testPersist");
+              }
+          )
+      );
+    }
+    await(barrier);
+    for (HelperThreadPool.Task<String> task : tasks) {
+      Assertions.assertNull(task.get());
+    }
+  }
+
+  @Test
+  public void testMaxConcurrentPersists()
+  {
+    final DataSchema schema =
+        DataSchema.builder()
+                  .withDataSource("foo")
+                  .withTimestamp(new TimestampSpec("ts", "auto", null))
+                  .withDimensions(new StringDimensionSchema("dim"), AutoTypeColumnSchema.of("json"))
+                  .withAggregators(new CountAggregatorFactory("count"), new LongSumAggregatorFactory("met", "met"))
+                  .withGranularity(new UniformGranularitySpec(Granularities.DAY, Granularities.NONE, null))
+                  .build();
+    try (
+        IncrementalIndex index = makeIndex(schema);
+        IncrementalIndex indexWith96Fields = makeIndex(schema);
+        IncrementalIndex indexWith600Fields = makeIndex(schema)
+    ) {
+      addRowWithFields(indexWith96Fields, 96);
+      addRowWithFields(indexWith600Fields, 600);
+
+      Assertions.assertEquals(100, StreamAppenderator.getMaxConcurrentPersists(schema, List.of(index)));
+      Assertions.assertEquals(
+          5,
+          StreamAppenderator.getMaxConcurrentPersists(schema, List.of(index, indexWith96Fields, index))
+      );
+      Assertions.assertEquals(1, StreamAppenderator.getMaxConcurrentPersists(schema, List.of(indexWith600Fields)));
+
+      final AggregateProjectionSpec projection =
+          AggregateProjectionSpec.builder("projection").groupingColumns(new StringDimensionSchema("dim")).build();
+      Assertions.assertEquals(
+          4,
+          StreamAppenderator.getMaxConcurrentPersists(
+              DataSchema.builder(schema).withProjections(List.of(projection)).build(),
+              List.of(indexWith96Fields)
+          )
+      );
+
+      final DataSchema clusteredSchema =
+          DataSchema.builder()
+                    .withDataSource("foo")
+                    .withTimestamp(new TimestampSpec("ts", "auto", null))
+                    .withBaseTable(
+                        ClusteredValueGroupsBaseTableProjectionSpec
+                            .builder()
+                            .columns(new StringDimensionSchema("dim"), new LongDimensionSchema("__time"))
+                            .clusteringColumns("dim")
+                            .build()
+                    )
+                    .build();
+      Assertions.assertEquals(1, StreamAppenderator.getMaxConcurrentPersists(clusteredSchema, List.of(index)));
+    }
+  }
+
+  private static IncrementalIndex makeIndex(DataSchema schema)
+  {
+    return new OnheapIncrementalIndex.Builder()
+        .setIndexSchema(
+            IncrementalIndexSchema.builder()
+                                  .withDimensionsSpec(schema.getDimensionsSpec())
+                                  .withMetrics(schema.getAggregators())
+                                  .build()
+        )
+        .setMaxRowCount(10)
+        .build();
+  }
+
+  private static void addRowWithFields(IncrementalIndex index, int numFields)
+  {
+    final Map<String, Object> json = new HashMap<>();
+    for (int i = 0; i < numFields; i++) {
+      json.put("field" + i, i);
+    }
+    index.add(new MapBasedInputRow(DateTimes.of("2000"), List.of("dim", "json"), Map.of("dim", "a", "json", json)));
+  }
+
+  private static void await(CyclicBarrier barrier)
+  {
+    try {
+      barrier.await(30, TimeUnit.SECONDS);
+    }
+    catch (Exception e) {
+      throw new RuntimeException(e);
     }
   }
 
