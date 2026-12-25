@@ -19,6 +19,7 @@
 
 package org.apache.druid.segment;
 
+import com.google.common.collect.Lists;
 import org.apache.druid.data.input.impl.DimensionSchema;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.segment.column.StringDictionaryEncodedColumnFormat;
@@ -28,6 +29,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 
 /**
  * Unit tests for {@link StringDimensionIndexer}.
@@ -219,6 +221,34 @@ public class StringDimensionIndexerTest extends InitializedNullHandlingTest
 
     format = (StringDictionaryEncodedColumnFormat) indexer.getFormat();
     Assertions.assertTrue(format.toColumnCapabilities().hasNulls().isTrue());
+  }
+
+  @Test
+  public void testAddValuesAfterSortingDictionary()
+  {
+    final StringDimensionIndexer indexer = new StringDimensionIndexer(
+        DimensionSchema.MultiValueHandling.SORTED_ARRAY,
+        true,
+        false
+    );
+    indexer.processRowValsToUnsortedEncodedKeyComponent("b", false);
+    final SortedDimensionDictionary<String> dictionary = indexer.sortedLookup();
+    Assertions.assertEquals(List.of("b"), Lists.newArrayList(indexer.getSortedIndexedValues()));
+    indexer.processRowValsToUnsortedEncodedKeyComponent("b", false);
+    Assertions.assertSame(dictionary, indexer.sortedLookup());
+
+    indexer.processRowValsToUnsortedEncodedKeyComponent("a", false);
+    Assertions.assertEquals(2, indexer.sortedLookup().size());
+    Assertions.assertEquals(List.of("a", "b"), Lists.newArrayList(indexer.getSortedIndexedValues()));
+
+    // A thread that started to sort the dictionary before a value was added can store its result after that.
+    indexer.sortedLookup = dictionary;
+    Assertions.assertEquals(List.of("a", "b"), Lists.newArrayList(indexer.getSortedIndexedValues()));
+
+    indexer.setSparseIndexed();
+    Assertions.assertEquals(Arrays.asList(null, "a", "b"), Lists.newArrayList(indexer.getSortedIndexedValues()));
+    Assertions.assertEquals(3, indexer.sortedLookup().size());
+    Assertions.assertEquals(1, dictionary.size());
   }
 
   private long verifyEncodedValues(

@@ -972,7 +972,7 @@ public abstract class IncrementalIndex implements IncrementalIndexRowSelector, C
     return makeColumnSelectorFactory(virtualColumns, in, agg);
   }
 
-  protected final Comparator<IncrementalIndexRow> dimsComparator()
+  protected final IncrementalIndexRowComparator dimsComparator()
   {
     return new IncrementalIndexRowComparator(timePosition, dimensionDescsList);
   }
@@ -1241,6 +1241,14 @@ public abstract class IncrementalIndex implements IncrementalIndexRowSelector, C
     {
       this.timePosition = timePosition;
       this.dimensionDescs = dimDescs;
+    }
+
+    /**
+     * Sorts the rows in this order. Rows that are equal keep their order.
+     */
+    public void sort(IncrementalIndexRow[] rows)
+    {
+      new IncrementalIndexRowSorter(this, timePosition, dimensionDescs, rows).sort();
     }
 
     @Override
