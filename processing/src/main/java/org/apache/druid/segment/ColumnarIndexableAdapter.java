@@ -48,6 +48,16 @@ public interface ColumnarIndexableAdapter extends IndexableAdapter
   ColumnValueSelector<?> makeColumnSelector(String columnName, ReadableOffset rowOffset, Closer closer);
 
   /**
+   * Whether the values of a row are close to each other in memory, but those of a column are not.
+   * Then it is much faster to read many columns of a few rows at a time than one column after the other.
+   * String dimensions are an exception, they are always read one after the other.
+   */
+  default boolean isRowBased()
+  {
+    return false;
+  }
+
+  /**
    * Same rows as {@link #getRows()}, to find out how the rows of several adapters are merged.
    * The values of the metrics are not used, so they can be null,
    * and implementations should only read a dimension when rows are compared by it.

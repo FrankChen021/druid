@@ -192,6 +192,12 @@ public class IncrementalIndexAdapter implements ColumnarIndexableAdapter
   }
 
   @Override
+  public boolean isRowBased()
+  {
+    return true;
+  }
+
+  @Override
   public int getNumRows()
   {
     // index.numRows() can be different from the number of rows that were read, for example if the index was closed.

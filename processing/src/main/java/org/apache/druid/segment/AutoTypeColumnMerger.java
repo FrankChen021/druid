@@ -83,6 +83,7 @@ public class AutoTypeColumnMerger implements DimensionMergerV9
   private final ProgressIndicator progress;
   private final Closer closer;
   private NestedCommonFormatColumnSerializer serializer;
+  private int cardinality = 0;
 
   private ColumnType logicalType;
   @Nullable
@@ -325,6 +326,7 @@ public class AutoTypeColumnMerger implements DimensionMergerV9
         doubleCardinality = doubleIterator.getCardinality();
         arrayCardinality = arrayIterator.getCardinality();
       }
+      cardinality = stringCardinality + longCardinality + doubleCardinality + arrayCardinality;
       // open main serializer after dictionaries have been serialized. we can't do this earlier since we don't know
       // dictionary cardinalities until after merging them, and we need to know that to configure compression and such
       // which depend on knowing the highest value
@@ -406,6 +408,14 @@ public class AutoTypeColumnMerger implements DimensionMergerV9
                      .setHasMultipleValues(false)
                      .addSerde(partSerde);
     return descriptorBuilder.build();
+  }
+
+  /**
+   * Number of values of the dictionaries. Must be called after {@link #writeMergedValueDictionary}.
+   */
+  int getCardinality()
+  {
+    return cardinality;
   }
 
   /**

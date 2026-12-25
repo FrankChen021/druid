@@ -59,6 +59,14 @@ public class ColumnTaskRunner
   }
 
   /**
+   * Maximum number of tasks that run at the same time, including one on the calling thread.
+   */
+  int getMaxThreads()
+  {
+    return helperThreadPool.getNumThreads() + 1;
+  }
+
+  /**
    * Runs all tasks, and starts them in the given order. No task runs any more when this method returns or throws.
    */
   public void run(List<ColumnTask> tasks) throws IOException
@@ -73,7 +81,7 @@ public class ColumnTaskRunner
   {
     final AtomicInteger nextTask = new AtomicInteger();
     final Queue<HelperThreadPool.Task<?>> helperTasks = new ConcurrentLinkedQueue<>();
-    final int numThreads = Math.min(helperThreadPool.getNumThreads() + 1, Math.min(maxConcurrentTasks, tasks.size()));
+    final int numThreads = Math.min(getMaxThreads(), Math.min(maxConcurrentTasks, tasks.size()));
     try {
       // The calling thread is one of them.
       for (int i = 1; i < numThreads; i++) {

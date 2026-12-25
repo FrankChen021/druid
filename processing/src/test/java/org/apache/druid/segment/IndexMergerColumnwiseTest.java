@@ -61,6 +61,7 @@ import javax.annotation.Nullable;
 import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
+import java.nio.channels.ClosedByInterruptException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -85,6 +86,14 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
 {
   private static final int NUM_RANDOM_TESTS = 40;
   private static final HelperThreadPool HELPER_THREAD_POOL = new HelperThreadPool(4);
+  /**
+   * The number of threads determines how many columns of an in-memory index are written together.
+   */
+  private static final List<HelperThreadPool> HELPER_THREAD_POOLS = List.of(
+      new HelperThreadPool(0),
+      new HelperThreadPool(1),
+      HELPER_THREAD_POOL
+  );
   private static final IndexIO INDEX_IO = TestHelper.getTestIndexIO();
   private static final IndexSpec INDEX_SPEC = IndexSpec.getDefault();
   private static final AggregatorFactory[] AGGREGATORS = {
@@ -99,10 +108,11 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
   public void testSameFilesAsRowByRowV9() throws IOException
   {
     for (int seed = 0; seed < NUM_RANDOM_TESTS; seed++) {
+      final HelperThreadPool helperThreadPool = HELPER_THREAD_POOLS.get(seed / 3 % HELPER_THREAD_POOLS.size());
       assertSameFilesAsRowByRow(
           seed,
-          new TestMergerV9(true, HELPER_THREAD_POOL, writeOutMediumFactory(seed)),
-          new TestMergerV9(false, HELPER_THREAD_POOL, writeOutMediumFactory(seed))
+          new TestMergerV9(true, helperThreadPool, writeOutMediumFactory(seed)),
+          new TestMergerV9(false, helperThreadPool, writeOutMediumFactory(seed))
       );
     }
   }
@@ -305,26 +315,28 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
         "bitmaps of dim2", 50,
         "row order of adapter 1", 0
     );
-    for (Map.Entry<String, Integer> failingRead : failingReads.entrySet()) {
-      final RuntimeException failure = new RuntimeException(failingRead.getKey());
-      final List<IndexableAdapter> adapters = makeAdapters(
-          (name, position) -> {
-            if (failingRead.getKey().equals(name) && failingRead.getValue() == position) {
-              throw failure;
+    for (HelperThreadPool helperThreadPool : HELPER_THREAD_POOLS) {
+      for (Map.Entry<String, Integer> failingRead : failingReads.entrySet()) {
+        final RuntimeException failure = new RuntimeException(failingRead.getKey());
+        final List<IndexableAdapter> adapters = makeAdapters(
+            (name, position) -> {
+              if (failingRead.getKey().equals(name) && failingRead.getValue() == position) {
+                throw failure;
+              }
             }
-          }
-      );
-      final File outDir = temporaryFolder.newFolder();
-      final RuntimeException e = Assertions.assertThrows(
-          RuntimeException.class,
-          () -> merge(
-              new TestMergerV9(true, HELPER_THREAD_POOL, TmpFileSegmentWriteOutMediumFactory.instance()),
-              adapters,
-              outDir
-          )
-      );
-      Assertions.assertSame(failure, e);
-      assertNothingLeft(outDir, adapters);
+        );
+        final File outDir = temporaryFolder.newFolder();
+        final RuntimeException e = Assertions.assertThrows(
+            RuntimeException.class,
+            () -> merge(
+                new TestMergerV9(true, helperThreadPool, TmpFileSegmentWriteOutMediumFactory.instance()),
+                adapters,
+                outDir
+            )
+        );
+        Assertions.assertSame(failure, e);
+        assertNothingLeft(outDir, adapters);
+      }
     }
   }
 
@@ -332,25 +344,31 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
   public void testInterrupt() throws IOException
   {
     final Thread callingThread = Thread.currentThread();
-    final List<IndexableAdapter> adapters = makeAdapters(
-        (columnName, row) -> {
-          if ("dim2".equals(columnName) && row == 1500) {
-            callingThread.interrupt();
+    for (HelperThreadPool helperThreadPool : HELPER_THREAD_POOLS) {
+      final List<IndexableAdapter> adapters = makeAdapters(
+          (columnName, row) -> {
+            if ("dim2".equals(columnName) && row == 1500) {
+              callingThread.interrupt();
+            }
           }
-        }
-    );
-    final File outDir = temporaryFolder.newFolder();
-    final RuntimeException e = Assertions.assertThrows(
-        RuntimeException.class,
-        () -> merge(
-            new TestMergerV9(true, HELPER_THREAD_POOL, OnHeapMemorySegmentWriteOutMediumFactory.instance()),
-            adapters,
-            outDir
-        )
-    );
-    Assertions.assertTrue(Thread.interrupted());
-    Assertions.assertInstanceOf(InterruptedException.class, e.getCause());
-    assertNothingLeft(outDir, adapters);
+      );
+      final File outDir = temporaryFolder.newFolder();
+      final RuntimeException e = Assertions.assertThrows(
+          RuntimeException.class,
+          () -> merge(
+              new TestMergerV9(true, helperThreadPool, OnHeapMemorySegmentWriteOutMediumFactory.instance()),
+              adapters,
+              outDir
+          )
+      );
+      Assertions.assertTrue(Thread.interrupted());
+      // The second one is thrown if the thread was writing a file.
+      Assertions.assertTrue(
+          e.getCause() instanceof InterruptedException || e.getCause() instanceof ClosedByInterruptException,
+          () -> "cause " + e.getCause()
+      );
+      assertNothingLeft(outDir, adapters);
+    }
   }
 
   private static void assertNothingLeft(File outDir, List<IndexableAdapter> adapters) throws IOException
@@ -517,6 +535,12 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
           },
           closer
       );
+    }
+
+    @Override
+    public boolean isRowBased()
+    {
+      return delegate.isRowBased();
     }
 
     @Override
