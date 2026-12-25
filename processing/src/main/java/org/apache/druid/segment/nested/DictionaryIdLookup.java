@@ -42,7 +42,7 @@ import java.nio.ByteOrder;
 
 /**
  * Value to dictionary id lookup, backed with memory mapped dictionaries populated lazily by the supplied
- * {@link DictionaryWriter}.
+ * {@link DictionaryWriter}, or with the dictionary on the heap that is being written, see {@link #setHeapDictionary}.
  */
 public final class DictionaryIdLookup implements Closeable
 {
@@ -73,6 +73,10 @@ public final class DictionaryIdLookup implements Closeable
   private File arrayDictionaryFile = null;
   private SegmentFileMapper arrayBufferMapper = null;
   private FrontCodedIntArrayIndexed arrayDictionary = null;
+
+  @Nullable
+  private SortedValueDictionary heapDictionary = null;
+
   private final Closer closer = Closer.create();
 
   public DictionaryIdLookup(
@@ -92,6 +96,26 @@ public final class DictionaryIdLookup implements Closeable
     this.arrayDictionaryWriter = arrayDictionaryWriter;
   }
 
+  /**
+   * Looks up strings, longs and doubles in the given dictionary, instead of in memory mapped ones.
+   * This is much faster, and doesn't need temporary files.
+   *
+   * It is not used if it has strings that change when they are written, because half of a surrogate pair is missing.
+   * They can become the same string, of which readers only find one id.
+   *
+   * @param heapDictionary must have the same strings, longs and doubles as the dictionaries that are written,
+   *                       apart from null
+   */
+  public void setHeapDictionary(SortedValueDictionary heapDictionary)
+  {
+    for (String value : heapDictionary.getSortedStrings()) {
+      if (value != null && hasUnpairedSurrogate(value)) {
+        return;
+      }
+    }
+    this.heapDictionary = heapDictionary;
+  }
+
   public int[] getArrayValue(int id)
   {
     ensureArrayDictionaryLoaded();
@@ -101,26 +125,41 @@ public final class DictionaryIdLookup implements Closeable
   @Nullable
   public Object getDictionaryValue(int id)
   {
-    ensureStringDictionaryLoaded();
-    ensureLongDictionaryLoaded();
-    ensureDoubleDictionaryLoaded();
-    ensureArrayDictionaryLoaded();
     if (id < longOffset()) {
+      if (heapDictionary != null) {
+        return getHeapValue(heapDictionary.getSortedStrings(), stringDictionaryWriter, id);
+      }
+      ensureStringDictionaryLoaded();
       return StringUtils.fromUtf8Nullable(stringDictionary.get(id));
     } else if (id < doubleOffset()) {
-      return longDictionary.get(id - longOffset());
+      final int index = id - longOffset();
+      if (heapDictionary != null) {
+        return getHeapValue(heapDictionary.getSortedLongs(), longDictionaryWriter, index);
+      }
+      ensureLongDictionaryLoaded();
+      return longDictionary.get(index);
     } else if (id < arrayOffset()) {
-      return doubleDictionary.get(id - doubleOffset());
+      final int index = id - doubleOffset();
+      if (heapDictionary != null) {
+        return getHeapValue(heapDictionary.getSortedDoubles(), doubleDictionaryWriter, index);
+      }
+      ensureDoubleDictionaryLoaded();
+      return doubleDictionary.get(index);
     } else {
-      return arrayDictionary.get(id - arrayOffset());
+      return getArrayValue(id);
     }
   }
 
   public int lookupString(@Nullable String value)
   {
-    ensureStringDictionaryLoaded();
-    final byte[] bytes = StringUtils.toUtf8Nullable(value);
-    final int index = stringDictionary.indexOf(bytes == null ? null : ByteBuffer.wrap(bytes));
+    final int index;
+    if (heapDictionary != null) {
+      index = lookupHeapValue(heapDictionary.getSortedStrings(), stringDictionaryWriter, value);
+    } else {
+      ensureStringDictionaryLoaded();
+      final byte[] bytes = StringUtils.toUtf8Nullable(value);
+      index = stringDictionary.indexOf(bytes == null ? null : ByteBuffer.wrap(bytes));
+    }
     if (index < 0) {
       throw DruidException.defensive("Value not found in column[%s] string dictionary", name);
     }
@@ -129,8 +168,13 @@ public final class DictionaryIdLookup implements Closeable
 
   public int lookupLong(@Nullable Long value)
   {
-    ensureLongDictionaryLoaded();
-    final int index = longDictionary.indexOf(value);
+    final int index;
+    if (heapDictionary != null) {
+      index = lookupHeapValue(heapDictionary.getSortedLongs(), longDictionaryWriter, value);
+    } else {
+      ensureLongDictionaryLoaded();
+      index = longDictionary.indexOf(value);
+    }
     if (index < 0) {
       throw DruidException.defensive("Value not found in column[%s] long dictionary", name);
     }
@@ -139,8 +183,13 @@ public final class DictionaryIdLookup implements Closeable
 
   public int lookupDouble(@Nullable Double value)
   {
-    ensureDoubleDictionaryLoaded();
-    final int index = doubleDictionary.indexOf(value);
+    final int index;
+    if (heapDictionary != null) {
+      index = lookupHeapValue(heapDictionary.getSortedDoubles(), doubleDictionaryWriter, value);
+    } else {
+      ensureDoubleDictionaryLoaded();
+      index = doubleDictionary.indexOf(value);
+    }
     if (index < 0) {
       throw DruidException.defensive("Value not found in column[%s] double dictionary", name);
     }
@@ -187,19 +236,64 @@ public final class DictionaryIdLookup implements Closeable
     CloseableUtils.closeAndWrapExceptions(closer);
   }
 
+  /**
+   * Returns the index of the value in the written dictionary, or a negative number if it is not there.
+   */
+  private static <T> int lookupHeapValue(Indexed<T> heapValues, DictionaryWriter<T> writer, @Nullable T value)
+  {
+    final int heapIndex = heapValues.indexOf(value);
+    if (heapIndex < 0 && value != null) {
+      return heapIndex;
+    }
+    return heapIndex + getHeapOffset(heapValues, writer);
+  }
+
+  /**
+   * Returns the value with the given index in the written dictionary.
+   */
+  @Nullable
+  private static <T> T getHeapValue(Indexed<T> heapValues, DictionaryWriter<T> writer, int index)
+  {
+    final int heapIndex = index - getHeapOffset(heapValues, writer);
+    return heapIndex < 0 ? null : heapValues.get(heapIndex);
+  }
+
+  /**
+   * Returns the difference between the index of a value in the written dictionary and its index on the heap.
+   * It is 1 if only the written dictionary has a null, and -1 if only the heap has it, since null is the first value.
+   * This is also right for null itself, which has the index -1 where it is missing.
+   */
+  private static <T> int getHeapOffset(Indexed<T> heapValues, DictionaryWriter<T> writer)
+  {
+    return writer.getCardinality() - heapValues.size();
+  }
+
+  private static boolean hasUnpairedSurrogate(String value)
+  {
+    int position = 0;
+    while (position < value.length()) {
+      final int codePoint = value.codePointAt(position);
+      if (codePoint >= Character.MIN_SURROGATE && codePoint <= Character.MAX_SURROGATE) {
+        return true;
+      }
+      position += Character.charCount(codePoint);
+    }
+    return false;
+  }
+
   private int longOffset()
   {
-    return stringDictionaryWriter != null ? stringDictionaryWriter.getCardinality() : 0;
+    return getStringCardinality();
   }
 
   private int doubleOffset()
   {
-    return longOffset() + (longDictionaryWriter != null ? longDictionaryWriter.getCardinality() : 0);
+    return longOffset() + getLongCardinality();
   }
 
   private int arrayOffset()
   {
-    return doubleOffset() + (doubleDictionaryWriter != null ? doubleDictionaryWriter.getCardinality() : 0);
+    return doubleOffset() + getDoubleCardinality();
   }
 
   private void ensureStringDictionaryLoaded()
@@ -306,25 +400,21 @@ public final class DictionaryIdLookup implements Closeable
 
   public int getStringCardinality()
   {
-    ensureStringDictionaryLoaded();
-    return stringDictionary == null ? 0 : stringDictionary.size();
+    return stringDictionaryWriter == null ? 0 : stringDictionaryWriter.getCardinality();
   }
 
   public int getLongCardinality()
   {
-    ensureLongDictionaryLoaded();
-    return longDictionary == null ? 0 : longDictionary.size();
+    return longDictionaryWriter == null ? 0 : longDictionaryWriter.getCardinality();
   }
 
   public int getDoubleCardinality()
   {
-    ensureDoubleDictionaryLoaded();
-    return doubleDictionary == null ? 0 : doubleDictionary.size();
+    return doubleDictionaryWriter == null ? 0 : doubleDictionaryWriter.getCardinality();
   }
 
   public int getArrayCardinality()
   {
-    ensureArrayDictionaryLoaded();
-    return arrayDictionary == null ? 0 : arrayDictionary.size();
+    return arrayDictionaryWriter == null ? 0 : arrayDictionaryWriter.getCardinality();
   }
 }

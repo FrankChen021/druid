@@ -277,6 +277,9 @@ public class AutoTypeColumnMerger implements DimensionMergerV9
       int doubleCardinality;
       int arrayCardinality;
       if (numMergeIndex == 1) {
+        if (sortedLookup.isOnHeap()) {
+          serializer.getDictionaryIdLookup().setHeapDictionary(sortedLookup);
+        }
         serializer.serializeDictionaries(
             sortedLookup.getSortedStrings(),
             sortedLookup.getSortedLongs(),
