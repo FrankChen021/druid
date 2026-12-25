@@ -299,7 +299,9 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
         "dim2", 1500,
         "sum", 1500,
         "__time", 1500,
+        "json", 1500,
         "dictionary of dim1", 0,
+        "dictionary of json", 0,
         "bitmaps of dim2", 50,
         "row order of adapter 1", 0
     );
@@ -366,6 +368,7 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
               .anyMatch(
                   className -> className.startsWith(ColumnwiseRowMerger.class.getName())
                                || className.startsWith(DictionaryEncodedColumnMerger.class.getName())
+                               || className.startsWith(AutoTypeColumnMerger.class.getName())
               )
     );
     // These are the files that the row by row merge leaves too.
@@ -393,7 +396,7 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
   }
 
   /**
-   * Makes two adapters with the columns dim1, dim2, count and sum, and 3000 rows each.
+   * Makes two adapters with the columns dim1, dim2, json, count and sum, and 3000 rows each.
    */
   private static List<IndexableAdapter> makeAdapters(ReadListener readListener)
   {
@@ -404,7 +407,13 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
               IncrementalIndexSchema
                   .builder()
                   .withDimensionsSpec(
-                      new DimensionsSpec(List.of(new StringDimensionSchema("dim1"), new StringDimensionSchema("dim2")))
+                      new DimensionsSpec(
+                          List.of(
+                              new StringDimensionSchema("dim1"),
+                              new StringDimensionSchema("dim2"),
+                              new AutoTypeColumnSchema("json", null, null)
+                          )
+                      )
                   )
                   .withMetrics(AGGREGATORS)
                   .withRollup(false)
@@ -416,8 +425,13 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
         index.add(
             new MapBasedInputRow(
                 DateTimes.of("2025-01-01").plusSeconds(row),
-                List.of("dim1", "dim2"),
-                Map.of("dim1", "a" + row % 10, "dim2", "b" + row % (100 + i), "number", row)
+                List.of("dim1", "dim2", "json"),
+                Map.of(
+                    "dim1", "a" + row % 10,
+                    "dim2", "b" + row % (100 + i),
+                    "json", Map.of("a", "c" + row, "b", row),
+                    "number", row
+                )
             )
         );
       }
@@ -542,6 +556,7 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
     @Override
     public NestedColumnMergable getNestedColumnMergeables(String column)
     {
+      readListener.onRead("dictionary of " + column, 0);
       return delegate.getNestedColumnMergeables(column);
     }
 

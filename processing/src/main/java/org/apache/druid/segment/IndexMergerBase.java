@@ -84,14 +84,15 @@ public abstract class IndexMergerBase implements IndexMerger
 {
   /**
    * Handlers of dimensions that {@link #mergeColumns} can write independently of other columns.
-   * Their mergers must not close a {@link SegmentWriteOutMedium}, not even a child that they have made,
+   * Their mergers must not close a {@link SegmentWriteOutMedium} there, not even a child that they have made,
    * because the children of all columns can share a directory, which is deleted when the first of them is closed.
    */
   private static final Set<Class<?>> COLUMNWISE_DIMENSION_HANDLERS = ImmutableSet.of(
       StringDimensionHandler.class,
       LongDimensionHandler.class,
       FloatDimensionHandler.class,
-      DoubleDimensionHandler.class
+      DoubleDimensionHandler.class,
+      NestedCommonFormatColumnHandler.class
   );
 
   protected final ObjectMapper mapper;
@@ -636,8 +637,8 @@ public abstract class IndexMergerBase implements IndexMerger
 
   /**
    * Whether {@link #mergeColumns} can write each column independently of the others.
-   * This is the case for all metrics and for dimensions of the basic types, including spatial dimensions,
-   * if all adapters support it.
+   * This is the case for all metrics, and for dimensions of the basic types, including spatial dimensions,
+   * and of {@link AutoTypeColumnSchema}, if all adapters support it.
    */
   @VisibleForTesting
   protected boolean canMergeColumnwise(List<IndexableAdapter> adapters, Collection<DimensionHandler> handlers)
@@ -670,7 +671,7 @@ public abstract class IndexMergerBase implements IndexMerger
     long startTime = System.currentTimeMillis();
     final List<ColumnTaskRunner.ColumnTask> dictionaryTasks = new ArrayList<>();
     for (DimensionMergerV9 merger : mergers) {
-      if (merger instanceof DictionaryEncodedColumnMerger) {
+      if (merger instanceof DictionaryEncodedColumnMerger || merger instanceof AutoTypeColumnMerger) {
         dictionaryTasks.add(() -> merger.writeMergedValueDictionary(adapters));
       }
     }
@@ -726,14 +727,15 @@ public abstract class IndexMergerBase implements IndexMerger
     for (int i = 0; i < mergedDimensions.size(); i++) {
       final String dimension = mergedDimensions.get(i);
       final DimensionMergerV9 merger = mergers.get(i);
-      columnTasks.add(
-          Pair.of(
-              merger instanceof DictionaryEncodedColumnMerger
-              ? ((DictionaryEncodedColumnMerger<?>) merger).cardinality
-              : 0,
-              () -> rowMerger.writeDimension(dimension, merger)
-          )
-      );
+      final int weight;
+      if (merger instanceof DictionaryEncodedColumnMerger) {
+        weight = ((DictionaryEncodedColumnMerger<?>) merger).cardinality;
+      } else if (merger instanceof AutoTypeColumnMerger) {
+        weight = ((AutoTypeColumnMerger) merger).hasNestedFields() ? Integer.MAX_VALUE : Integer.MAX_VALUE - 1;
+      } else {
+        weight = 0;
+      }
+      columnTasks.add(Pair.of(weight, () -> rowMerger.writeDimension(dimension, merger)));
     }
     columnTasks.sort(Comparator.comparing(task -> -task.lhs));
     taskRunner.run(columnTasks.stream().map(task -> task.rhs).collect(Collectors.toList()));

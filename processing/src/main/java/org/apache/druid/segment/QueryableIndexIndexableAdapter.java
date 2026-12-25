@@ -43,6 +43,7 @@ import org.apache.druid.segment.index.semantic.DictionaryEncodedValueIndex;
 import org.apache.druid.segment.nested.NestedCommonFormatColumn;
 import org.apache.druid.segment.nested.NestedDataComplexTypeSerde;
 import org.apache.druid.segment.nested.SortedValueDictionary;
+import org.apache.druid.segment.nested.StructuredData;
 import org.apache.druid.segment.projections.ClusteredValueGroupsBaseTableSchema;
 import org.apache.druid.segment.projections.TableClusterGroupSpec;
 import org.apache.druid.segment.selector.settable.SettableColumnValueSelector;
@@ -522,7 +523,14 @@ public class QueryableIndexIndexableAdapter implements ColumnarIndexableAdapter
       offsetTimestampSelector = makeColumnSelector(ColumnHolder.TIME_COLUMN_NAME, offset, closer);
       rowDimensionSelectors = dimensionHandlers
           .stream()
-          .map(handler -> makeColumnSelector(handler.getDimensionName(), offset, closer))
+          .map(
+              handler -> {
+                final ColumnValueSelector<?> selector = makeColumnSelector(handler.getDimensionName(), offset, closer);
+                return handler instanceof NestedCommonFormatColumnHandler
+                       ? new CurrentStructuredDataSelector(selector)
+                       : selector;
+              }
+          )
           .toArray(ColumnValueSelector[]::new);
       rowPointer = new RowPointer(
           rowTimestampSelector,
@@ -595,6 +603,46 @@ public class QueryableIndexIndexableAdapter implements ColumnarIndexableAdapter
     public void close()
     {
       CloseableUtils.closeAndWrapExceptions(closer);
+    }
+
+    /**
+     * Keeps the value of the current row after it was read, because a row can be compared several times,
+     * and JSON values are expensive to read and to compare. {@link StructuredData} also keeps their hash values.
+     */
+    private class CurrentStructuredDataSelector extends ObjectColumnSelector<StructuredData>
+    {
+      private final ColumnValueSelector<?> selector;
+      private int valueOffset = -1;
+      @Nullable
+      private StructuredData value;
+
+      CurrentStructuredDataSelector(ColumnValueSelector<?> selector)
+      {
+        this.selector = selector;
+      }
+
+      @Nullable
+      @Override
+      public StructuredData getObject()
+      {
+        if (valueOffset != offset.getOffset()) {
+          value = StructuredData.wrap(selector.getObject());
+          valueOffset = offset.getOffset();
+        }
+        return value;
+      }
+
+      @Override
+      public Class<StructuredData> classOfObject()
+      {
+        return StructuredData.class;
+      }
+
+      @Override
+      public void inspectRuntimeShape(RuntimeShapeInspector inspector)
+      {
+        inspector.visit("selector", selector);
+      }
     }
   }
 

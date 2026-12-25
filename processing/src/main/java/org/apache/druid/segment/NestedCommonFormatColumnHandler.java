@@ -101,6 +101,7 @@ public class NestedCommonFormatColumnHandler implements DimensionHandler<Structu
         castTo,
         NestedCommonFormatColumnFormatSpec.getEffectiveFormatSpec(columnFormatSpec, indexSpec),
         segmentWriteOutMedium,
+        progress,
         segmentBaseDir,
         closer
     );

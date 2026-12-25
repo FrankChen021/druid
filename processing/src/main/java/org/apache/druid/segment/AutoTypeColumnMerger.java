@@ -20,6 +20,7 @@
 package org.apache.druid.segment;
 
 import com.google.common.base.Preconditions;
+import com.google.common.collect.Iterables;
 import com.google.common.collect.Iterators;
 import com.google.common.collect.PeekingIterator;
 import org.apache.druid.error.DruidException;
@@ -79,6 +80,7 @@ public class AutoTypeColumnMerger implements DimensionMergerV9
   private final String name;
   private final String outputName;
   private final SegmentWriteOutMedium segmentWriteOutMedium;
+  private final ProgressIndicator progress;
   private final Closer closer;
   private NestedCommonFormatColumnSerializer serializer;
 
@@ -100,6 +102,7 @@ public class AutoTypeColumnMerger implements DimensionMergerV9
    * @param castToType            optional mechanism to enforce that all values are a specific type
    * @param columnFormatSpec      column level storage options such as compression format and bitmap type
    * @param segmentWriteOutMedium temporary storage location to stage segment outputs before finalizing into the segment
+   * @param progress              called for each value of the dictionaries
    * @param closer                resource closer if this merger needs to attach any closables that should be cleaned up
    *                              when the segment is finished writing
    */
@@ -109,6 +112,7 @@ public class AutoTypeColumnMerger implements DimensionMergerV9
       @Nullable ColumnType castToType,
       NestedCommonFormatColumnFormatSpec columnFormatSpec,
       SegmentWriteOutMedium segmentWriteOutMedium,
+      ProgressIndicator progress,
       File segmentBaseDir,
       Closer closer
   )
@@ -119,6 +123,7 @@ public class AutoTypeColumnMerger implements DimensionMergerV9
     this.castToType = castToType;
     this.columnFormatSpec = columnFormatSpec;
     this.segmentWriteOutMedium = segmentWriteOutMedium;
+    this.progress = progress;
     this.segmentBaseDir = segmentBaseDir;
     this.closer = closer;
   }
@@ -278,12 +283,14 @@ public class AutoTypeColumnMerger implements DimensionMergerV9
       int arrayCardinality;
       if (numMergeIndex == 1) {
         serializer.serializeDictionaries(
-            sortedLookup.getSortedStrings(),
-            sortedLookup.getSortedLongs(),
-            sortedLookup.getSortedDoubles(),
-            () -> new ArrayDictionaryMergingIterator(
-                sortedArrayLookups,
-                serializer.getDictionaryIdLookup()
+            withProgress(sortedLookup.getSortedStrings()),
+            withProgress(sortedLookup.getSortedLongs()),
+            withProgress(sortedLookup.getSortedDoubles()),
+            withProgress(
+                () -> new ArrayDictionaryMergingIterator(
+                    sortedArrayLookups,
+                    serializer.getDictionaryIdLookup()
+                )
             )
         );
         stringCardinality = sortedLookup.getStringCardinality();
@@ -308,10 +315,10 @@ public class AutoTypeColumnMerger implements DimensionMergerV9
             serializer.getDictionaryIdLookup()
         );
         serializer.serializeDictionaries(
-            () -> stringIterator,
-            () -> longIterator,
-            () -> doubleIterator,
-            () -> arrayIterator
+            withProgress(() -> stringIterator),
+            withProgress(() -> longIterator),
+            withProgress(() -> doubleIterator),
+            withProgress(() -> arrayIterator)
         );
         stringCardinality = stringIterator.getCardinality();
         longCardinality = longIterator.getCardinality();
@@ -337,6 +344,17 @@ public class AutoTypeColumnMerger implements DimensionMergerV9
       log.error(ioe, "Failed to merge dictionary for column [%s]", name);
       throw ioe;
     }
+  }
+
+  private <T> Iterable<T> withProgress(Iterable<T> values)
+  {
+    return Iterables.transform(
+        values,
+        value -> {
+          progress.progress();
+          return value;
+        }
+    );
   }
 
   @Override
@@ -388,6 +406,15 @@ public class AutoTypeColumnMerger implements DimensionMergerV9
                      .setHasMultipleValues(false)
                      .addSerde(partSerde);
     return descriptorBuilder.build();
+  }
+
+  /**
+   * Whether the values are split into fields, each of which is written like a column of its own.
+   * Must be called after {@link #writeMergedValueDictionary}.
+   */
+  boolean hasNestedFields()
+  {
+    return ColumnType.NESTED_DATA.equals(logicalType);
   }
 
   protected DictionaryIdLookup getIdLookup()
