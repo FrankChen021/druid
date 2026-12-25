@@ -168,10 +168,16 @@ class ColumnwiseRowMerger
   }
 
   /**
-   * Writes one column. After the constructor, it is only used by the thread that writes the column.
+   * Writes one column. These methods are all called by the same thread, but not by the one that made the object.
    */
   abstract static class ColumnWriter
   {
+    /**
+     * Null before {@link #open} and after {@link #finish}, and if the column has only nulls, which are not written.
+     */
+    @Nullable
+    ColumnReader reader;
+
     /**
      * @param closer for resources that must be released after the last row
      */
@@ -187,13 +193,14 @@ class ColumnwiseRowMerger
      */
     void finish() throws IOException
     {
+      // It can hold all values of the column, but this object is referenced until all columns are written.
+      reader = null;
     }
   }
 
   class TimeWriter extends ColumnWriter
   {
     private final GenericColumnSerializer serializer;
-    private ColumnReader reader;
     private long minTime = Long.MAX_VALUE;
     private long maxTime = Long.MIN_VALUE;
 
@@ -222,6 +229,9 @@ class ColumnwiseRowMerger
       }
     }
 
+    /**
+     * The minimum and the maximum timestamp can be read by the calling thread when all columns are written.
+     */
     long getMinTime()
     {
       return minTime;
@@ -237,7 +247,6 @@ class ColumnwiseRowMerger
   {
     private final String dimension;
     private final DimensionMergerV9 merger;
-    private ColumnReader reader;
 
     DimensionWriter(String dimension, DimensionMergerV9 merger)
     {
@@ -270,6 +279,7 @@ class ColumnwiseRowMerger
     @Override
     void finish() throws IOException
     {
+      super.finish();
       merger.writeIndexes(rowNumConversions);
     }
   }
@@ -279,8 +289,12 @@ class ColumnwiseRowMerger
     private final String metric;
     private final GenericColumnSerializer serializer;
     @Nullable
-    private final AggregateCombiner<?> combiner;
-    private ColumnReader reader;
+    private final AggregatorFactory rollupAggregator;
+    @Nullable
+    private AggregateCombiner<?> combiner;
+    /**
+     * Whether the combiner has the value of the current merged row, which can continue in the next block.
+     */
     private boolean combined = false;
 
     /**
@@ -290,13 +304,14 @@ class ColumnwiseRowMerger
     {
       this.metric = metric;
       this.serializer = serializer;
-      this.combiner = rollupAggregator == null ? null : rollupAggregator.makeNullableAggregateCombiner();
+      this.rollupAggregator = rollupAggregator;
     }
 
     @Override
     void open(Closer closer)
     {
       reader = new ColumnReader(metric, metricNames, closer);
+      combiner = rollupAggregator == null ? null : rollupAggregator.makeNullableAggregateCombiner();
     }
 
     @Override
@@ -327,6 +342,13 @@ class ColumnwiseRowMerger
           combined = false;
         }
       }
+    }
+
+    @Override
+    void finish() throws IOException
+    {
+      super.finish();
+      combiner = null;
     }
   }
 

@@ -19,6 +19,7 @@
 
 package org.apache.druid.segment;
 
+import com.google.common.util.concurrent.Uninterruptibles;
 import com.google.errorprone.annotations.MustBeClosed;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.ints.IntIterator;
@@ -61,9 +62,11 @@ import javax.annotation.Nullable;
 import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.nio.channels.ClosedByInterruptException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -85,12 +88,13 @@ import java.util.stream.Stream;
 public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
 {
   private static final int NUM_RANDOM_TESTS = 40;
+  private static final HelperThreadPool NO_HELPER_THREADS = new HelperThreadPool(0);
   private static final HelperThreadPool HELPER_THREAD_POOL = new HelperThreadPool(4);
   /**
    * The number of threads determines how many columns of an in-memory index are written together.
    */
   private static final List<HelperThreadPool> HELPER_THREAD_POOLS = List.of(
-      new HelperThreadPool(0),
+      NO_HELPER_THREADS,
       new HelperThreadPool(1),
       HELPER_THREAD_POOL
   );
@@ -104,6 +108,8 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
   @RegisterExtension
   public final TemporaryFolderExtension temporaryFolder = TemporaryFolderExtension.testCaseScoped();
 
+  private int numRolledUpRows = 0;
+
   @Test
   public void testSameFilesAsRowByRowV9() throws IOException
   {
@@ -115,6 +121,7 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
           new TestMergerV9(false, helperThreadPool, writeOutMediumFactory(seed))
       );
     }
+    assertManyRowsRolledUp();
   }
 
   @Test
@@ -127,6 +134,13 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
           new TestMergerV10(false, writeOutMediumFactory(seed))
       );
     }
+    assertManyRowsRolledUp();
+  }
+
+  private void assertManyRowsRolledUp()
+  {
+    // So many that some of them must be in another block of rows than the first row with the same dimensions.
+    Assertions.assertTrue(numRolledUpRows > 1000, "rolled up rows: " + numRolledUpRows);
   }
 
   private static SegmentWriteOutMediumFactory writeOutMediumFactory(int seed)
@@ -193,6 +207,7 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
         assertSameFiles(expected, actual, seed);
         try (QueryableIndex merged = INDEX_IO.loadIndex(actual)) {
           assertBitmapsMatchValues(merged);
+          numRolledUpRows += adapters.stream().mapToInt(IndexableAdapter::getNumRows).sum() - merged.getNumRows();
         }
       }
     }
@@ -293,12 +308,57 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
     final List<IndexableAdapter> adapters = makeAdapters(
         (columnName, row) -> threads.add(Thread.currentThread())
     );
-    final HelperThreadPool noHelpers = new HelperThreadPool(0);
     final SegmentWriteOutMediumFactory writeOutMediumFactory = TmpFileSegmentWriteOutMediumFactory.instance();
-    final File expected = merge(new TestMergerV9(false, noHelpers, writeOutMediumFactory), adapters);
-    final File actual = merge(new TestMergerV9(true, noHelpers, writeOutMediumFactory), adapters);
+    final File expected = merge(new TestMergerV9(false, NO_HELPER_THREADS, writeOutMediumFactory), adapters);
+    final File actual = merge(new TestMergerV9(true, NO_HELPER_THREADS, writeOutMediumFactory), adapters);
     assertSameFiles(expected, actual, 0);
     Assertions.assertEquals(Collections.singleton(Thread.currentThread()), threads);
+  }
+
+  /**
+   * In an in-memory index, the values of a row are close to each other, so its columns must not be read one by one.
+   */
+  @Test
+  public void testColumnsOfInMemoryIndexesAreReadInTurns() throws IOException
+  {
+    final List<String> reads = new ArrayList<>();
+    final List<IndexableAdapter> adapters = makeAdapters((columnName, row) -> reads.add(columnName));
+    merge(new TestMergerV9(true, NO_HELPER_THREADS, TmpFileSegmentWriteOutMediumFactory.instance()), adapters);
+
+    // The values of string columns have been copied into arrays before.
+    final List<String> columns = List.of("__time", "json", "count", "sum");
+    final int lastStart = columns.stream().mapToInt(reads::indexOf).max().getAsInt();
+    final int firstEnd = columns.stream().mapToInt(reads::lastIndexOf).min().getAsInt();
+    Assertions.assertTrue(lastStart < firstEnd, "last start " + lastStart + ", first end " + firstEnd);
+  }
+
+  @Test
+  public void testValuesOfFinishedColumnsAreReleased() throws IOException
+  {
+    final List<IndexableAdapter> adapters = new ArrayList<>();
+    final List<Boolean> released = new ArrayList<>();
+    adapters.addAll(
+        makeAdapters(
+            (name, position) -> {
+              // dim2 has more values than dim1, so it is written first.
+              if ("bitmaps of dim1".equals(name) && position == 0) {
+                adapters.forEach(adapter -> released.add(isReleased(((ListeningAdapter) adapter).selectors.get("dim2"))));
+              }
+            }
+        )
+    );
+    merge(new TestMergerV9(true, NO_HELPER_THREADS, TmpFileSegmentWriteOutMediumFactory.instance()), adapters);
+    // Both adapters check the selectors of both.
+    Assertions.assertEquals(List.of(true, true, true, true), released);
+  }
+
+  private static boolean isReleased(WeakReference<?> reference)
+  {
+    for (int i = 0; i < 100 && reference.get() != null; i++) {
+      System.gc();
+      Uninterruptibles.sleepUninterruptibly(Duration.ofMillis(10));
+    }
+    return reference.get() == null;
   }
 
   @Test
@@ -345,9 +405,12 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
   {
     final Thread callingThread = Thread.currentThread();
     for (HelperThreadPool helperThreadPool : HELPER_THREAD_POOLS) {
+      final AtomicInteger numReadsAfterInterrupt = new AtomicInteger();
       final List<IndexableAdapter> adapters = makeAdapters(
           (columnName, row) -> {
-            if ("dim2".equals(columnName) && row == 1500) {
+            if (callingThread.isInterrupted()) {
+              numReadsAfterInterrupt.incrementAndGet();
+            } else if ("dim2".equals(columnName) && row == 1500) {
               callingThread.interrupt();
             }
           }
@@ -367,6 +430,10 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
           e.getCause() instanceof InterruptedException || e.getCause() instanceof ClosedByInterruptException,
           () -> "cause " + e.getCause()
       );
+      if (helperThreadPool == NO_HELPER_THREADS) {
+        // Only the current block of rows is completed.
+        Assertions.assertTrue(numReadsAfterInterrupt.get() < 64, "reads: " + numReadsAfterInterrupt);
+      }
       assertNothingLeft(outDir, adapters);
     }
   }
@@ -482,6 +549,7 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
     private final ColumnarIndexableAdapter delegate;
     private final ReadListener readListener;
     private final AtomicInteger numOpenResources = new AtomicInteger();
+    private final Map<String, WeakReference<ColumnValueSelector<?>>> selectors = new ConcurrentHashMap<>();
 
     ListeningAdapter(String adapterName, ColumnarIndexableAdapter delegate, ReadListener readListener)
     {
@@ -516,7 +584,7 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
     {
       numOpenResources.incrementAndGet();
       closer.register(numOpenResources::decrementAndGet);
-      return delegate.makeColumnSelector(
+      final ColumnValueSelector<?> selector = delegate.makeColumnSelector(
           columnName,
           new ReadableOffset()
           {
@@ -535,6 +603,8 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
           },
           closer
       );
+      selectors.put(columnName, new WeakReference<>(selector));
+      return selector;
     }
 
     @Override

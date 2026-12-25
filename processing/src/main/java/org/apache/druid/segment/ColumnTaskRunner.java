@@ -32,7 +32,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Runs the tasks of a persist or merge, on the calling thread and on helper threads.
- * Each task writes one column, or one of several in-memory indexes.
+ * Each task writes a few columns, or one of several in-memory indexes.
  *
  * If a task fails or the calling thread is interrupted, the other tasks stop at their next {@link #checkStopped()},
  * and the first failure is thrown to the caller.

@@ -24,7 +24,7 @@ import org.apache.druid.segment.data.ReadableOffset;
 
 /**
  * An {@link IndexableAdapter} whose columns can be read independently of each other,
- * so that {@link IndexMerger} can write each column of the merged segment on its own, on several threads.
+ * so that {@link IndexMerger} can write the columns of the merged segment on several threads.
  *
  * Different columns can be read by different threads at the same time, through {@link #makeColumnSelector},
  * {@link #getDimValueLookup} and {@link #getBitmapValues}. One column is never read by two threads at the same time.

@@ -61,6 +61,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -71,6 +72,10 @@ import java.util.stream.Collectors;
 class RandomIncrementalIndexes
 {
   private static final DateTime START = DateTimes.of("2025-01-01");
+  /**
+   * There are at most 27 different combinations of values if each column has two values and null.
+   */
+  private static final Set<String> DIMENSIONS_FOR_FEW_DISTINCT_ROWS = Set.of("single", "long", "autoString");
 
   final Random random;
   final boolean rollup;
@@ -80,15 +85,19 @@ class RandomIncrementalIndexes
   final List<IncrementalIndex> indexes = new ArrayList<>();
 
   private final boolean sortByTime;
+  private final boolean fewDistinctRows;
 
   RandomIncrementalIndexes(long seed)
   {
     AggregatorsModule.registerComplexMetricsAndSerde();
     BuiltInTypesModule.registerHandlersAndSerde();
-    random = new Random(seed);
+    // The first value of a Random is almost the same for all small seeds.
+    random = new Random(new Random(seed).nextLong());
     rollup = random.nextBoolean();
     sortByTime = random.nextInt(4) > 0;
     useProjection = random.nextInt(3) == 0;
+    // If rows are not sorted by time first, a merge of indexes with different columns doesn't roll up all of them.
+    fewDistinctRows = sortByTime && random.nextInt(3) == 0;
     indexSpec = makeIndexSpec();
 
     final List<AggregatorFactory> allAggregators = new ArrayList<>(
@@ -113,7 +122,10 @@ class RandomIncrementalIndexes
       indexes.add(makeIndex(dimensions, indexAggregators));
       if (!sameSchema) {
         dimensions = makeDimensions();
-        indexAggregators = Arrays.copyOf(aggregators, random.nextInt(aggregators.length + 1));
+        // Rows can't be combined if one of them has no count.
+        indexAggregators = fewDistinctRows
+                           ? aggregators
+                           : Arrays.copyOf(aggregators, random.nextInt(aggregators.length + 1));
       }
     }
   }
@@ -188,6 +200,9 @@ class RandomIncrementalIndexes
           )
       );
     }
+    if (fewDistinctRows) {
+      otherDimensions.removeIf(dimension -> !DIMENSIONS_FOR_FEW_DISTINCT_ROWS.contains(dimension.getName()));
+    }
     if (random.nextInt(4) == 0) {
       Collections.shuffle(otherDimensions, random);
     }
@@ -233,9 +248,9 @@ class RandomIncrementalIndexes
         .setMaxRowCount(100_000)
         .build();
 
-    final int numRows = 1 + random.nextInt(random.nextInt(8) == 0 ? 3000 : 200);
+    final int numRows = 1 + random.nextInt(random.nextInt(8) == 0 ? 3000 : fewDistinctRows ? 1000 : 200);
     final int numTimestamps = 1 + random.nextInt(5);
-    final int cardinality = 1 + random.nextInt(8);
+    final int cardinality = 1 + random.nextInt(fewDistinctRows ? 2 : 8);
     for (int i = 0; i < numRows; i++) {
       final DateTime timestamp = START.plusMinutes(random.nextInt(numTimestamps));
       final Map<String, Object> event = new HashMap<>();

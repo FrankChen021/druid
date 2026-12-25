@@ -413,6 +413,9 @@ public class IncrementalIndexAdapter implements ColumnarIndexableAdapter
     @Nullable
     private final SortedStringColumn stringColumn;
     private final DimensionIndexer indexer;
+    /**
+     * Volatile because all threads that read rows can set it.
+     */
     private volatile boolean hasMissingValues = false;
 
     public DimensionAccessor(IncrementalIndex.DimensionDesc dimensionDesc, List<IncrementalIndexRow> rows)

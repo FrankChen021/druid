@@ -663,8 +663,8 @@ public abstract class IndexMergerBase implements IndexMerger
       final @Nullable AggregatorFactory[] rollupMetricAggs,
       final Map<String, DimensionHandler> handlers,
       final List<DimensionMergerV9> mergers,
-      final GenericColumnSerializer timeWriter,
-      final List<GenericColumnSerializer> metricWriters,
+      final GenericColumnSerializer timeSerializer,
+      final List<GenericColumnSerializer> metricSerializers,
       final Map<String, ColumnFormat> metricFormats,
       final ColumnTaskRunner taskRunner
   ) throws IOException
@@ -705,7 +705,7 @@ public abstract class IndexMergerBase implements IndexMerger
     startTime = System.currentTimeMillis();
     final List<Pair<Long, List<ColumnwiseRowMerger.ColumnWriter>>> groups = new ArrayList<>();
     final List<Pair<Long, ColumnwiseRowMerger.ColumnWriter>> columnsToGroup = new ArrayList<>();
-    final ColumnwiseRowMerger.TimeWriter time = rowMerger.new TimeWriter(timeWriter);
+    final ColumnwiseRowMerger.TimeWriter time = rowMerger.new TimeWriter(timeSerializer);
     columnsToGroup.add(Pair.of(0L, time));
     for (int i = 0; i < mergedMetrics.size(); i++) {
       final String metric = mergedMetrics.get(i);
@@ -714,7 +714,7 @@ public abstract class IndexMergerBase implements IndexMerger
               metricFormats.get(metric).getLogicalType().is(ValueType.COMPLEX) ? Long.MAX_VALUE : 0L,
               rowMerger.new MetricWriter(
                   metric,
-                  metricWriters.get(i),
+                  metricSerializers.get(i),
                   rollupMetricAggs == null ? null : rollupMetricAggs[i]
               )
           )
@@ -764,11 +764,12 @@ public abstract class IndexMergerBase implements IndexMerger
       final int maxGroups
   )
   {
-    columns.sort(Comparator.comparing(column -> -column.lhs));
-    final int numGroups = Math.min(maxGroups, columns.size());
+    final List<Pair<Long, ColumnwiseRowMerger.ColumnWriter>> sortedColumns = new ArrayList<>(columns);
+    sortedColumns.sort(Comparator.comparing(column -> -column.lhs));
+    final int numGroups = Math.min(maxGroups, sortedColumns.size());
     final List<Pair<Long, List<ColumnwiseRowMerger.ColumnWriter>>> groups = new ArrayList<>(numGroups);
-    for (int i = 0; i < columns.size(); i++) {
-      final Pair<Long, ColumnwiseRowMerger.ColumnWriter> column = columns.get(i);
+    for (int i = 0; i < sortedColumns.size(); i++) {
+      final Pair<Long, ColumnwiseRowMerger.ColumnWriter> column = sortedColumns.get(i);
       if (i < numGroups) {
         groups.add(Pair.of(column.lhs, new ArrayList<>()));
       }
