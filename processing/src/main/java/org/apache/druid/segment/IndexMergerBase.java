@@ -177,7 +177,8 @@ public abstract class IndexMergerBase implements IndexMerger
             new IncrementalIndexAdapter(
                 dataInterval,
                 index,
-                indexSpec.getBitmapSerdeFactory().getBitmapFactory()
+                indexSpec.getBitmapSerdeFactory().getBitmapFactory(),
+                new ColumnTaskRunner(getHelperThreadPool(), progress)
             )
         ),
         // if index is not rolled up, then it should be not rollup here

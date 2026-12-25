@@ -31,6 +31,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 
 public class SortedStringColumnTest
@@ -124,13 +125,17 @@ public class SortedStringColumnTest
         return super.getSortedEncodedValueFromUnsorted(unsortedId);
       }
     };
-    final SortedStringColumn column = new SortedStringColumn(indexer, values.length);
-    for (int row = 0; row < values.length; row++) {
-      final int[] ids = indexer.processRowValsToUnsortedEncodedKeyComponent(values[row], true).getComponent();
-      if (values[row] != null) {
-        column.setRow(row, ids);
-      }
+    final List<IncrementalIndexRow> rows = new ArrayList<>();
+    for (Object value : values) {
+      final int[] ids = indexer.processRowValsToUnsortedEncodedKeyComponent(value, true).getComponent();
+      // Rows can have fewer dimensions than the index.
+      final Object[] dims = value == null ? new Object[]{1L} : new Object[]{1L, ids};
+      rows.add(new IncrementalIndexRow(0, dims, List.of()));
     }
+    final SortedStringColumn column = new SortedStringColumn(indexer, 1, rows);
+    // Only the third row has no value.
+    Assertions.assertTrue(column.readRows(2, 4));
+    Assertions.assertFalse(column.readRows(0, 2));
     return column;
   }
 
