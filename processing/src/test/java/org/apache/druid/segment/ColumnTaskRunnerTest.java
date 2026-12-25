@@ -100,6 +100,28 @@ public class ColumnTaskRunnerTest
   }
 
   @Test
+  public void testMaxConcurrentTasks() throws IOException
+  {
+    for (int maxConcurrentTasks = 1; maxConcurrentTasks <= 3; maxConcurrentTasks++) {
+      final AtomicInteger numRunning = new AtomicInteger();
+      final AtomicInteger maxRunning = new AtomicInteger();
+      final CyclicBarrier barrier = new CyclicBarrier(maxConcurrentTasks);
+      runner.run(
+          Collections.nCopies(
+              12,
+              () -> {
+                maxRunning.accumulateAndGet(numRunning.incrementAndGet(), Math::max);
+                await(barrier);
+                numRunning.decrementAndGet();
+              }
+          ),
+          maxConcurrentTasks
+      );
+      Assertions.assertEquals(maxConcurrentTasks, maxRunning.get());
+    }
+  }
+
+  @Test
   public void testNoTasks() throws IOException
   {
     runner.run(Collections.emptyList());
@@ -121,13 +143,47 @@ public class ColumnTaskRunnerTest
                 },
                 () -> {
                   await(barrier);
-                  runUntilStopped(numStopped);
+                  runUntilStopped(runner, numStopped);
                 }
             )
         )
     );
     Assertions.assertSame(failure, e);
     Assertions.assertEquals(1, numStopped.get());
+  }
+
+  @Test
+  public void testFailureStopsNestedTasks()
+  {
+    final CyclicBarrier barrier = new CyclicBarrier(3);
+    final AtomicInteger numStopped = new AtomicInteger();
+    final IOException failure = new IOException("test");
+    final IOException e = Assertions.assertThrows(
+        IOException.class,
+        () -> runner.run(
+            List.of(
+                () -> {
+                  await(barrier);
+                  throw failure;
+                },
+                () -> {
+                  final ColumnTaskRunner nestedRunner =
+                      new ColumnTaskRunner(new HelperThreadPool(1), runner.getProgressIndicator());
+                  nestedRunner.run(
+                      Collections.nCopies(
+                          2,
+                          () -> {
+                            await(barrier);
+                            runUntilStopped(nestedRunner, numStopped);
+                          }
+                      )
+                  );
+                }
+            )
+        )
+    );
+    Assertions.assertSame(failure, e);
+    Assertions.assertEquals(2, numStopped.get());
   }
 
   @Test
@@ -146,7 +202,7 @@ public class ColumnTaskRunnerTest
                   if (Thread.currentThread() != callingThread) {
                     // The calling thread has no more tasks, so it waits for this one.
                     callingThread.interrupt();
-                    runUntilStopped(numStopped);
+                    runUntilStopped(runner, numStopped);
                   }
                 }
             )
@@ -226,7 +282,7 @@ public class ColumnTaskRunnerTest
     Assertions.assertEquals(Collections.singleton(Thread.currentThread()), threads);
   }
 
-  private void runUntilStopped(AtomicInteger numStopped)
+  private static void runUntilStopped(ColumnTaskRunner runner, AtomicInteger numStopped)
   {
     final long deadlineNanos = System.nanoTime() + TimeUnit.MINUTES.toNanos(1);
     while (System.nanoTime() < deadlineNanos) {

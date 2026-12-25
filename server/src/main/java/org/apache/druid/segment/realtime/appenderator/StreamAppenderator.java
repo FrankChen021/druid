@@ -58,9 +58,11 @@ import org.apache.druid.query.QueryRunner;
 import org.apache.druid.query.QuerySegmentWalker;
 import org.apache.druid.query.SegmentDescriptor;
 import org.apache.druid.segment.BaseProgressIndicator;
+import org.apache.druid.segment.ColumnTaskRunner;
 import org.apache.druid.segment.DataSegmentWithMetadata;
 import org.apache.druid.segment.IndexIO;
 import org.apache.druid.segment.IndexMerger;
+import org.apache.druid.segment.ProgressIndicator;
 import org.apache.druid.segment.QueryableIndex;
 import org.apache.druid.segment.QueryableIndexSegment;
 import org.apache.druid.segment.SchemaPayload;
@@ -84,6 +86,8 @@ import org.apache.druid.segment.realtime.sink.Sink;
 import org.apache.druid.server.coordination.DataSegmentAnnouncer;
 import org.apache.druid.timeline.DataSegment;
 import org.apache.druid.timeline.SegmentId;
+import org.apache.logging.log4j.CloseableThreadContext;
+import org.apache.logging.log4j.ThreadContext;
 import org.joda.time.Interval;
 
 import javax.annotation.Nullable;
@@ -96,6 +100,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -130,6 +135,11 @@ public class StreamAppenderator implements Appenderator
 
   private static final EmittingLogger log = new EmittingLogger(StreamAppenderator.class);
   private static final int WARN_DELAY = 1000;
+  /**
+   * Limits how many hydrants are persisted at the same time, because each column needs about 128 KiB of direct memory.
+   * Hydrants with more columns than this are persisted one after the other.
+   */
+  private static final int MAX_CONCURRENT_PERSIST_COLUMNS = 500;
   private static final String IDENTIFIER_FILE_NAME = "identifier.json";
 
   private final String myId;
@@ -700,9 +710,7 @@ public class StreamAppenderator implements Appenderator
             final long startPersistCpuNanos = HelperThreadPool.getThreadCpuTimeWithHelpers();
             try {
               setTaskThreadContext();
-              for (Pair<FireHydrant, SegmentIdWithShardSpec> pair : indexesToPersist) {
-                metrics.incrementRowOutputCount(persistHydrant(pair.lhs, pair.rhs));
-              }
+              persistHydrants(indexesToPersist);
 
               if (committer != null) {
                 log.debug(
@@ -1721,14 +1729,57 @@ public class StreamAppenderator implements Appenderator
   }
 
   /**
-   * Persists the given hydrant and returns the number of rows persisted. Must only be called in the single-threaded
-   * persistExecutor.
+   * Persists the given hydrants, several of them at the same time if helper threads are free.
+   * After a failure, the others are not persisted. Must only be called by {@link #persistExecutor}.
+   */
+  private void persistHydrants(List<Pair<FireHydrant, SegmentIdWithShardSpec>> hydrants) throws IOException
+  {
+    final ColumnTaskRunner taskRunner =
+        new ColumnTaskRunner(HelperThreadPool.getInstance(), new BaseProgressIndicator());
+    // The log messages of helper threads belong to this task too.
+    final Map<String, String> loggingContext = ThreadContext.getImmutableContext();
+    int maxColumns = 1;
+    final List<Pair<Integer, ColumnTaskRunner.ColumnTask>> tasks = new ArrayList<>();
+    for (Pair<FireHydrant, SegmentIdWithShardSpec> hydrant : hydrants) {
+      final IncrementalIndex index = hydrant.lhs.getIndex();
+      if (index != null) {
+        maxColumns = Math.max(maxColumns, index.getDimensionNames(true).size() + index.getMetricNames().size());
+      }
+      tasks.add(
+          Pair.of(
+              index == null ? 0 : index.numRows(),
+              () -> {
+                try (CloseableThreadContext.Instance ignored = CloseableThreadContext.putAll(loggingContext)) {
+                  metrics.incrementRowOutputCount(
+                      persistHydrant(hydrant.lhs, hydrant.rhs, taskRunner.getProgressIndicator())
+                  );
+                }
+              }
+          )
+      );
+    }
+    // The hydrants with the most rows come first, so that no thread is left alone with one of them at the end.
+    tasks.sort(Comparator.comparing(task -> -task.lhs));
+    taskRunner.run(
+        tasks.stream().map(task -> task.rhs).collect(Collectors.toList()),
+        Math.max(1, MAX_CONCURRENT_PERSIST_COLUMNS / maxColumns)
+    );
+  }
+
+  /**
+   * Persists the given hydrant and returns the number of rows persisted.
+   * Must only be called by {@link #persistHydrants}.
    *
    * @param indexToPersist hydrant to persist
    * @param identifier     the segment this hydrant is going to be part of
+   * @param progress       called regularly, throws an exception if the persist has to stop
    * @return the number of rows persisted
    */
-  private int persistHydrant(FireHydrant indexToPersist, SegmentIdWithShardSpec identifier)
+  private int persistHydrant(
+      FireHydrant indexToPersist,
+      SegmentIdWithShardSpec identifier,
+      ProgressIndicator progress
+  )
   {
     synchronized (indexToPersist) {
       if (indexToPersist.hasSwapped()) {
@@ -1753,6 +1804,7 @@ public class StreamAppenderator implements Appenderator
             identifier.getInterval(),
             new File(persistDir, String.valueOf(indexToPersist.getCount())),
             tuningConfig.getIndexSpecForIntermediatePersists(),
+            progress,
             tuningConfig.getSegmentWriteOutMediumFactory()
         );
 

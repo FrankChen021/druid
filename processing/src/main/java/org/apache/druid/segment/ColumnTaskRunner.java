@@ -31,14 +31,15 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Runs the tasks of a merge that each handle one column, on the calling thread and on helper threads.
+ * Runs the tasks of a persist or merge, on the calling thread and on helper threads.
+ * Each task writes one column, or one of several in-memory indexes.
  *
  * If a task fails or the calling thread is interrupted, the other tasks stop at their next {@link #checkStopped()},
  * and the first failure is thrown to the caller.
  */
-class ColumnTaskRunner
+public class ColumnTaskRunner
 {
-  interface ColumnTask
+  public interface ColumnTask
   {
     void run() throws IOException;
   }
@@ -51,7 +52,7 @@ class ColumnTaskRunner
   /**
    * @param progress only called by the calling thread
    */
-  ColumnTaskRunner(HelperThreadPool helperThreadPool, ProgressIndicator progress)
+  public ColumnTaskRunner(HelperThreadPool helperThreadPool, ProgressIndicator progress)
   {
     this.helperThreadPool = helperThreadPool;
     this.progress = progress;
@@ -60,12 +61,22 @@ class ColumnTaskRunner
   /**
    * Runs all tasks, and starts them in the given order. No task runs any more when this method returns or throws.
    */
-  void run(List<ColumnTask> tasks) throws IOException
+  public void run(List<ColumnTask> tasks) throws IOException
+  {
+    run(tasks, tasks.size());
+  }
+
+  /**
+   * Like {@link #run(List)}, but runs at most the given number of tasks at the same time.
+   */
+  public void run(List<ColumnTask> tasks, int maxConcurrentTasks) throws IOException
   {
     final AtomicInteger nextTask = new AtomicInteger();
     final Queue<HelperThreadPool.Task<?>> helperTasks = new ConcurrentLinkedQueue<>();
+    final int numThreads = Math.min(helperThreadPool.getNumThreads() + 1, Math.min(maxConcurrentTasks, tasks.size()));
     try {
-      for (int i = 0; i < Math.min(helperThreadPool.getNumThreads(), tasks.size() - 1); i++) {
+      // The calling thread is one of them.
+      for (int i = 1; i < numThreads; i++) {
         submitHelperTask(tasks, nextTask, helperTasks);
       }
     }
@@ -101,7 +112,7 @@ class ColumnTaskRunner
 
   /**
    * Submits a helper task that runs only one of the remaining tasks and then submits the next helper task,
-   * so that other users of the pool get their turn after each column.
+   * so that other users of the pool get their turn after each task.
    */
   private void submitHelperTask(
       List<ColumnTask> tasks,
@@ -148,11 +159,11 @@ class ColumnTaskRunner
   void checkStopped()
   {
     if (failure.get() != null) {
-      throw new ISE("Stopped because the task of another column has failed");
+      throw new ISE("Stopped because another task has failed");
     }
     if (Thread.currentThread() == callingThread) {
       if (callingThread.isInterrupted()) {
-        throw new RuntimeException(new InterruptedException("Interrupted while merging columns"));
+        throw new RuntimeException(new InterruptedException("Interrupted while writing columns"));
       }
       progress.progress();
     }
@@ -161,7 +172,7 @@ class ColumnTaskRunner
   /**
    * A {@link ProgressIndicator} for objects that are used by the tasks. It calls {@link #checkStopped()}.
    */
-  ProgressIndicator getProgressIndicator()
+  public ProgressIndicator getProgressIndicator()
   {
     return new BaseProgressIndicator()
     {
