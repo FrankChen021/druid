@@ -86,12 +86,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
-import java.util.HashMap;
 import javax.annotation.Nullable;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -1389,7 +1389,7 @@ public class StreamAppenderatorTest extends InitializedNullHandlingTest
       final AggregateProjectionSpec projection =
           AggregateProjectionSpec.builder("projection").groupingColumns(new StringDimensionSchema("dim")).build();
       Assertions.assertEquals(
-          2,
+          4,
           StreamAppenderator.getMaxConcurrentPersists(
               DataSchema.builder(schema).withProjections(List.of(projection)).build(),
               List.of(indexWith96Fields)

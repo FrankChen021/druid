@@ -39,6 +39,7 @@ import org.apache.commons.lang3.mutable.MutableLong;
 import org.apache.druid.client.cache.Cache;
 import org.apache.druid.data.input.Committer;
 import org.apache.druid.data.input.InputRow;
+import org.apache.druid.data.input.impl.AggregateProjectionSpec;
 import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.FileUtils;
 import org.apache.druid.java.util.common.IAE;
@@ -137,7 +138,7 @@ public class StreamAppenderator implements Appenderator
   private static final EmittingLogger log = new EmittingLogger(StreamAppenderator.class);
   private static final int WARN_DELAY = 1000;
   /**
-   * Limits how many hydrants are persisted at the same time, because each column needs up to 128 KiB of direct memory.
+   * Limits how many hydrants are persisted at the same time, because each column needs about 128 KiB of direct memory.
    */
   private static final int MAX_CONCURRENT_PERSIST_COLUMNS = 500;
   private static final String IDENTIFIER_FILE_NAME = "identifier.json";
@@ -1795,9 +1796,12 @@ public class StreamAppenderator implements Appenderator
       }
       maxColumns = Math.max(maxColumns, numColumns);
     }
-    // Projections have their own columns too, usually fewer than the base table.
-    final int numProjections = schema.getProjections() == null ? 0 : schema.getProjections().size();
-    return Math.max(1, MAX_CONCURRENT_PERSIST_COLUMNS / (maxColumns * (1 + numProjections)));
+    if (schema.getProjections() != null) {
+      for (AggregateProjectionSpec projection : schema.getProjections()) {
+        maxColumns += 1 + projection.getGroupingColumns().size() + projection.getAggregators().length;
+      }
+    }
+    return Math.max(1, MAX_CONCURRENT_PERSIST_COLUMNS / maxColumns);
   }
 
   /**
