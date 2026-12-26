@@ -78,6 +78,39 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testOrderByVirtualWithRepeatedColumn()
+  {
+    testBuilder()
+        .sql("SELECT -l1, l1 AS a, l1 AS b FROM numfoo ORDER BY 1 DESC, 2")
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{0L, 0L, 0L},
+                new Object[]{-7L, 7L, 7L},
+                new Object[]{-325323L, 325323L, 325323L},
+                new Object[]{null, null, null},
+                new Object[]{null, null, null},
+                new Object[]{null, null, null}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testOrderByRepeatedVirtual()
+  {
+    testBuilder()
+        .sql("SELECT -l1 AS a, -l1 AS b FROM numfoo WHERE l1 IS NOT NULL ORDER BY 1 DESC")
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{0L, 0L},
+                new Object[]{-7L, -7L},
+                new Object[]{-325323L, -325323L}
+            )
+        )
+        .run();
+  }
+
+  @Test
   public void testOrderByVirtual()
   {
     testBuilder()
