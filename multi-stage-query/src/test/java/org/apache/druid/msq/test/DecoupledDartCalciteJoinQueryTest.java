@@ -19,6 +19,7 @@
 
 package org.apache.druid.msq.test;
 
+import com.google.common.collect.ImmutableList;
 import org.apache.druid.query.JoinAlgorithm;
 import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.QueryContexts;
@@ -29,10 +30,15 @@ import org.apache.druid.sql.calcite.NotYetSupported.Modes;
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
 import org.apache.druid.sql.calcite.QueryTestBuilder;
 import org.apache.druid.sql.calcite.SqlTestFrameworkConfig;
+import org.apache.druid.sql.calcite.util.CalciteTests;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+
+import java.util.Map;
 
 @SqlTestFrameworkConfig.ComponentSupplier(DartComponentSupplier.class)
 public abstract class DecoupledDartCalciteJoinQueryTest extends CalciteJoinQueryTest
@@ -93,6 +99,34 @@ public abstract class DecoupledDartCalciteJoinQueryTest extends CalciteJoinQuery
   }
 
   protected abstract JoinAlgorithm joinAlgorithm();
+
+  /**
+   * Unlike in the base test, the regular user gets a result.
+   * Here, the global table is read by its own stage, which applies the policy before the join.
+   */
+  @Override
+  @MethodSource("provideQueryContexts")
+  @ParameterizedTest(name = "{0}")
+  public void testJoinOnRestrictedBroadcast(Map<String, Object> queryContext)
+  {
+    final String sql =
+        "SELECT druid.restrictedBroadcastDatasource_m1_is_6.dim4, COUNT(*)\n"
+        + "FROM druid.numfoo\n"
+        + "INNER JOIN druid.restrictedBroadcastDatasource_m1_is_6 ON numfoo.dim4 = restrictedBroadcastDatasource_m1_is_6.dim4\n"
+        + "GROUP BY 1 ORDER BY 2 LIMIT 4";
+    testBuilder()
+        .queryContext(queryContext)
+        .authResult(CalciteTests.SUPER_USER_AUTH_RESULT)
+        .sql(sql)
+        .expectedResults(ImmutableList.of(new Object[]{"a", 9L}, new Object[]{"b", 9L}))
+        .run();
+    testBuilder()
+        .queryContext(queryContext)
+        .authResult(CalciteTests.REGULAR_USER_AUTH_RESULT)
+        .sql(sql)
+        .expectedResults(ImmutableList.of(new Object[]{"b", 3L}))
+        .run();
+  }
 
   @Override
   protected void cannotVectorize()

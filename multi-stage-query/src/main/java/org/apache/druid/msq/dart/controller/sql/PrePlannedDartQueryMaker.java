@@ -63,7 +63,8 @@ class PrePlannedDartQueryMaker implements QueryMaker, QueryMaker.FromDruidLogica
   @Override
   public QueryResponse<Object[]> runQuery(DruidLogicalNode rootRel)
   {
-    if (!plannerContext.getAuthorizationResult().allowAccessWithNoRestriction()) {
+    // Users with row-level restrictions may go on, because each ReadStage applies the policy of its table.
+    if (!plannerContext.getAuthorizationResult().allowBasicAccess()) {
       throw new ForbiddenException(plannerContext.getAuthorizationResult().getErrorMessage());
     }
     DruidLogicalToQueryDefinitionTranslator qdt = new DruidLogicalToQueryDefinitionTranslator(plannerContext);

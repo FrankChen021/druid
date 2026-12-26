@@ -30,8 +30,10 @@ import org.apache.druid.msq.logical.StageMaker;
 import org.apache.druid.query.DataSource;
 import org.apache.druid.query.InlineDataSource;
 import org.apache.druid.query.LookupDataSource;
+import org.apache.druid.query.RestrictedDataSource;
 import org.apache.druid.query.TableDataSource;
 import org.apache.druid.query.filter.DimFilter;
+import org.apache.druid.query.policy.Policy;
 import org.apache.druid.segment.VirtualColumns;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
@@ -51,7 +53,6 @@ import org.apache.druid.sql.calcite.rel.logical.DruidValues;
 import javax.annotation.Nonnull;
 import java.util.Collections;
 import java.util.Optional;
-import java.util.Set;
 
 /**
  * Represents a stage that reads data from input sources.
@@ -98,7 +99,7 @@ public class ReadStage extends AbstractFrameProcessorStage
         signature,
         plannerContext.getExpressionParser(),
         plannerContext.getPlannerConfig().isForceExpressionVirtualColumns(),
-        Set.of()
+        getInputDataSource().getReservedColumns()
     );
 
     DimFilter dimFilter = DruidQuery.getDimFilter(
@@ -113,10 +114,18 @@ public class ReadStage extends AbstractFrameProcessorStage
     );
   }
 
+  /**
+   * Returns the {@link DataSource} that this stage must read its input with, see {@link LogicalInputSpec#getDataSource()}.
+   */
+  protected final DataSource getInputDataSource()
+  {
+    return inputSpecs.get(0).getDataSource();
+  }
+
   @Override
   public StageProcessor<?, ?> buildStageProcessor(StageMaker stageMaker)
   {
-    return StageMaker.makeScanStageProcessor(VirtualColumns.EMPTY, signature, null);
+    return StageMaker.makeScanStageProcessor(getInputDataSource(), VirtualColumns.EMPTY, signature, null);
   }
 
   public static Optional<ReadStage> buildReadStage(DruidNodeStack stack)
@@ -132,8 +141,22 @@ public class ReadStage extends AbstractFrameProcessorStage
   {
     PlannerContext plannerContext = stack.getPlannerContext();
     SourceDesc sd = node.getSourceDesc(plannerContext, Collections.emptyList());
-    InputSpec inputSpec = translateDataSource(plannerContext, sd.dataSource, isDirectRightOfBroadcastJoin(stack));
-    ReadStage stage = new ReadStage(sd.rowSignature, LogicalInputSpec.of(inputSpec, sd.rowSignature));
+    final DataSource dataSource = sd.dataSource.withPolicies(
+        plannerContext.getAuthorizationResult().getPolicyMap(),
+        plannerContext.getPlannerToolbox().getPolicyEnforcer()
+    );
+    // An InputSpec can't hold a policy, so it goes to the LogicalInputSpec.
+    final DataSource baseDataSource;
+    final Policy policy;
+    if (dataSource instanceof RestrictedDataSource restrictedDataSource) {
+      baseDataSource = restrictedDataSource.getBase();
+      policy = restrictedDataSource.getPolicy();
+    } else {
+      baseDataSource = dataSource;
+      policy = null;
+    }
+    final InputSpec inputSpec = translateDataSource(plannerContext, baseDataSource, isDirectRightOfBroadcastJoin(stack));
+    final ReadStage stage = new ReadStage(sd.rowSignature, LogicalInputSpec.of(inputSpec, sd.rowSignature, policy));
     return Optional.of(stage);
   }
 
