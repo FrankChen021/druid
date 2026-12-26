@@ -24,6 +24,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonTypeName;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Function;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Iterables;
@@ -200,6 +201,7 @@ public class SegmentGeneratorStageProcessor implements StageProcessor<Set<DataSe
                   idString,
                   dataSchema,
                   makeAppenderatorConfig(
+                      dataSchema,
                       tuningConfig,
                       persistDirectory,
                       frameContext.memoryParameters()
@@ -295,12 +297,21 @@ public class SegmentGeneratorStageProcessor implements StageProcessor<Set<DataSe
     return new SegmentGeneratorExtraInfoHolder(segmentIdsWithShardSpecs);
   }
 
-  private static AppenderatorConfig makeAppenderatorConfig(
+  @VisibleForTesting
+  static AppenderatorConfig makeAppenderatorConfig(
+      final DataSchema dataSchema,
       final MSQTuningConfig tuningConfig,
       final File persistDirectory,
       final WorkerMemoryParameters memoryParameters
   )
   {
+    // ColumnarIncrementalIndex accounts for all of its memory, so it needs no limit unless the user has set one.
+    final int maxRowsInMemory =
+        !tuningConfig.isMaxRowsInMemorySet()
+        && Appenderators.canUseColumnarIndex(dataSchema, TuningConfig.DEFAULT_APPENDABLE_INDEX)
+        ? Integer.MAX_VALUE
+        : tuningConfig.getMaxRowsInMemory();
+
     return new AppenderatorConfig()
     {
       @Override
@@ -315,7 +326,7 @@ public class SegmentGeneratorStageProcessor implements StageProcessor<Set<DataSe
         // No need to apportion this amongst memoryParameters.getAppenderatorCount(), because it only exists
         // to minimize the impact of per-row overheads that are not accounted for by OnheapIncrementalIndex's
         // maxBytesInMemory handling. For example: overheads related to creating bitmaps during persist.
-        return tuningConfig.getMaxRowsInMemory();
+        return maxRowsInMemory;
       }
 
       @Override

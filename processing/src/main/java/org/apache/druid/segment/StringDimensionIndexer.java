@@ -52,6 +52,7 @@ import org.apache.druid.segment.incremental.IncrementalIndexRowHolder;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
 import javax.annotation.Nullable;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.List;
@@ -195,6 +196,31 @@ public class StringDimensionIndexer extends DictionaryEncodedColumnIndexer<int[]
     final long effectiveSizeBytes = 16L + ((long) encodedDimensionValues.length * Integer.BYTES)
                                     + (dimLookup.sizeInBytes() - oldDictSizeInBytes);
     return new EncodedKeyComponent<>(encodedDimensionValues, effectiveSizeBytes);
+  }
+
+  /**
+   * Whether all values of the dictionary are still the same after they were written as UTF-8.
+   * Unpaired surrogates are not, for example those of a character that was cut into halves because of maxStringLength.
+   */
+  public boolean canEncodeDictionary()
+  {
+    for (int id = 0; id < dimLookup.size(); id++) {
+      final String value = dimLookup.getValue(id);
+      if (value != null && hasSurrogates(value) && !StandardCharsets.UTF_8.newEncoder().canEncode(value)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static boolean hasSurrogates(String value)
+  {
+    for (int i = 0; i < value.length(); i++) {
+      if (Character.isSurrogate(value.charAt(i))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**

@@ -30,6 +30,9 @@ import org.apache.druid.query.QueryRunnerFactoryConglomerate;
 import org.apache.druid.query.policy.PolicyEnforcer;
 import org.apache.druid.segment.IndexIO;
 import org.apache.druid.segment.IndexMerger;
+import org.apache.druid.segment.incremental.AppendableIndexSpec;
+import org.apache.druid.segment.incremental.ColumnarIncrementalIndex;
+import org.apache.druid.segment.incremental.OnheapIncrementalIndex;
 import org.apache.druid.segment.incremental.ParseExceptionHandler;
 import org.apache.druid.segment.incremental.RowIngestionMeters;
 import org.apache.druid.segment.indexing.DataSchema;
@@ -39,6 +42,7 @@ import org.apache.druid.segment.metadata.CentralizedDatasourceSchemaConfig;
 import org.apache.druid.segment.realtime.SegmentGenerationMetrics;
 import org.apache.druid.server.coordination.DataSegmentAnnouncer;
 import org.apache.druid.timeline.VersionedIntervalTimeline;
+import org.apache.druid.utils.CollectionUtils;
 import org.apache.druid.utils.RuntimeInfo;
 import org.apache.logging.log4j.ThreadContext;
 
@@ -168,6 +172,25 @@ public class Appenderators
         parseExceptionHandler,
         centralizedDatasourceSchemaConfig
     );
+  }
+
+  /**
+   * Whether batch appenderators keep the rows of segments in a {@link ColumnarIncrementalIndex}.
+   *
+   * @param appendableIndexSpec what the tuning config asks for,
+   *                            {@link ColumnarIncrementalIndex} replaces only the default
+   */
+  public static boolean canUseColumnarIndex(final DataSchema schema, final AppendableIndexSpec appendableIndexSpec)
+  {
+    return new OnheapIncrementalIndex.Spec().equals(appendableIndexSpec)
+           && CollectionUtils.isNullOrEmpty(schema.getProjections())
+           && schema.getClusterSpec() == null
+           && schema.getDimensionsSpec() != null
+           && ColumnarIncrementalIndex.supports(
+               schema.getDimensionsSpec(),
+               schema.getAggregators(),
+               schema.getGranularitySpec().isRollup()
+           );
   }
 
   /**

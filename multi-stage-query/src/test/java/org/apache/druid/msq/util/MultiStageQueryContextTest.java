@@ -222,12 +222,9 @@ public class MultiStageQueryContextTest
   }
 
   @Test
-  public void getMaxRowsInMemory_unset_returnsDefaultValue()
+  public void getMaxRowsInMemory_unset_returnsNull()
   {
-    Assertions.assertEquals(
-        QueryContextParameters.MAX_ROWS_IN_MEMORY.getLiteralDefault(),
-        MultiStageQueryContext.getMaxRowsInMemory(QueryContext.empty())
-    );
+    Assertions.assertNull(MultiStageQueryContext.getMaxRowsInMemory(QueryContext.empty()));
   }
 
   @Test

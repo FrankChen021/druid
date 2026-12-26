@@ -25,6 +25,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.base.Supplier;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Lists;
 import com.google.common.primitives.Ints;
@@ -59,6 +60,8 @@ import org.apache.druid.segment.SchemaPayload;
 import org.apache.druid.segment.SchemaPayloadPlus;
 import org.apache.druid.segment.Segment;
 import org.apache.druid.segment.SegmentSchemaMapping;
+import org.apache.druid.segment.incremental.AppendableIndexSpec;
+import org.apache.druid.segment.incremental.ColumnarIncrementalIndex;
 import org.apache.druid.segment.incremental.IncrementalIndexAddResult;
 import org.apache.druid.segment.incremental.ParseExceptionHandler;
 import org.apache.druid.segment.incremental.RowIngestionMeters;
@@ -88,6 +91,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -119,6 +123,7 @@ public class BatchAppenderator implements Appenderator
   private final ObjectMapper objectMapper;
   private final IndexIO indexIO;
   private final IndexMerger indexMerger;
+  private final AppendableIndexSpec appendableIndexSpec;
   private final long maxBytesTuningConfig;
   private final boolean skipBytesInMemoryOverheadCheck;
 
@@ -187,6 +192,9 @@ public class BatchAppenderator implements Appenderator
     this.parseExceptionHandler = Preconditions.checkNotNull(parseExceptionHandler, "parseExceptionHandler");
 
     Preconditions.checkNotNull(runtimeInfo, "runtimeInfo");
+    appendableIndexSpec = Appenderators.canUseColumnarIndex(schema, tuningConfig.getAppendableIndexSpec())
+                          ? new ColumnarIncrementalIndex.Spec()
+                          : tuningConfig.getAppendableIndexSpec();
     maxBytesTuningConfig = tuningConfig.getMaxBytesInMemoryOrDefault(runtimeInfo);
     skipBytesInMemoryOverheadCheck = tuningConfig.isSkipBytesInMemoryOverheadCheck();
     maxPendingPersists = tuningConfig.getMaxPendingPersists();
@@ -480,7 +488,7 @@ public class BatchAppenderator implements Appenderator
           schema,
           identifier.getShardSpec(),
           identifier.getVersion(),
-          tuningConfig.getAppendableIndexSpec(),
+          appendableIndexSpec,
           tuningConfig.getMaxRowsInMemory(),
           maxBytesTuningConfig,
           tuningConfig.getIndexSpec(),
@@ -553,6 +561,18 @@ public class BatchAppenderator implements Appenderator
   @Override
   public ListenableFuture<Object> persistAll(@Nullable final Committer committer)
   {
+    return persistAll(committer, Collections.emptySet());
+  }
+
+  /**
+   * Same as {@link #persistAll(Committer)},
+   * except that segments which are going to be pushed right away may stay in memory, see {@link #persistHydrant}.
+   */
+  private ListenableFuture<Object> persistAll(
+      @Nullable final Committer committer,
+      final Set<SegmentIdWithShardSpec> identifiersToPush
+  )
+  {
 
     throwPersistErrorIfExists();
 
@@ -573,7 +593,6 @@ public class BatchAppenderator implements Appenderator
           int numPersistedRows = 0;
           long bytesPersisted = 0;
           int totalHydrantsCount = 0;
-          final long totalSinks = sinksToPersist.size();
           for (Map.Entry<SegmentIdWithShardSpec, Sink> entry : sinksToPersist.entrySet()) {
             final SegmentIdWithShardSpec identifier = entry.getKey();
             final Sink sink = entry.getValue();
@@ -590,9 +609,6 @@ public class BatchAppenderator implements Appenderator
                             identifier, totalHydrantsForSink
               );
             }
-            totalHydrantsCount++;
-            numPersistedRows += sink.getNumRowsInMemory();
-            bytesPersisted += sink.getBytesInMemory();
 
             if (!sink.swappable()) {
               throw new ISE("Sink is not swappable![%s]", identifier);
@@ -608,13 +624,20 @@ public class BatchAppenderator implements Appenderator
           final long startPersistCpuNanos = HelperThreadPool.getThreadCpuTimeWithHelpers();
           try {
             for (Pair<FireHydrant, SegmentIdWithShardSpec> pair : indexesToPersist) {
-              metrics.incrementRowOutputCount(persistHydrant(pair.lhs, pair.rhs));
+              final long numBytes = pair.lhs.getIndex().getBytesInMemory().get();
+              final int numRows = persistHydrant(pair.lhs, pair.rhs, identifiersToPush.contains(pair.rhs));
+              metrics.incrementRowOutputCount(numRows);
+              if (pair.lhs.hasSwapped()) {
+                numPersistedRows += numRows;
+                bytesPersisted += numBytes;
+                totalHydrantsCount++;
+              }
             }
 
             log.info(
                 "Persisted in-memory data for segments: %s",
                 indexesToPersist.stream()
-                                .filter(itp -> itp.rhs != null)
+                                .filter(itp -> itp.rhs != null && itp.lhs.hasSwapped())
                                 .map(itp -> itp.rhs.asSegmentId().toString())
                                 .distinct()
                                 .collect(Collectors.joining(", "))
@@ -623,7 +646,7 @@ public class BatchAppenderator implements Appenderator
                 "Persisted stats: processed rows: [%d], persisted rows[%d], persisted sinks: [%d], persisted fireHydrants (across sinks): [%d]",
                 rowIngestionMeters.getProcessed(),
                 numPersistedRows,
-                totalSinks,
+                totalHydrantsCount, // each sink has exactly one
                 totalHydrantsCount
             );
 
@@ -642,7 +665,7 @@ public class BatchAppenderator implements Appenderator
             metrics.incrementNumPersists();
             persistStopwatch.stop();
             // make sure no push can start while persisting:
-            log.info("Persisted rows[%,d] and bytes[%,d] and removed all sinks & hydrants from memory in[%d] millis",
+            log.info("Persisted rows[%,d] and bytes[%,d] in[%d] millis",
                      numPersistedRows, bytesPersisted, persistMillis
             );
             log.info("Persist is done.");
@@ -694,7 +717,7 @@ public class BatchAppenderator implements Appenderator
     final SegmentSchemaMapping segmentSchemaMapping = new SegmentSchemaMapping(CentralizedDatasourceSchemaConfig.SCHEMA_VERSION);
 
     return Futures.transform(
-        persistAll(null), // make sure persists is done before push...
+        persistAll(null, ImmutableSet.copyOf(identifiers)), // make sure persists is done before push...
         commitMetadata -> {
           setTaskThreadContext();
           log.info("Push started, processsing[%d] sinks", identifiers.size());
@@ -723,7 +746,8 @@ public class BatchAppenderator implements Appenderator
             // push it:
             final DataSegmentWithMetadata dataSegmentWithMetadata = mergeAndPush(
                 identifier,
-                sinkForIdentifier
+                sinkForIdentifier,
+                sm.getUnpersistedHydrant()
             );
 
             // record it:
@@ -759,15 +783,17 @@ public class BatchAppenderator implements Appenderator
   }
 
   /**
-   * Merge segment, push to deep storage. Should only be used on segments that have been fully persisted.
+   * Merge segment, push to deep storage. Should only be used on segments that have been fully persisted, or not at all.
    *
-   * @param identifier    sink identifier
-   * @param sink          sink to push
+   * @param identifier         sink identifier
+   * @param sink               sink to push
+   * @param unpersistedHydrant all rows of the segment if nothing of it was persisted, otherwise null
    * @return segment descriptor along with schema, or null if the sink is no longer valid
    */
   private DataSegmentWithMetadata mergeAndPush(
       final SegmentIdWithShardSpec identifier,
-      final Sink sink
+      final Sink sink,
+      @Nullable final FireHydrant unpersistedHydrant
   )
   {
     // Use a descriptor file to indicate that pushing has completed.
@@ -835,18 +861,29 @@ public class BatchAppenderator implements Appenderator
           closer.register(segment);
         }
 
-        mergedFile = indexMerger.mergeQueryableIndex(
-            indexes,
-            schema.getGranularitySpec().isRollup(),
-            schema.getAggregators(),
-            schema.getDimensionsSpec(),
-            mergedTarget,
-            tuningConfig.getIndexSpec(),
-            tuningConfig.getIndexSpecForIntermediatePersists(),
-            new BaseProgressIndicator(),
-            tuningConfig.getSegmentWriteOutMediumFactory(),
-            tuningConfig.getMaxColumnsToMerge()
-        );
+        if (unpersistedHydrant != null) {
+          rowsinMergedSegment = unpersistedHydrant.getIndex().numRows();
+          mergedFile = indexMerger.persist(
+              unpersistedHydrant.getIndex(),
+              identifier.getInterval(),
+              mergedTarget,
+              tuningConfig.getIndexSpec(),
+              tuningConfig.getSegmentWriteOutMediumFactory()
+          );
+        } else {
+          mergedFile = indexMerger.mergeQueryableIndex(
+              indexes,
+              schema.getGranularitySpec().isRollup(),
+              schema.getAggregators(),
+              schema.getDimensionsSpec(),
+              mergedTarget,
+              tuningConfig.getIndexSpec(),
+              tuningConfig.getIndexSpecForIntermediatePersists(),
+              new BaseProgressIndicator(),
+              tuningConfig.getSegmentWriteOutMediumFactory(),
+              tuningConfig.getMaxColumnsToMerge()
+          );
+        }
 
         metrics.incrementMergedRows(rowsinMergedSegment);
 
@@ -897,6 +934,9 @@ public class BatchAppenderator implements Appenderator
           : null;
 
       // cleanup, sink no longer needed
+      if (unpersistedHydrant != null) {
+        unpersistedHydrant.swapSegment(null);
+      }
       removeDirectory(computePersistDir(identifier));
 
       final long pushTimeMillis = pushStopwatch.millisElapsed();
@@ -1092,7 +1132,7 @@ public class BatchAppenderator implements Appenderator
         schema,
         identifier.getShardSpec(),
         identifier.getVersion(),
-        tuningConfig.getAppendableIndexSpec(),
+        appendableIndexSpec,
         tuningConfig.getMaxRowsInMemory(),
         maxBytesTuningConfig,
         tuningConfig.getIndexSpec(),
@@ -1175,12 +1215,16 @@ public class BatchAppenderator implements Appenderator
 
   /**
    * Persists the given hydrant and returns the number of rows persisted.
+   * <p>
+   * If the segment is going to be pushed right away and a columnar index has all of its rows,
+   * that index stays in memory instead, so that {@link #mergeAndPush} can write the segment directly from it.
    *
    * @param indexToPersist hydrant to persist
    * @param identifier     the segment this hydrant is going to be part of
+   * @param isToBePushed   whether the segment is going to be pushed right away
    * @return the number of rows persisted
    */
-  private int persistHydrant(FireHydrant indexToPersist, SegmentIdWithShardSpec identifier)
+  private int persistHydrant(FireHydrant indexToPersist, SegmentIdWithShardSpec identifier, boolean isToBePushed)
   {
     if (indexToPersist.hasSwapped()) {
       throw new ISE(
@@ -1203,7 +1247,24 @@ public class BatchAppenderator implements Appenderator
       if (sm == null) {
         throw new ISE("Sink must not be null for identifier when persisting hydrant[%s]", identifier);
       }
+      if (sm.getUnpersistedHydrant() != null) {
+        throw new ISE("Rows were added to segment[%s] after it was pushed", identifier);
+      }
       final File persistDir = createPersistDirIfNeeded(identifier);
+      if (isToBePushed
+          && sm.getNumRowsInSegment() == numRows
+          && indexToPersist.getIndex() instanceof ColumnarIncrementalIndex index
+          && index.canSkipMerge()) {
+        log.info(
+            "Segment[%s] with rows[%,d] is not persisted, it stays in memory until it is pushed",
+            identifier,
+            numRows
+        );
+        sm.setPersistedFileDir(persistDir);
+        sm.setUnpersistedHydrant(indexToPersist);
+        return numRows;
+      }
+
       indexMerger.persist(
           indexToPersist.getIndex(),
           identifier.getInterval(),
@@ -1293,6 +1354,9 @@ public class BatchAppenderator implements Appenderator
     private int numHydrants;
     /* Reference to directory that holds the persisted data */
     File persistedFileDir;
+    /** All rows of a segment that is pushed without persisting any of them before. Swapped out once it is pushed. */
+    @Nullable
+    private FireHydrant unpersistedHydrant;
 
     public SinkMetadata()
     {
@@ -1323,6 +1387,17 @@ public class BatchAppenderator implements Appenderator
     public int getNumHydrants()
     {
       return numHydrants;
+    }
+
+    public void setUnpersistedHydrant(FireHydrant unpersistedHydrant)
+    {
+      this.unpersistedHydrant = unpersistedHydrant;
+    }
+
+    @Nullable
+    public FireHydrant getUnpersistedHydrant()
+    {
+      return unpersistedHydrant;
     }
 
     public void setPersistedFileDir(File persistedFileDir)

@@ -42,7 +42,6 @@ import org.apache.druid.segment.column.TypeSignature;
 import org.apache.druid.segment.column.ValueType;
 import org.apache.druid.segment.file.SegmentFileBuilder;
 import org.apache.druid.segment.incremental.IncrementalIndex;
-import org.apache.druid.segment.incremental.IncrementalIndexAdapter;
 import org.apache.druid.segment.projections.AggregateProjectionSchema;
 import org.apache.druid.segment.projections.Projections;
 import org.apache.druid.segment.serde.ColumnPartSerde;
@@ -174,9 +173,8 @@ public abstract class IndexMergerBase implements IndexMerger
     log.debug("Starting persist for interval[%s], rows[%,d]", dataInterval, index.numRows());
     return multiphaseMerge(
         Collections.singletonList(
-            new IncrementalIndexAdapter(
+            index.makeAdapter(
                 dataInterval,
-                index,
                 indexSpec.getBitmapSerdeFactory().getBitmapFactory(),
                 new ColumnTaskRunner(getHelperThreadPool(), progress)
             )

@@ -1737,6 +1737,7 @@ public final class QueryContextParameters
               Maximum number of rows to store in memory at once before flushing to disk during the segment generation process.
               Ignored for non-INSERT queries.
               In most cases, use the default value.
+              This default does not apply to segments that have neither rollup nor projections, if all of their columns have type `STRING`, `LONG`, `FLOAT` or `DOUBLE`. For these segments, only the available memory limits the number of rows, unless you set this parameter.
               You may need to override the default if you run into one of the [known issues](../multi-stage-query/known-issues.md) around memory usage.
               """
           )

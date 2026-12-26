@@ -936,7 +936,7 @@ public class MSQCompactionRunnerTest
   {
     return new MSQTuningConfig(
         1,
-        QueryContextParameters.MAX_ROWS_IN_MEMORY.getLiteralDefault(),
+        null,
         MAX_ROWS_PER_SEGMENT,
         null,
         createIndexSpec()

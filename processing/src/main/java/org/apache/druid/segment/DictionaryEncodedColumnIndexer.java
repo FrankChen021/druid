@@ -137,6 +137,14 @@ public abstract class DictionaryEncodedColumnIndexer<KeyType, ActualType extends
     return dimLookup.size();
   }
 
+  /**
+   * Estimated memory of the dictionary, see {@link DimensionDictionary#sizeInBytes()}.
+   */
+  public long getDictionarySizeInBytes()
+  {
+    return dimLookup.sizeInBytes();
+  }
+
   @Override
   public ColumnValueSelector<?> makeColumnValueSelector(
       IncrementalIndexRowHolder currEntry,
