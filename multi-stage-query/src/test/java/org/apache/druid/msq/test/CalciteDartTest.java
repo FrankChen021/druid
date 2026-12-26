@@ -283,7 +283,13 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   {
     testBuilder()
         .queryContext(QueryContext.ofMap(QueryContextParameters.SQL_JOIN_ALGORITHM, JoinAlgorithm.SORT_MERGE))
-        .sql("SELECT l.dim1, r.dim1, r.dim2 FROM foo l LEFT JOIN foo r ON l.dim1 = r.dim1 AND r.dim2 = 'a' ORDER BY 1, 2")
+        .sql(
+            """
+                SELECT l.dim1, r.dim1, r.dim2
+                FROM foo l
+                LEFT JOIN foo r ON l.dim1 = r.dim1 AND r.dim2 = 'a'
+                ORDER BY 1, 2"""
+        )
         .expectedResults(
             ImmutableList.of(
                 new Object[]{"", "", "a"},
@@ -302,7 +308,13 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   {
     testBuilder()
         .queryContext(QueryContext.ofMap(QueryContextParameters.SQL_JOIN_ALGORITHM, JoinAlgorithm.SORT_MERGE))
-        .sql("SELECT l.dim1, r.dim1, r.dim2 FROM foo l RIGHT JOIN foo r ON l.dim1 = r.dim1 AND r.dim2 = 'a' ORDER BY 1, 2")
+        .sql(
+            """
+                SELECT l.dim1, r.dim1, r.dim2
+                FROM foo l
+                RIGHT JOIN foo r ON l.dim1 = r.dim1 AND r.dim2 = 'a'
+                ORDER BY 1, 2"""
+        )
         .expectedResults(
             ImmutableList.of(
                 new Object[]{null, "10.1", null},
@@ -321,7 +333,13 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   {
     testBuilder()
         .queryContext(QueryContext.ofMap(QueryContextParameters.SQL_JOIN_ALGORITHM, JoinAlgorithm.SORT_MERGE))
-        .sql("SELECT l.dim1, r.dim1, r.dim2 FROM foo l FULL JOIN foo r ON l.dim1 = r.dim1 AND r.dim2 = 'a' ORDER BY 1, 2")
+        .sql(
+            """
+                SELECT l.dim1, r.dim1, r.dim2
+                FROM foo l
+                FULL JOIN foo r ON l.dim1 = r.dim1 AND r.dim2 = 'a'
+                ORDER BY 1, 2"""
+        )
         .expectedResults(
             ImmutableList.of(
                 new Object[]{null, "10.1", null},
@@ -347,7 +365,13 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   {
     testBuilder()
         .queryContext(QueryContext.ofMap(QueryContextParameters.SQL_JOIN_ALGORITHM, JoinAlgorithm.SORT_MERGE))
-        .sql("SELECT COUNT(l.dim1), r.dim1 FROM foo l FULL JOIN foo r ON r.dim2 IS NULL GROUP BY r.dim1")
+        .sql(
+            """
+                SELECT COUNT(l.dim1), r.dim1
+                FROM foo l
+                FULL JOIN foo r ON r.dim2 IS NULL
+                GROUP BY r.dim1"""
+        )
         .expectedResults(
             ImmutableList.of(
                 new Object[]{0L, ""},
@@ -366,9 +390,11 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   {
     testBuilder()
         .sql(
-            "SELECT /*+ sort_merge */ l.dim1, r.dim2\n"
-            + "FROM foo l LEFT JOIN foo r ON l.dim1 = r.dim1 AND r.dim2 = 'a'\n"
-            + "ORDER BY 1"
+            """
+                SELECT /*+ sort_merge */ l.dim1, r.dim2
+                FROM foo l
+                LEFT JOIN foo r ON l.dim1 = r.dim1 AND r.dim2 = 'a'
+                ORDER BY 1"""
         )
         .expectedResults(
             ImmutableList.of(
@@ -389,8 +415,10 @@ public class CalciteDartTest extends BaseCalciteQueryTest
     testBuilder()
         .queryContext(QueryContext.ofMap(QueryContextParameters.SQL_JOIN_ALGORITHM, JoinAlgorithm.SORT_MERGE))
         .sql(
-            "SELECT /*+ broadcast */ COUNT(*), COUNT(r.m1), SUM(r.m1)\n"
-            + "FROM foo l LEFT JOIN foo r ON l.dim1 = r.dim1 AND r.m1 > 4"
+            """
+                SELECT /*+ broadcast */ COUNT(*), COUNT(r.m1), SUM(r.m1)
+                FROM foo l
+                LEFT JOIN foo r ON l.dim1 = r.dim1 AND r.m1 > 4"""
         )
         .expectedResults(ImmutableList.of(new Object[]{6L, 2L, 11.0d}))
         .run();
