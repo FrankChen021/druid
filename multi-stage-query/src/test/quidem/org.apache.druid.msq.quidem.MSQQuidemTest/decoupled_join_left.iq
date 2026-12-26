@@ -1,0 +1,111 @@
+!set plannerStrategy DECOUPLED
+!use druidtest://?componentSupplier=StandardMSQComponentSupplier
+!set outputformat mysql
+
+# The stage that joins also filters the left table, so the left table needs no stage of its own.
+
+SELECT a.dim1, l.v
+FROM foo a
+JOIN lookup.lookyloo l ON a.dim2 || '' = l.k
+WHERE a.m1 > 1;
++------+------+
+| dim1 | v    |
++------+------+
+| 1    | xa   |
+| def  | xabc |
++------+------+
+(2 rows)
+
+!ok
+[ {
+  "stageNumber" : 0,
+  "definition" : {
+    "id" : "<taskId>_0",
+    "input" : [ {
+      "type" : "table",
+      "dataSource" : "foo"
+    }, {
+      "type" : "LookupInputSpec",
+      "lookupName" : "lookyloo"
+    } ],
+    "broadcast" : [ 1 ],
+    "processor" : {
+      "type" : "scan",
+      "query" : {
+        "queryType" : "scan",
+        "dataSource" : {
+          "type" : "join",
+          "left" : {
+            "type" : "inputNumber",
+            "inputNumber" : 0
+          },
+          "right" : {
+            "type" : "lookup",
+            "lookup" : "lookyloo"
+          },
+          "rightPrefix" : "j0.",
+          "condition" : "(concat(\"dim2\",'') == \"j0.k\")",
+          "joinType" : "INNER"
+        },
+        "intervals" : {
+          "type" : "intervals",
+          "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+        },
+        "resultFormat" : "compactedList",
+        "filter" : {
+          "type" : "range",
+          "column" : "m1",
+          "matchValueType" : "FLOAT",
+          "lower" : 1.0,
+          "lowerOpen" : true
+        },
+        "columns" : [ "dim1", "j0.v" ],
+        "context" : {
+          "finalize" : true,
+          "maxParseExceptions" : 0,
+          "plannerStrategy" : "DECOUPLED",
+          "rowBasedFrameType" : 19,
+          "sqlQueryId" : __SQL_QUERY_ID__
+          "sqlStringifyArrays" : false,
+          "startTime" : __TIMESTAMP__
+          "windowFunctionOperatorTransformation" : true
+        },
+        "columnTypes" : [ "STRING", "STRING" ],
+        "granularity" : {
+          "type" : "all"
+        },
+        "legacy" : false
+      }
+    },
+    "signature" : [ {
+      "name" : "__boost",
+      "type" : "LONG"
+    }, {
+      "name" : "dim1",
+      "type" : "STRING"
+    }, {
+      "name" : "j0.v",
+      "type" : "STRING"
+    } ],
+    "shuffleSpec" : {
+      "type" : "maxCount",
+      "clusterBy" : {
+        "columns" : [ {
+          "columnName" : "__boost",
+          "order" : "ASCENDING"
+        } ]
+      },
+      "partitions" : 1
+    },
+    "maxWorkerCount" : 1
+  },
+  "phase" : "FINISHED",
+  "workerCount" : 1,
+  "partitionCount" : 1,
+  "shuffle" : "globalSort",
+  "output" : "localStorage",
+  "startTime" : __TIMESTAMP__
+  "duration" : __DURATION__
+  "sort" : true
+} ]
+!msqPlan

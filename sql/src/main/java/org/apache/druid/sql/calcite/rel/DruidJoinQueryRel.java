@@ -180,7 +180,21 @@ public class DruidJoinQueryRel extends DruidRel<DruidJoinQueryRel>
     return rightDesc;
   }
 
-  public static SourceDesc buildJoinSourceDesc(final SourceDesc leftDesc, final SourceDesc rightDesc, PlannerContext plannerContext, Join joinRel, Filter leftFilter)
+  /**
+   * Creates the datasource for a join.
+   *
+   * @param useVirtualColumns whether the condition can read virtual columns instead of computing expressions.
+   *                          The query that reads the join has to define these virtual columns,
+   *                          so this doesn't work if another join or an UNNEST reads it.
+   */
+  public static SourceDesc buildJoinSourceDesc(
+      final SourceDesc leftDesc,
+      final SourceDesc rightDesc,
+      PlannerContext plannerContext,
+      Join joinRel,
+      Filter leftFilter,
+      boolean useVirtualColumns
+  )
   {
     final Pair<String, RowSignature> prefixSignaturePair = computeJoinRowSignature(
         leftDesc.rowSignature,
@@ -205,7 +219,7 @@ public class DruidJoinQueryRel extends DruidRel<DruidJoinQueryRel>
         plannerContext.getPlannerConfig().isForceExpressionVirtualColumns(),
         reservedNames
     );
-    plannerContext.setJoinExpressionVirtualColumnRegistry(virtualColumnRegistry);
+    plannerContext.setJoinExpressionVirtualColumnRegistry(useVirtualColumns ? virtualColumnRegistry : null);
 
     // Generate the condition for this join as a Druid expression.
     final DruidExpression condition = Expressions.toDruidExpression(
@@ -250,7 +264,7 @@ public class DruidJoinQueryRel extends DruidRel<DruidJoinQueryRel>
     final SourceDesc leftDesc = buildLeftSourceDesc();
     final SourceDesc rightDesc = buildRightSourceDesc();
 
-    SourceDesc sourceDesc = buildJoinSourceDesc(leftDesc, rightDesc, getPlannerContext(), joinRel, leftFilter);
+    SourceDesc sourceDesc = buildJoinSourceDesc(leftDesc, rightDesc, getPlannerContext(), joinRel, leftFilter, true);
 
     return partialQuery.build(
         sourceDesc.dataSource,

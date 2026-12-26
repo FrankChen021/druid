@@ -226,6 +226,65 @@ public class JoinFilterAnalyzerTest extends BaseHashJoinSegmentCursorFactoryTest
   }
 
   @Test
+  public void test_filterPushDown_factToRegionExprToCountryLeftFilterOnCountryIsoCode()
+  {
+    // The filter is on a join key, but the expression on the other side of the condition isn't on the base table.
+    final Filter originalFilter = new SelectorFilter("rtc.countryIsoCode", "US");
+    final JoinableClause regionExprToCountry = new JoinableClause(
+        REGION_TO_COUNTRY_PREFIX,
+        new IndexedTableJoinable(countriesTable),
+        JoinType.LEFT,
+        JoinConditionAnalysis.forExpression(
+            StringUtils.format(
+                "reverse(\"%scountryIsoCode\") == \"%scountryIsoCode\"",
+                FACT_TO_REGION_PREFIX,
+                REGION_TO_COUNTRY_PREFIX
+            ),
+            REGION_TO_COUNTRY_PREFIX,
+            ExprMacroTable.nil()
+        )
+    );
+    final List<JoinableClause> joinableClauses = ImmutableList.of(
+        factToRegion(JoinType.LEFT),
+        regionExprToCountry
+    );
+
+    final JoinFilterPreAnalysis joinFilterPreAnalysis = makeDefaultConfigPreAnalysis(
+        originalFilter,
+        joinableClauses,
+        VirtualColumns.EMPTY
+    );
+
+    final HashJoinSegmentCursorFactory cursorFactory = new HashJoinSegmentCursorFactory(
+        factSegment.as(CursorFactory.class),
+        null,
+        joinableClauses,
+        joinFilterPreAnalysis
+    );
+
+    JoinTestHelper.verifyCursor(
+        cursorFactory.makeCursorHolder(
+            CursorBuildSpec.builder().setFilter(originalFilter).build()
+        ),
+        ImmutableList.of(
+            "page",
+            FACT_TO_REGION_PREFIX + "regionName",
+            REGION_TO_COUNTRY_PREFIX + "countryName"
+        ),
+        ImmutableList.of(
+            new Object[]{"Cream Soda", "Ainigriv", "United States"}
+        )
+    );
+
+    final JoinFilterSplit expectedFilterSplit = new JoinFilterSplit(
+        null,
+        originalFilter,
+        ImmutableSet.of()
+    );
+    Assertions.assertEquals(expectedFilterSplit, split(joinFilterPreAnalysis));
+  }
+
+  @Test
   public void test_filterPushDown_factToRegionToCountryLeftFilterOnChannelAndCountryName()
   {
     Filter originalFilter = new AndFilter(

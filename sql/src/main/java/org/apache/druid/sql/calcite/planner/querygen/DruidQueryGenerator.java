@@ -249,7 +249,8 @@ public class DruidQueryGenerator
     boolean forceSubQuery(SourceDesc sourceDesc)
     {
       if (sourceDesc.dataSource.isGlobal()) {
-        return false;
+        // A lookup can be the right side of a join, but not a join of two lookups.
+        return joinType == JoinPosition.RIGHT && !sourceDesc.dataSource.getChildren().isEmpty();
       }
       return joinType == JoinPosition.RIGHT;
     }
@@ -338,6 +339,15 @@ public class DruidQueryGenerator
       {
         if (source == null) {
           source = realGetSource();
+          if (partialDruidQuery.getWindow() != null && source.dataSource.isProcessable()) {
+            // Window functions can't read the segments of a datasource, only the rows of a query.
+            final RelNode scan = partialDruidQuery.getScan();
+            source = toSubquery(
+                scan instanceof SourceDescProducer
+                ? new PDQVertex(PartialDruidQuery.create(scan), inputs, tweaks)
+                : inputs.get(0)
+            );
+          }
         }
         return source;
       }
