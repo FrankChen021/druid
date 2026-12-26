@@ -41,8 +41,7 @@ transformation: creating new tables based on queries of other tables.
 
 - **Worker**: Indexing service tasks of type `query_worker` that execute a
   query. There can be multiple worker tasks per query. Internally,
-  the tasks process items in parallel using their processing pools (up to `druid.processing.numThreads` of execution parallelism
-  within a worker task).
+  the tasks process items in parallel using [multiple threads](concepts.md#parallelism).
 
 - **Stage**: A stage of query execution that is parallelized across
   worker tasks. Workers exchange data with each other between stages.

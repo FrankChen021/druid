@@ -707,8 +707,16 @@ public class SuperSorter
       return false;
     }
 
-    if (totalMergingLevels == UNKNOWN_LEVEL && inputBuffer.size() < getMaxInputBufferFramesForDirectMerging()) {
-      // Buffer up as much as possible until we've determined the merging structure, or until the buffer is full.
+    // Before the first merger, buffer up as much as possible, because all input is merged directly if it fits.
+    //
+    // After the first merger, direct merging is not possible anymore, so wait only for the frames of one merger.
+    // Running mergers keep their frames in memory. If the buffer filled up again while they run,
+    // there could be almost twice as many frames in memory as getMaxInputBufferFramesForDirectMerging() allows.
+    //
+    // Only the last merger may read fewer frames, because getTotalMergersInLevel assumes that all others are full.
+    final int minFrames =
+        levelZeroMergersRunSoFar == 0 ? getMaxInputBufferFramesForDirectMerging() : maxChannelsPerMerger;
+    if (totalMergingLevels == UNKNOWN_LEVEL && inputBuffer.size() < minFrames) {
       return false;
     }
 

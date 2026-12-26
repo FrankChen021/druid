@@ -29,12 +29,17 @@ import org.apache.druid.frame.key.KeyOrder;
 import org.apache.druid.msq.indexing.error.MSQException;
 import org.apache.druid.msq.indexing.error.NotEnoughMemoryFault;
 import org.apache.druid.msq.input.InputSlice;
+import org.apache.druid.msq.input.NilInputSlice;
 import org.apache.druid.msq.input.stage.ReadablePartitions;
 import org.apache.druid.msq.input.stage.StageInputSlice;
 import org.apache.druid.msq.kernel.GlobalSortTargetSizeShuffleSpec;
 import org.apache.druid.msq.kernel.ShuffleSpec;
+import org.apache.druid.msq.kernel.StageDefinition;
+import org.apache.druid.msq.kernel.WorkOrder;
+import org.apache.druid.query.QueryContext;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import java.util.Arrays;
 import java.util.List;
@@ -585,6 +590,150 @@ public class WorkerMemoryParametersTest
   }
 
   @Test
+  public void test_1WorkerInJvm_alone_fewerThreadsThanIntrospector()
+  {
+    final int frameSize = WorkerMemoryParameters.DEFAULT_FRAME_SIZE;
+    final List<InputSlice> slices = makeInputSlices(ReadablePartitions.striped(0, 1, 4));
+    final IntSet broadcastInputs = IntSets.emptySet();
+    final ShuffleSpec shuffleSpec = makeSortShuffleSpec();
+
+    Assertions.assertEquals(
+        WorkerMemoryParameters.createInstance(
+            createMemoryIntrospector(1_250_000_000, 1, 2),
+            frameSize,
+            slices,
+            broadcastInputs,
+            shuffleSpec,
+            1,
+            1
+        ),
+        WorkerMemoryParameters.createInstance(
+            createMemoryIntrospector(1_250_000_000, 1, 4),
+            2,
+            frameSize,
+            slices,
+            broadcastInputs,
+            shuffleSpec,
+            1,
+            1,
+            0
+        )
+    );
+  }
+
+  @Test
+  public void test_createProductionInstance_leafStage()
+  {
+    final MemoryIntrospectorImpl memoryIntrospector = createMemoryIntrospector(1_250_000_000, 1, 4);
+    final WorkOrder workOrder = makeWorkOrder(List.of(NilInputSlice.INSTANCE));
+
+    // Memory of processors is not considered for one thread, or if the user has set the number of threads.
+    final WorkerMemoryParameters oneThread =
+        WorkerMemoryParameters.createProductionInstance(workOrder, memoryIntrospector, 1, 1);
+    Assertions.assertEquals(999, oneThread.getSuperSorterMaxChannelsPerMerger());
+    final WorkerMemoryParameters configuredThreads =
+        WorkerMemoryParameters.createProductionInstance(workOrder, memoryIntrospector, 1);
+    Assertions.assertEquals(4, configuredThreads.getSuperSorterConcurrentProcessors());
+    Assertions.assertEquals(249, configuredThreads.getSuperSorterMaxChannelsPerMerger());
+
+    // One quarter is for the processors, and the four sorting processors share the rest.
+    final WorkerMemoryParameters fourThreads =
+        WorkerMemoryParameters.createProductionInstance(workOrder, memoryIntrospector, 4, 1);
+    Assertions.assertEquals(4, fourThreads.getSuperSorterConcurrentProcessors());
+    Assertions.assertEquals(186, fourThreads.getSuperSorterMaxChannelsPerMerger());
+  }
+
+  @Test
+  public void test_createProductionInstance_notLeafStage()
+  {
+    final MemoryIntrospectorImpl memoryIntrospector = createMemoryIntrospector(1_250_000_000, 1, 4);
+    final WorkOrder workOrder = makeWorkOrder(makeInputSlices(ReadablePartitions.striped(0, 1, 4)));
+    Assertions.assertEquals(
+        WorkerMemoryParameters.createProductionInstance(workOrder, memoryIntrospector, 1),
+        WorkerMemoryParameters.createProductionInstance(workOrder, memoryIntrospector, 4, 1)
+    );
+  }
+
+  @Test
+  public void test_computeThreadCount()
+  {
+    final int frameSize = WorkerMemoryParameters.DEFAULT_FRAME_SIZE;
+    final long leafProcessorMemory = WorkerMemoryParameters.computeProcessorMemory(0, frameSize);
+
+    Assertions.assertEquals(1, WorkerMemoryParameters.computeThreadCount(200_000_000, leafProcessorMemory, 4));
+    Assertions.assertEquals(3, WorkerMemoryParameters.computeThreadCount(400_000_000, leafProcessorMemory, 4));
+    Assertions.assertEquals(4, WorkerMemoryParameters.computeThreadCount(800_000_000, leafProcessorMemory, 4));
+    Assertions.assertEquals(2, WorkerMemoryParameters.computeThreadCount(800_000_000, leafProcessorMemory, 2));
+
+    // A processor that reads from many workers needs more memory. There is always at least one thread.
+    Assertions.assertEquals(
+        2,
+        WorkerMemoryParameters.computeThreadCount(
+            800_000_000,
+            WorkerMemoryParameters.computeProcessorMemory(50, frameSize),
+            4
+        )
+    );
+    Assertions.assertEquals(
+        1,
+        WorkerMemoryParameters.computeThreadCount(
+            800_000_000,
+            WorkerMemoryParameters.computeProcessorMemory(1000, frameSize),
+            4
+        )
+    );
+  }
+
+  @Test
+  public void test_computeThreadCountForColumns()
+  {
+    Assertions.assertEquals(4, WorkerMemoryParameters.computeThreadCountForColumns(0, 4));
+    Assertions.assertEquals(4, WorkerMemoryParameters.computeThreadCountForColumns(500, 4));
+    Assertions.assertEquals(3, WorkerMemoryParameters.computeThreadCountForColumns(501, 4));
+    Assertions.assertEquals(2, WorkerMemoryParameters.computeThreadCountForColumns(1000, 4));
+    Assertions.assertEquals(1, WorkerMemoryParameters.computeThreadCountForColumns(1001, 4));
+    Assertions.assertEquals(1, WorkerMemoryParameters.computeThreadCountForColumns(10_000, 4));
+    Assertions.assertEquals(1, WorkerMemoryParameters.computeThreadCountForColumns(10, 1));
+  }
+
+  @Test
+  public void test_computeThreadCount_neverNeedsMoreMemoryThanOneThread()
+  {
+    final int frameSize = WorkerMemoryParameters.DEFAULT_FRAME_SIZE;
+    final int maxThreads = 4;
+
+    for (long memory = 50_000_000; memory < 5_000_000_000L; memory += 50_000_000) {
+      for (int numWorkers = 1; numWorkers <= Limits.MAX_WORKERS; numWorkers += 99) {
+        for (final boolean broadcast : new boolean[]{false, true}) {
+          final MemoryIntrospectorImpl memoryIntrospector = createMemoryIntrospector(memory, 1, maxThreads);
+          final List<InputSlice> slices = makeInputSlices(ReadablePartitions.striped(0, numWorkers, maxThreads));
+          final IntSet broadcastInputs = broadcast ? IntSet.of(0) : IntSets.emptySet();
+          final int numThreads = WorkerMemoryParameters.computeThreadCount(
+              memoryIntrospector.memoryPerTask(),
+              WorkerMemoryParameters.computeProcessorMemory(numWorkers, frameSize),
+              maxThreads
+          );
+
+          if (numThreads > 1) {
+            // Must not throw an exception.
+            WorkerMemoryParameters.createInstance(
+                memoryIntrospector,
+                numThreads,
+                frameSize,
+                slices,
+                broadcastInputs,
+                makeSortShuffleSpec(),
+                1,
+                2,
+                WorkerMemoryParameters.computeMultiThreadProcessorsMemory(memoryIntrospector.memoryPerTask())
+            );
+          }
+        }
+      }
+    }
+  }
+
+  @Test
   public void testEquals()
   {
     EqualsVerifier.forClass(WorkerMemoryParameters.class).usingGetClass().verify();
@@ -597,6 +746,19 @@ public class WorkerMemoryParametersTest
   )
   {
     return new MemoryIntrospectorImpl(totalMemory, 0.8, numTasksInJvm, numProcessingThreads, null);
+  }
+
+  private static WorkOrder makeWorkOrder(final List<InputSlice> inputSlices)
+  {
+    final StageDefinition stageDefinition = Mockito.mock(StageDefinition.class);
+    Mockito.when(stageDefinition.getBroadcastInputNumbers()).thenReturn(IntSets.emptySet());
+
+    final WorkOrder workOrder = Mockito.mock(WorkOrder.class);
+    Mockito.when(workOrder.getStageDefinition()).thenReturn(stageDefinition);
+    Mockito.when(workOrder.getInputs()).thenReturn(inputSlices);
+    Mockito.when(workOrder.getOutputChannelMode()).thenReturn(OutputChannelMode.LOCAL_STORAGE);
+    Mockito.when(workOrder.getWorkerContext()).thenReturn(QueryContext.empty());
+    return workOrder;
   }
 
   private static List<InputSlice> makeInputSlices(final ReadablePartitions... partitionss)

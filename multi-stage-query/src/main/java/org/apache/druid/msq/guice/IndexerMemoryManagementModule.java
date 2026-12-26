@@ -54,6 +54,11 @@ public class IndexerMemoryManagementModule implements DruidModule
    */
   private static final double PROCESSING_MEMORY_FRACTION = 0.15;
 
+  /**
+   * Default for the number of threads of a task. Tasks already run in parallel here, and share heap and threads.
+   */
+  private static final int DEFAULT_NUM_THREADS = 1;
+
   @Override
   public void configure(Binder binder)
   {
@@ -74,7 +79,7 @@ public class IndexerMemoryManagementModule implements DruidModule
         runtimeInfo.getMaxHeapSizeBytes(),
         MSQ_MEMORY_FRACTION,
         workerConfig.getCapacity(),
-        PeonMemoryManagementModule.getNumThreads(taskMemoryManagementConfig, processingConfig),
+        PeonMemoryManagementModule.getNumThreads(taskMemoryManagementConfig, processingConfig, DEFAULT_NUM_THREADS),
         lookupProvider
     );
   }

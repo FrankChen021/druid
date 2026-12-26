@@ -69,6 +69,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Queue;
+import java.util.Set;
 import java.util.function.Function;
 
 /**
@@ -100,6 +101,15 @@ public abstract class BaseLeafStageProcessor extends BasicStageProcessor
       }
       return vertices;
     });
+  }
+
+  /**
+   * Names of the columns that the query reads, or null if they are not known.
+   */
+  @Nullable
+  public Set<String> getRequiredColumns()
+  {
+    return originalQuery.getRequiredColumns();
   }
 
   @Override

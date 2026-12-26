@@ -215,6 +215,15 @@ public class MSQTestWorkerContext implements WorkerContext
     return Integer.getInteger(THREAD_COUNT_PROPERTY, 1);
   }
 
+  /**
+   * Uses helper threads if the shared processing pool has only one thread.
+   */
+  @Override
+  public boolean usesHelperThreads()
+  {
+    return threadCount() > 1 && Integer.getInteger(CalciteMSQTestsHelper.MSQTestModule.POOL_THREADS_PROPERTY, 1) == 1;
+  }
+
   @Override
   public DruidNode selfNode()
   {

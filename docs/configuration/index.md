@@ -1449,6 +1449,7 @@ Additional Peon configs include:
 |`druid.indexer.task.swappedIndexRelease.pollPeriod`|How often a streaming task that waits for queries to release persisted in-memory data checks whether it can continue. Must be positive and at most `PT1S`.|`PT0.1S`|
 |`druid.indexer.task.swappedIndexRelease.onTimeout`|Action when `druid.indexer.task.swappedIndexRelease.timeout` elapses: `ALERT` emits an alert and resumes reading, leaving the held data on heap outside the limit until released. `FAIL` fails the task.|`ALERT`|
 |`druid.indexer.server.maxChatRequests`|Maximum number of concurrent requests served by a task's chat handler. Set to 0 to disable limiting.|0|
+|`druid.msq.task.memory.maxThreads`|Maximum number of threads that each task of the [multi-stage query task engine](../multi-stage-query/concepts.md#parallelism) uses for processing. If you set this property, tasks use at most `druid.processing.numThreads` threads. Set to -1 to use all of them. If you do not set it, the number of threads does not depend on `druid.processing.numThreads`.|4 or the number of processors, whichever is lower. Lower if `druid.worker.baseTaskDirSize` limits the disk space of a task to less than 25 GB per thread.|
 |`druid.indexing.formats.maxStringLength`|Maximum number of characters to store per string dimension value. Longer values are truncated during ingestion. Does not apply to multi-value string dimensions. Can be overridden per-dimension using `maxStringLength` in the [dimension object](../ingestion/ingestion-spec.md#dimension-objects). Value must be >= 0.|`null` (no truncation)|
 
 If the Peon is running in remote mode, there must be an Overlord up and running. Peons in remote mode can set the following configurations:
@@ -1553,6 +1554,7 @@ Druid uses Jetty to serve HTTP requests.
 |`druid.processing.fifo`|If the processing queue should treat tasks of equal priority in a FIFO manner|`true`|
 |`druid.processing.tmpDir`|Path where temporary files created while processing a query should be stored. If specified, this configuration takes priority over the default `java.io.tmpdir` path.|path represented by `java.io.tmpdir`|
 |`druid.processing.parallelPoolInit`|(EXPERIMENTAL) Allows all merge/processing memory pools to be allocated in parallel on process launch. This may significantly speed up Indexer launch times if allocating several large buffers.|`false`|
+|`druid.msq.task.memory.maxThreads`|Maximum number of processing threads that each task of the [multi-stage query task engine](../multi-stage-query/concepts.md#parallelism) uses, up to `druid.processing.numThreads`. Set to -1 to use all of them.|1|
 
 The amount of direct memory needed by Druid is at least
 `druid.processing.buffer.sizeBytes * (druid.processing.numMergeBuffers + druid.processing.numThreads + 1)`. You can
