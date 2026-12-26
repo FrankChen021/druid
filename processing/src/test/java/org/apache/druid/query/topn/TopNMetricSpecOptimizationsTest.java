@@ -30,11 +30,14 @@ import org.apache.druid.query.aggregation.DoubleMinAggregatorFactory;
 import org.apache.druid.query.filter.DruidPredicateFactory;
 import org.apache.druid.query.filter.ValueMatcher;
 import org.apache.druid.query.monomorphicprocessing.RuntimeShapeInspector;
+import org.apache.druid.query.ordering.StringComparators;
 import org.apache.druid.segment.ColumnInspector;
 import org.apache.druid.segment.DimensionSelector;
 import org.apache.druid.segment.IdLookup;
 import org.apache.druid.segment.SimpleTopNOptimizationInspector;
 import org.apache.druid.segment.column.ColumnCapabilities;
+import org.apache.druid.segment.column.ColumnCapabilitiesImpl;
+import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.data.IndexedInts;
 import org.apache.druid.testing.InitializedNullHandlingTest;
 import org.junit.jupiter.api.Assertions;
@@ -217,7 +220,52 @@ public class TopNMetricSpecOptimizationsTest extends InitializedNullHandlingTest
     Assertions.assertEquals(Integer.valueOf(cardinality), thePair.rhs);
   }
 
+  @Test
+  public void testPreviousStopWithoutIdLookup()
+  {
+    // the previous stop can't be found in the dictionary, so all values are needed, not only the first ones
+    final int cardinality = 1234;
+    final TopNQuery query = new TopNQueryBuilder()
+        .dataSource(QueryRunnerTestHelper.DATA_SOURCE)
+        .granularity(QueryRunnerTestHelper.ALL_GRAN)
+        .dimension(QueryRunnerTestHelper.MARKET_DIMENSION)
+        .metric(new DimensionTopNMetricSpec("spot", StringComparators.LEXICOGRAPHIC))
+        .threshold(4)
+        .intervals("2018-05-30T00:00:00Z/2018-05-31T00:00:00Z")
+        .aggregators(AGGS)
+        .postAggregators(QueryRunnerTestHelper.ADD_ROWS_INDEX_CONSTANT)
+        .build();
+
+    final BaseTopNAlgorithm.AggregatorArrayProvider arrayProviderToTest = new BaseTopNAlgorithm.AggregatorArrayProvider(
+        makeFakeDimSelector(cardinality),
+        query,
+        makeCursorInspector(
+            "2018-05-30T00:00:00Z",
+            "2018-05-30T01:00:00Z",
+            cardinality,
+            new ColumnCapabilitiesImpl().setType(ColumnType.STRING)
+                                        .setDictionaryEncoded(true)
+                                        .setDictionaryValuesSorted(true)
+                                        .setDictionaryValuesUnique(true)
+        ),
+        cardinality
+    );
+
+    query.getTopNMetricSpec().configureOptimizer(arrayProviderToTest);
+    Assertions.assertEquals(Pair.of(0, cardinality), arrayProviderToTest.computeStartEnd(cardinality));
+  }
+
   private TopNCursorInspector makeCursorInspector(String start, String end, int cardinality)
+  {
+    return makeCursorInspector(start, end, cardinality, null);
+  }
+
+  private TopNCursorInspector makeCursorInspector(
+      String start,
+      String end,
+      int cardinality,
+      @Nullable ColumnCapabilities capabilities
+  )
   {
     return new TopNCursorInspector(
         new ColumnInspector()
@@ -226,7 +274,7 @@ public class TopNMetricSpecOptimizationsTest extends InitializedNullHandlingTest
           @Override
           public ColumnCapabilities getColumnCapabilities(String column)
           {
-            return null;
+            return capabilities;
           }
         },
         new SimpleTopNOptimizationInspector(true),
