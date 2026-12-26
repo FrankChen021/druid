@@ -682,7 +682,7 @@ public class CalciteScanTimeOrderQueryTest extends BaseCalciteQueryTest
     }
   }
 
-  @NotYetSupported({Modes.UNION_INPUT_WITH_UNPROJECTED_SORT_COLUMN, Modes.DD_UNION})
+  @NotYetSupported(Modes.DD_UNION)
   @Test
   public void testUnionAllOfLimitAndTable()
   {
@@ -733,7 +733,6 @@ public class CalciteScanTimeOrderQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.UNION_ALL_QUERY)
   @NotYetSupported(Modes.DD_UNION)
   @Test
   public void testUnionAllWithAggregateIsUnaffected()

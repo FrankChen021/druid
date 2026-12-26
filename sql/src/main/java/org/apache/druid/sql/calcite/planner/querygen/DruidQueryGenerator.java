@@ -34,6 +34,8 @@ import org.apache.druid.query.DataSource;
 import org.apache.druid.query.FilteredDataSource;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.UnionDataSource;
+import org.apache.druid.query.union.UnionQuery;
+import org.apache.druid.sql.calcite.planner.OffsetLimit;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.querygen.DruidQueryGenerator.PDQVertexFactory.PDQVertex;
 import org.apache.druid.sql.calcite.planner.querygen.SourceDescProducer.SourceDesc;
@@ -46,12 +48,14 @@ import org.apache.druid.sql.calcite.rel.logical.DruidJoin;
 import org.apache.druid.sql.calcite.rel.logical.DruidLogicalNode;
 import org.apache.druid.sql.calcite.rel.logical.DruidSort;
 import org.apache.druid.sql.calcite.rel.logical.DruidUnion;
+import org.apache.druid.sql.calcite.run.EngineFeature;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Stack;
+import java.util.stream.Collectors;
 
 /**
  * Converts a DAG of {@link DruidLogicalNode} convention to a native {@link DruidQuery} for execution.
@@ -149,12 +153,12 @@ public class DruidQueryGenerator
     }
   }
 
-  public DruidQuery buildQuery()
+  public NativeQueries buildQueries()
   {
     DruidNodeStack stack = new DruidNodeStack(vertexFactory.plannerContext);
     stack.push(relRoot);
     Vertex vertex = buildVertexFor(stack);
-    return vertex.buildQuery(true);
+    return vertex.buildRootQueries();
   }
 
   private Vertex buildVertexFor(DruidNodeStack stack)
@@ -204,6 +208,11 @@ public class DruidQueryGenerator
      * Builds the query.
      */
     DruidQuery buildQuery(boolean isRoot);
+
+    /**
+     * Builds the queries for the root of the plan.
+     */
+    NativeQueries buildRootQueries();
 
     /**
      * Extends the current vertex to include the specified parent.
@@ -332,6 +341,34 @@ public class DruidQueryGenerator
             !(topLevel) && tweaks.finalizeSubQuery(),
             true
         );
+      }
+
+      @Override
+      public NativeQueries buildRootQueries()
+      {
+        if (canRunInputsSeparately()) {
+          final Sort limit = partialDruidQuery.getSort();
+          return new NativeQueries(
+              inputs.stream().map(input -> input.buildQuery(true)).collect(Collectors.toList()),
+              limit == null ? OffsetLimit.none() : OffsetLimit.fromSort(limit)
+          );
+        } else {
+          return new NativeQueries(ImmutableList.of(buildQuery(true)), OffsetLimit.none());
+        }
+      }
+
+      /**
+       * Whether this vertex is a union, possibly with a limit, that can't be a {@link UnionDataSource}.
+       * If it's the root of the plan, then each input can run as a query of its own.
+       * This way, the Broker doesn't have to hold all rows in memory, as it does for a {@link UnionQuery}.
+       */
+      private boolean canRunInputsSeparately()
+      {
+        final RelNode node = partialDruidQuery.leafRel();
+        final boolean isLimit = node instanceof Sort sort && sort.getCollation().getFieldCollations().isEmpty();
+        return (isLimit ? node.getInput(0) : node) instanceof DruidUnion
+               && plannerContext.featureAvailable(EngineFeature.ALLOW_TOP_LEVEL_UNION_ALL)
+               && unwrapUnionArms() == null;
       }
 
       private SourceDesc getSource()

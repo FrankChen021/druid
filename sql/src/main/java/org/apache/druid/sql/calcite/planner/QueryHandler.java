@@ -74,6 +74,7 @@ import org.apache.druid.server.security.Action;
 import org.apache.druid.server.security.Resource;
 import org.apache.druid.server.security.ResourceAction;
 import org.apache.druid.sql.calcite.planner.querygen.DruidQueryGenerator;
+import org.apache.druid.sql.calcite.planner.querygen.NativeQueries;
 import org.apache.druid.sql.calcite.rel.DruidConvention;
 import org.apache.druid.sql.calcite.rel.DruidQuery;
 import org.apache.druid.sql.calcite.rel.DruidRel;
@@ -576,24 +577,24 @@ public abstract class QueryHandler extends SqlStatementHandler.BaseStatementHand
       }
 
       DruidQueryGenerator generator = new DruidQueryGenerator(plannerContext, (DruidLogicalNode) newRoot, rexBuilder);
-      DruidQuery baseQuery = generator.buildQuery();
+      final NativeQueries nativeQueries = generator.buildQueries();
       try {
-        log.info(
-            "final query : " +
-                new DefaultObjectMapper().writerWithDefaultPrettyPrinter().writeValueAsString(baseQuery.getQuery())
-        );
+        for (final DruidQuery druidQuery : nativeQueries.getQueries()) {
+          log.info(
+              "final query : " +
+                  new DefaultObjectMapper().writerWithDefaultPrettyPrinter().writeValueAsString(druidQuery.getQuery())
+          );
+        }
       }
       catch (JsonProcessingException e) {
         throw new RuntimeException(e);
       }
-      DruidQuery finalBaseQuery = baseQuery;
-      final Supplier<QueryResponse<Object[]>> resultsSupplier = () -> plannerContext.getQueryMaker().runQuery(finalBaseQuery);
 
       if (explain != null) {
-        return planExplanation(modifiedRootQueryRel, newRoot, () -> ImmutableList.of(finalBaseQuery));
+        return planExplanation(modifiedRootQueryRel, newRoot, nativeQueries::getQueries);
       }
 
-      return new PlannerResult(resultsSupplier, rowType);
+      return new PlannerResult(() -> nativeQueries.run(plannerContext.getQueryMaker()), rowType);
     } else {
       final DruidRel<?> druidRel = maybeAsTopLevelUnion(
           (DruidRel<?>) planner.transform(

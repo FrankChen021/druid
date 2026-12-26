@@ -20,8 +20,10 @@
 package org.apache.druid.sql.calcite.rel;
 
 import com.google.common.base.Preconditions;
+import com.google.common.base.Supplier;
 import com.google.common.collect.FluentIterable;
 import com.google.common.collect.Iterables;
+import com.google.common.collect.Lists;
 import org.apache.calcite.plan.RelOptCluster;
 import org.apache.calcite.plan.RelOptCost;
 import org.apache.calcite.plan.RelOptPlanner;
@@ -107,52 +109,63 @@ public class DruidUnionRel extends DruidRel<DruidUnionRel>
   }
 
   @Override
-  @SuppressWarnings({"unchecked", "rawtypes"})
   public QueryResponse<Object[]> runQuery()
   {
-    // Lazy: run each query in sequence, not all at once.
     if (limit == 0) {
       return new QueryResponse<>(Sequences.empty(), ResponseContext.createEmpty());
     } else {
-
-      // We run the first rel here for two reasons:
-      // 1) So that we get things running as normally expected when runQuery() is called
-      // 2) So that we have a QueryResponse to return, note that the response headers from the query will only
-      //    have values from this first query and will not contain values from subsequent queries.  This is definitely
-      //    sub-optimal, the other option would be to fire off all queries and combine their QueryResponses, but that
-      //    is also sub-optimal as it would consume parallel query resources and potentially starve the system.
-      //    Instead, we only return the headers from the first query and potentially exception out and fail the query
-      //    if there are any response headers that come from subsequent queries that are correctness concerns
-      final QueryResponse<Object[]> queryResponse = ((DruidRel) rels.get(0)).runQuery();
-
-      final List<Sequence<Object[]>> firstAsList = Collections.singletonList(queryResponse.getResults());
-      final Iterable<Sequence<Object[]>> theRestTransformed = FluentIterable
-          .from(rels.subList(1, rels.size()))
-          .transform(
-              rel -> {
-                final QueryResponse response = ((DruidRel) rel).runQuery();
-
-                final ResponseContext nextContext = response.getResponseContext();
-                final List<Interval> uncoveredIntervals = nextContext.getUncoveredIntervals();
-                if (uncoveredIntervals == null || uncoveredIntervals.isEmpty()) {
-                  return response.getResults();
-                } else {
-                  throw new ISE(
-                      "uncoveredIntervals[%s] existed on a sub-query of a union, incomplete data, failing",
-                      uncoveredIntervals
-                  );
-                }
-              }
-          );
-
-      final Iterable<Sequence<Object[]>> recombinedSequences = Iterables.concat(firstAsList, theRestTransformed);
-
-      final Sequence returnSequence = Sequences.concat(recombinedSequences);
-      return new QueryResponse<Object[]>(
-          limit > 0 ? returnSequence.limit(limit) : returnSequence,
+      final QueryResponse<Object[]> queryResponse =
+          runInOrder(Lists.transform(rels, rel -> () -> ((DruidRel<?>) rel).runQuery()));
+      return new QueryResponse<>(
+          limit > 0 ? queryResponse.getResults().limit(limit) : queryResponse.getResults(),
           queryResponse.getResponseContext()
       );
     }
+  }
+
+  /**
+   * Runs the inputs of a top-level "UNION ALL", and returns their rows one input after another.
+   * Each input starts when its first row is needed, except for the first input, which starts immediately.
+   */
+  public static QueryResponse<Object[]> runInOrder(final List<Supplier<QueryResponse<Object[]>>> inputs)
+  {
+    // We run the first input here for two reasons:
+    // 1) So that we get things running as normally expected when runQuery() is called
+    // 2) So that we have a QueryResponse to return, note that the response headers from the query will only
+    //    have values from this first query and will not contain values from subsequent queries.  This is definitely
+    //    sub-optimal, the other option would be to fire off all queries and combine their QueryResponses, but that
+    //    is also sub-optimal as it would consume parallel query resources and potentially starve the system.
+    //    Instead, we only return the headers from the first query and potentially exception out and fail the query
+    //    if there are any response headers that come from subsequent queries that are correctness concerns
+    final QueryResponse<Object[]> queryResponse = inputs.get(0).get();
+    if (inputs.size() == 1) {
+      return queryResponse;
+    }
+
+    final List<Sequence<Object[]>> firstAsList = Collections.singletonList(queryResponse.getResults());
+    final Iterable<Sequence<Object[]>> theRestTransformed = FluentIterable
+        .from(inputs.subList(1, inputs.size()))
+        .transform(
+            input -> {
+              final QueryResponse<Object[]> response = input.get();
+
+              final ResponseContext nextContext = response.getResponseContext();
+              final List<Interval> uncoveredIntervals = nextContext.getUncoveredIntervals();
+              if (uncoveredIntervals == null || uncoveredIntervals.isEmpty()) {
+                return response.getResults();
+              } else {
+                throw new ISE(
+                    "uncoveredIntervals[%s] existed on a sub-query of a union, incomplete data, failing",
+                    uncoveredIntervals
+                );
+              }
+            }
+        );
+
+    return new QueryResponse<>(
+        Sequences.concat(Iterables.concat(firstAsList, theRestTransformed)),
+        queryResponse.getResponseContext()
+    );
   }
 
   @Override

@@ -953,7 +953,6 @@ public class CalciteUnionQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
-  @NotYetSupported(Modes.UNION_QUERY_OVER_UNION_DATASOURCE)
   @Test
   public void testUnionAllWithFilteredNestedUnion()
   {
@@ -976,7 +975,6 @@ public class CalciteUnionQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
-  @NotYetSupported(Modes.UNION_INPUT_WITH_UNPROJECTED_SORT_COLUMN)
   @Test
   public void testUnionAllWithInputOrderedByUnprojectedColumn()
   {
@@ -1459,7 +1457,6 @@ public class CalciteUnionQueryTest extends BaseCalciteQueryTest
    * #21210: Calcite builds a UNION ALL b UNION ALL c as Union(Union(a, b), c), so sharing a literal in only the
    * first two branches triggered the bug and prevented UNION_MERGE from flattening the 3-way union in decoupled mode.
    */
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.UNION_ALL_QUERY)
   @Test
   public void testUnionAllTopLevelThreeBranchesFirstTwoShareLiteral()
   {

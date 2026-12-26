@@ -122,20 +122,110 @@ public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTes
   {
     skipVectorize();
     testBuilder()
-        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 4))
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 6))
+        .sql(
+            """
+                SELECT COUNT(*)
+                FROM (
+                  SELECT dim1
+                  FROM foo
+                  UNION ALL
+                  SELECT k
+                  FROM lookup.lookyloo
+                  LIMIT 2
+                )"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{2L}))
+        .run();
+  }
+
+  /**
+   * The native queries return more columns than the inputs of the union, and in another order.
+   */
+  @Test
+  public void testUnionAllOfDifferentQueryTypes()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, cnt
+                FROM foo
+                WHERE m1 = 5
+                UNION ALL
+                SELECT 'all', COUNT(*)
+                FROM numfoo
+                UNION ALL
+                SELECT dim2, SUM(cnt) * 10
+                FROM foo
+                WHERE m1 > 4
+                GROUP BY dim2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"def", 1L},
+                new Object[]{"all", 6L},
+                new Object[]{null, 10L},
+                new Object[]{"abc", 10L}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The Broker doesn't hold the rows of the inputs in memory, so they don't count as rows of subqueries.
+   */
+  @Test
+  public void testUnionAllReturnsMoreThanMaxSubqueryRows()
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 1))
         .sql(
             """
                 SELECT dim1
                 FROM foo
+                WHERE m1 > 4
                 UNION ALL
-                SELECT k
-                FROM lookup.lookyloo
-                LIMIT 2"""
+                SELECT dim2
+                FROM foo
+                GROUP BY dim2"""
         )
         .expectedResults(
             ImmutableList.of(
+                new Object[]{"def"},
+                new Object[]{"abc"},
+                new Object[]{null},
                 new Object[]{""},
-                new Object[]{"10.1"}
+                new Object[]{"a"},
+                new Object[]{"abc"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The default planner can't plan this query because of the OFFSET.
+   */
+  @Test
+  public void testUnionAllLimitOffset()
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 1))
+        .sql(
+            """
+                SELECT dim1
+                FROM foo
+                WHERE m1 > 4
+                UNION ALL
+                SELECT dim2
+                FROM foo
+                GROUP BY dim2
+                LIMIT 3 OFFSET 1"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"abc"},
+                new Object[]{null},
+                new Object[]{""}
             )
         )
         .run();
