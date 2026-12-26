@@ -733,6 +733,32 @@ public abstract class CalciteNestedDataQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testGroupByWithFilterOnNestedColumn()
+  {
+    testQuery(
+        """
+            SELECT string, SUM("long")
+            FROM druid.nested
+            WHERE nester = PARSE_JSON('"hello"')
+            GROUP BY string""",
+        ImmutableList.of(
+            GroupByQuery.builder()
+                        .setDataSource(DATA_SOURCE)
+                        .setInterval(querySegmentSpec(Filtration.eternity()))
+                        .setGranularity(Granularities.ALL)
+                        .setDimFilter(equality("nester", "hello", ColumnType.NESTED_DATA))
+                        .setDimensions(dimensions(new DefaultDimensionSpec("string", "d0")))
+                        .setAggregatorSpecs(aggregators(new LongSumAggregatorFactory("a0", "long")))
+                        .setContext(QUERY_CONTEXT_DEFAULT)
+                        .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"bbb", 4L}
+        )
+    );
+  }
+
+  @Test
   public void testGroupByRootPath()
   {
     testQuery(
