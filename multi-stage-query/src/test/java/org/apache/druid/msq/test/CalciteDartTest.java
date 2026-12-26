@@ -245,6 +245,29 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testExternalTableIsRejected()
+  {
+    final QueryTestBuilder testBuilder =
+        testBuilder()
+            .authResult(CalciteTests.SUPER_USER_AUTH_RESULT)
+            .sql(
+                """
+                    SELECT x
+                    FROM TABLE(EXTERN(
+                      '{"type":"inline","data":"a,1"}',
+                      '{"type":"csv","columns":["x","y"]}',
+                      '[{"name":"x","type":"string"},{"name":"y","type":"long"}]'
+                    ))"""
+            );
+
+    final DruidException e = Assertions.assertThrows(DruidException.class, testBuilder::run);
+    Assertions.assertEquals(
+        "Query could not be planned. A possible reason is [Cannot use [EXTERN] with SQL engine [msq-dart].]",
+        e.getMessage()
+    );
+  }
+
+  @Test
   public void testGroupBy()
   {
     testBuilder()

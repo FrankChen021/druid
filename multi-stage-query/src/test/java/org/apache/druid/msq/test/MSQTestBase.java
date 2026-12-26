@@ -456,6 +456,9 @@ public class MSQTestBase extends BaseCalciteQueryTest
 
     // Wait for workers to exit, so we don't pollute the shared executor for the next test.
     MSQTestControllerContext.waitForWorkersToExit();
+
+    // Otherwise Mockito keeps the spy in memory, and with it the injector and this test.
+    Mockito.framework().clearInlineMock(testTaskActionClient);
   }
 
   // This test is a Frankenstein creation: it uses the injector set up by the
@@ -657,7 +660,7 @@ public class MSQTestBase extends BaseCalciteQueryTest
         schemaProvider,
         qf.operatorTable(),
         qf.macroTable(),
-        PLANNER_CONFIG_DEFAULT,
+        plannerConfig(),
         authorizerMapper,
         objectMapper,
         CalciteTests.DRUID_SCHEMA_NAME,
@@ -690,6 +693,14 @@ public class MSQTestBase extends BaseCalciteQueryTest
   protected CatalogResolver createMockCatalogResolver()
   {
     return CatalogResolver.NULL_RESOLVER;
+  }
+
+  /**
+   * Config of the planner that the tests use.
+   */
+  protected PlannerConfig plannerConfig()
+  {
+    return PLANNER_CONFIG_DEFAULT;
   }
 
   /**

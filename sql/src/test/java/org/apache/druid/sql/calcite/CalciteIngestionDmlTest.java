@@ -407,7 +407,12 @@ public class CalciteIngestionDmlTest extends BaseCalciteQueryTest
       final Throwable e = Assertions.assertThrows(
           Throwable.class,
           () -> {
-            getSqlStatementFactory(plannerConfig, authConfig).directStatement(sqlQuery()).execute();
+            testBuilder()
+                .plannerConfig(plannerConfig)
+                .authConfig(authConfig)
+                .statementFactory()
+                .directStatement(sqlQuery())
+                .execute();
           }
       );
 

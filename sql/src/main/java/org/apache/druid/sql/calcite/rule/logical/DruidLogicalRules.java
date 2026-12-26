@@ -35,6 +35,7 @@ import org.apache.calcite.rel.logical.LogicalUnion;
 import org.apache.calcite.rel.logical.LogicalValues;
 import org.apache.calcite.rel.rules.PruneEmptyRules.RemoveEmptySingleRule.RemoveEmptySingleRuleConfig;
 import org.apache.calcite.rex.RexLiteral;
+import org.apache.druid.sql.calcite.external.ExternalTableScan;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.rel.logical.DruidLogicalConvention;
 import org.apache.druid.sql.calcite.rule.DruidConstantUnnestRule;
@@ -82,6 +83,13 @@ public class DruidLogicalRules
                 DruidTableScanRule.class.getSimpleName()
             ),
             new DruidBindableTableScanRule(),
+            new DruidExternalTableScanRule(
+                ExternalTableScan.class,
+                Convention.NONE,
+                DruidLogicalConvention.instance(),
+                DruidExternalTableScanRule.class.getSimpleName(),
+                plannerContext
+            ),
             new DruidAggregateRule(
                 LogicalAggregate.class,
                 Convention.NONE,

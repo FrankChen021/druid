@@ -107,6 +107,13 @@ public class DecoupledExtension implements BeforeEachCallback
           return super.expectedQueries(expectedQueries);
         }
       }
+
+      @Override
+      public boolean isDecoupledMode()
+      {
+        // The planner config selects the decoupled planner, also if a test replaces the query context.
+        return true;
+      }
     };
 
     boolean cannotVectorize = baseTest.cannotVectorize

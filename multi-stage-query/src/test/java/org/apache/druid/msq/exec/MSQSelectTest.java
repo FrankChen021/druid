@@ -3003,7 +3003,7 @@ public class MSQSelectTest extends MSQTestBase
     return localContext;
   }
 
-  private boolean isDurableStorageDestination(String contextName, Map<String, Object> context)
+  protected boolean isDurableStorageDestination(String contextName, Map<String, Object> context)
   {
     return QUERY_RESULTS_WITH_DURABLE_STORAGE.equals(contextName) || QUERY_RESULTS_WITH_DEFAULT_CONTEXT.equals(context);
   }
