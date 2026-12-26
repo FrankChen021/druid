@@ -30,11 +30,11 @@ import org.junit.jupiter.api.Test;
 public class SystemSchemaDataSourceTableTest
 {
   /**
-   * The {@code sys.segments} and {@code sys.server_segments} tables offer a native datasource only when native execution
-   * is enabled for system tables.
+   * The {@code sys.segments}, {@code sys.server_segments} and {@code sys.queries} tables offer a native datasource only
+   * when native execution is enabled for system tables.
    */
   @Test
-  public void testSegmentsTablesOfferDataSourceOnlyWhenEnabled()
+  public void testTablesOfferDataSourceOnlyWhenEnabled()
   {
     Assertions.assertNull(new SystemSchema.SegmentsTable(null, null, null, null, null, false).asDataSourceTable());
     Assertions.assertInstanceOf(
@@ -45,6 +45,11 @@ public class SystemSchemaDataSourceTableTest
     Assertions.assertInstanceOf(
         ServerSegmentsDataSourceTable.class,
         new SystemSchema.ServerSegmentsTable(null, null, null, true).asDataSourceTable()
+    );
+    Assertions.assertNull(new SystemSchema.QueriesTable(null, null, null, null, false).asDataSourceTable());
+    Assertions.assertInstanceOf(
+        QueriesDataSourceTable.class,
+        new SystemSchema.QueriesTable(null, null, null, null, true).asDataSourceTable()
     );
   }
 

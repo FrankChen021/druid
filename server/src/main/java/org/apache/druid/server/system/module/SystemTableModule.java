@@ -22,9 +22,11 @@ package org.apache.druid.server.system.module;
 import com.google.inject.Binder;
 import com.google.inject.Module;
 import com.google.inject.multibindings.MapBinder;
+import com.google.inject.multibindings.Multibinder;
 import org.apache.druid.guice.DruidBinders;
 import org.apache.druid.guice.LazySingleton;
 import org.apache.druid.query.SystemTableDataSource;
+import org.apache.druid.server.NativeRunningQueryProvider;
 import org.apache.druid.server.system.table.QueryContextParametersTableDescriptor;
 import org.apache.druid.server.system.table.SegmentsTableDescriptor;
 import org.apache.druid.server.system.table.ServerPropertiesTableDataProvider;
@@ -34,12 +36,15 @@ import org.apache.druid.server.system.table.ServersTableDescriptor;
 import org.apache.druid.server.system.table.SystemTableDataProvider;
 import org.apache.druid.server.system.table.SystemTableDescriptor;
 import org.apache.druid.server.system.table.SystemTableSegmentWrangler;
+import org.apache.druid.server.system.table.queries.QueriesTableDataProvider;
+import org.apache.druid.server.system.table.queries.QueriesTableDescriptor;
+import org.apache.druid.server.system.table.queries.RunningQueryProvider;
 
 import java.util.Properties;
 
 /**
  * Registers the segment wrangler that reads system tables, the descriptors of the native system tables, and the
- * {@code sys.server_properties} table.
+ * {@code sys.server_properties} and {@code sys.queries} tables.
  *
  * <p>Table-specific integrations contribute their own entries to the native system-table multibinders.</p>
  */
@@ -79,10 +84,20 @@ public class SystemTableModule implements Module
     // Only Brokers bind the provider of the query context parameters table, whose effective defaults are a Broker's.
     descriptorBinder.addBinding(QueryContextParametersTableDescriptor.TABLE_NAME)
                     .toInstance(new QueryContextParametersTableDescriptor());
+    descriptorBinder.addBinding(QueriesTableDescriptor.TABLE_NAME)
+                    .toInstance(new QueriesTableDescriptor());
     final MapBinder<String, SystemTableDataProvider> dataProviderBinder =
         MapBinder.newMapBinder(binder, String.class, SystemTableDataProvider.class);
     dataProviderBinder.addBinding(ServerPropertiesTableDescriptor.TABLE_NAME)
                       .to(ServerPropertiesTableDataProvider.class)
                       .in(LazySingleton.class);
+    dataProviderBinder.addBinding(QueriesTableDescriptor.TABLE_NAME)
+                      .to(QueriesTableDataProvider.class)
+                      .in(LazySingleton.class);
+
+    Multibinder.newSetBinder(binder, RunningQueryProvider.class)
+               .addBinding()
+               .to(NativeRunningQueryProvider.class)
+               .in(LazySingleton.class);
   }
 }
