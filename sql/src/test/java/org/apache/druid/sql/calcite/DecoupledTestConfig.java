@@ -127,6 +127,12 @@ public @interface DecoupledTestConfig
      */
     JOIN_LEFT_DIRECT_ACCESS,
     /**
+     * Different filter layout.
+     *
+     * Filter is pushed below join to the left.
+     */
+    JOIN_FILTER_LOCATIONS,
+    /**
      * New scans / etc.
      */
     DEFINETLY_WORSE_PLAN,
