@@ -43,6 +43,7 @@ import org.apache.druid.java.util.common.parsers.JSONPathFieldSpec;
 import org.apache.druid.java.util.common.parsers.JSONPathFieldType;
 import org.apache.druid.java.util.common.parsers.JSONPathSpec;
 import org.apache.druid.java.util.common.parsers.ParseException;
+import org.easymock.EasyMock;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -841,6 +842,17 @@ public class KinesisInputFormatTest
 
       Assertions.assertEquals(numExpectedIterations, numActualIterations);
     }
+  }
+
+  @Test
+  public void testSupportsConcurrentReaders()
+  {
+    final InputFormat json = new JsonInputFormat(null, null, null, null, null);
+    // Does not say that it supports them.
+    final InputFormat other = EasyMock.createNiceMock(InputFormat.class);
+    EasyMock.replay(other);
+    Assertions.assertTrue(new KinesisInputFormat(json, null, null).supportsConcurrentReaders());
+    Assertions.assertFalse(new KinesisInputFormat(other, null, null).supportsConcurrentReaders());
   }
 
   @Test

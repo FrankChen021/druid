@@ -100,4 +100,15 @@ public interface InputFormat
   {
     return RowAdapters.standardRow();
   }
+
+  /**
+   * Whether different threads can call {@link #createReader} and use the readers at the same time, one reader each.
+   * If true, the rows of a reader must also stay valid while the same reader reads the next entity,
+   * and it must be safe to read an entity again with another reader.
+   * Streaming ingestion then parses records ahead on helper threads.
+   */
+  default boolean supportsConcurrentReaders()
+  {
+    return false;
+  }
 }

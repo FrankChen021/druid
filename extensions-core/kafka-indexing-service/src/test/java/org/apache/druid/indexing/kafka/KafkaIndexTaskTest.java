@@ -85,6 +85,9 @@ import org.apache.druid.indexing.seekablestream.SeekableStreamIndexTaskRunner.St
 import org.apache.druid.indexing.seekablestream.SeekableStreamIndexTaskTestBase;
 import org.apache.druid.indexing.seekablestream.SeekableStreamStartSequenceNumbers;
 import org.apache.druid.indexing.seekablestream.SettableByteEntity;
+import org.apache.druid.indexing.seekablestream.common.OrderedPartitionableRecord;
+import org.apache.druid.indexing.seekablestream.common.RecordSupplier;
+import org.apache.druid.indexing.seekablestream.common.StreamPartition;
 import org.apache.druid.indexing.seekablestream.supervisor.SeekableStreamSupervisor;
 import org.apache.druid.jackson.JacksonModule;
 import org.apache.druid.java.util.common.DateTimes;
@@ -146,10 +149,14 @@ import org.apache.druid.timeline.DataSegment;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.OffsetSpec;
 import org.apache.kafka.clients.admin.RecordsToDelete;
+import org.apache.kafka.clients.consumer.LogTruncationException;
+import org.apache.kafka.clients.consumer.OffsetOutOfRangeException;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.header.Header;
+import org.easymock.EasyMock;
 import org.joda.time.Duration;
 import org.joda.time.Period;
 import org.junit.jupiter.api.AfterAll;
@@ -177,6 +184,7 @@ import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
@@ -717,6 +725,195 @@ public class KafkaIndexTaskTest extends SeekableStreamIndexTaskTestBase
     Assertions.assertEquals(7, observedSegmentGenerationMetrics.handOffCount());
     Assertions.assertEquals(4, observedSegmentGenerationMetrics.numPersists());
     verifyPersistAndMergeTimeMetricsArePositive(observedSegmentGenerationMetrics);
+  }
+
+  /**
+   * The polls return enough records for {@link KafkaIndexTaskRunner} to poll and parse ahead.
+   */
+  @Test
+  @Timeout(value = 60_000L, unit = TimeUnit.MILLISECONDS)
+  public void testIncrementalHandOffWithLargePolls() throws Exception
+  {
+    maxRowsPerSegment = 700;
+    maxParseExceptions = 100;
+
+    final int recordsPerPartition = 1_200;
+    final List<ProducerRecord<byte[], byte[]>> manyRecords = new ArrayList<>();
+    final Set<String> expectedRows = new TreeSet<>();
+    long bytes = 0;
+    int unparseable = 0;
+    int empty = 0;
+    for (int i = 0; i < 2 * recordsPerPartition; i++) {
+      final byte[] value;
+      if (i % 97 == 0) {
+        value = StringUtils.toUtf8("unparseable");
+        unparseable++;
+      } else if (i % 101 == 0) {
+        value = null;
+        empty++;
+      } else {
+        value = jbb("2011", "row" + i, "y", "10", "20.0", "1.0");
+        expectedRows.add("row" + i);
+      }
+      bytes += value == null ? 0 : value.length;
+      manyRecords.add(
+          new ProducerRecord<>(topic, i % 2, null, StringUtils.toUtf8("{\"key\":\"k\"}"), value, SAMPLE_HEADERS)
+      );
+    }
+    insertData(manyRecords);
+
+    final KafkaTopicPartition partition0 = new KafkaTopicPartition(false, topic, 0);
+    final KafkaTopicPartition partition1 = new KafkaTopicPartition(false, topic, 1);
+    final Map<KafkaTopicPartition, Long> endOffsets =
+        ImmutableMap.of(partition0, (long) recordsPerPartition, partition1, (long) recordsPerPartition);
+    final KafkaIndexTask task = createTask(
+        null,
+        new KafkaIndexTaskIOConfig(
+            0,
+            "sequence0",
+            new SeekableStreamStartSequenceNumbers<>(
+                topic,
+                ImmutableMap.of(partition0, 0L, partition1, 0L),
+                ImmutableSet.of()
+            ),
+            new SeekableStreamEndSequenceNumbers<>(topic, endOffsets),
+            kafkaServer.consumerProperties(),
+            KafkaSupervisorIOConfig.DEFAULT_POLL_TIMEOUT_MILLIS,
+            true,
+            null,
+            null,
+            KAFKA_INPUT_FORMAT,
+            null,
+            Duration.standardHours(2).getStandardMinutes(),
+            null
+        )
+    );
+
+    final ListenableFuture<TaskStatus> future = runTask(task);
+    int numCheckpoints = 0;
+    while (!future.isDone()) {
+      if (task.getRunner().getStatus() == Status.PAUSED) {
+        task.getRunner().setEndOffsets(ImmutableMap.copyOf(task.getRunner().getCurrentOffsets()), false);
+        numCheckpoints++;
+      }
+      Thread.sleep(10);
+    }
+    Assertions.assertEquals(TaskState.SUCCESS, future.get().getStatusCode());
+    Assertions.assertTrue(numCheckpoints > 0);
+
+    verifyTaskMetrics(
+        task,
+        RowMeters.with()
+                 .bytes(bytes)
+                 .unparseable(unparseable)
+                 .thrownAwayByReason(InputRowFilterResult.NULL_OR_EMPTY_RECORD, empty)
+                 .totalProcessed(expectedRows.size())
+    );
+    Assertions.assertEquals(
+        new KafkaDataSourceMetadata(new SeekableStreamEndSequenceNumbers<>(topic, endOffsets)),
+        newDataSchemaMetadata()
+    );
+    final List<String> publishedRows = new ArrayList<>();
+    for (final SegmentDescriptor descriptor : publishedDescriptors()) {
+      publishedRows.addAll(readSegmentColumn("dim1", descriptor));
+    }
+    Collections.sort(publishedRows);
+    Assertions.assertEquals(new ArrayList<>(expectedRows), publishedRows);
+  }
+
+  @Test
+  public void testPollAhead() throws Exception
+  {
+    final Map<String, Object> consumerProps = kafkaServer.consumerProperties();
+    final KafkaIndexTaskRunner runner = createRunner(consumerProps);
+    final RecordSupplier<KafkaTopicPartition, Long, KafkaRecordEntity> recordSupplier =
+        EasyMock.createStrictMock(RecordSupplier.class);
+    final List<OrderedPartitionableRecord<KafkaTopicPartition, Long, KafkaRecordEntity>> polled = new ArrayList<>();
+    final KafkaException exception = new KafkaException("test");
+    EasyMock.expect(recordSupplier.poll(0)).andReturn(polled);
+    EasyMock.expect(recordSupplier.poll(0)).andThrow(exception);
+    EasyMock.expect(recordSupplier.poll(0)).andReturn(polled);
+    EasyMock.replay(recordSupplier);
+
+    // Does not poll if the last poll returned fewer records than it could.
+    Assertions.assertEquals(List.of(), runner.pollAhead(recordSupplier, 499));
+    Assertions.assertSame(polled, runner.pollAhead(recordSupplier, 500));
+    Assertions.assertSame(
+        exception,
+        Assertions.assertThrows(KafkaException.class, () -> runner.pollAhead(recordSupplier, 500))
+    );
+
+    consumerProps.put("max.poll.records", " 200 ");
+    final KafkaIndexTaskRunner runnerWithSmallPolls = createRunner(consumerProps);
+    Assertions.assertEquals(List.of(), runnerWithSmallPolls.pollAhead(recordSupplier, 199));
+    Assertions.assertSame(polled, runnerWithSmallPolls.pollAhead(recordSupplier, 200));
+    EasyMock.verify(recordSupplier);
+  }
+
+  @Test
+  public void testGetRecordsHandlesOffsetOutOfRangeOfPollAhead() throws Exception
+  {
+    final KafkaIndexTaskRunner runner = createRunner(kafkaServer.consumerProperties());
+    final RecordSupplier<KafkaTopicPartition, Long, KafkaRecordEntity> recordSupplier =
+        EasyMock.createMock(RecordSupplier.class);
+    final StreamPartition<KafkaTopicPartition> partition0 =
+        StreamPartition.of(topic, new KafkaTopicPartition(false, topic, 0));
+    // The consumer throws a LogTruncationException only once, so nothing but the poll ahead throws here.
+    EasyMock.expect(recordSupplier.poll(0)).andThrow(
+        new LogTruncationException(
+            "test",
+            ImmutableMap.of(new TopicPartition(topic, 0), 7L, new TopicPartition(topic, 1), 8L),
+            ImmutableMap.of()
+        )
+    );
+    // The task has finished reading partition 1.
+    EasyMock.expect(recordSupplier.getAssignment()).andReturn(ImmutableSet.of(partition0));
+    EasyMock.expect(recordSupplier.getEarliestSequenceNumber(partition0)).andReturn(0L);
+    recordSupplier.seek(partition0, 7L);
+    EasyMock.expectLastCall();
+    EasyMock.replay(recordSupplier);
+
+    Assertions.assertEquals(List.of(), runner.pollAhead(recordSupplier, 500));
+    Assertions.assertEquals(List.of(), runner.getRecords(recordSupplier, null));
+    EasyMock.verify(recordSupplier);
+
+    // Now that it is handled, or if no partition is left, the task goes on.
+    EasyMock.reset(recordSupplier);
+    final List<OrderedPartitionableRecord<KafkaTopicPartition, Long, KafkaRecordEntity>> polled = new ArrayList<>();
+    EasyMock.expect(recordSupplier.poll(KafkaSupervisorIOConfig.DEFAULT_POLL_TIMEOUT_MILLIS)).andReturn(polled);
+    EasyMock.expect(recordSupplier.poll(0)).andThrow(
+        new OffsetOutOfRangeException(ImmutableMap.of(new TopicPartition(topic, 1), 8L))
+    );
+    EasyMock.expect(recordSupplier.getAssignment()).andReturn(ImmutableSet.of(partition0));
+    EasyMock.replay(recordSupplier);
+    Assertions.assertSame(polled, runner.getRecords(recordSupplier, null));
+    Assertions.assertEquals(List.of(), runner.pollAhead(recordSupplier, 500));
+    Assertions.assertEquals(List.of(), runner.getRecords(recordSupplier, null));
+    EasyMock.verify(recordSupplier);
+  }
+
+  private KafkaIndexTaskRunner createRunner(final Map<String, Object> consumerProps) throws JsonProcessingException
+  {
+    final KafkaTopicPartition partition = new KafkaTopicPartition(false, topic, 0);
+    final KafkaIndexTask task = createTask(
+        null,
+        new KafkaIndexTaskIOConfig(
+            0,
+            "sequence0",
+            new SeekableStreamStartSequenceNumbers<>(topic, ImmutableMap.of(partition, 0L), ImmutableSet.of()),
+            new SeekableStreamEndSequenceNumbers<>(topic, ImmutableMap.of(partition, 1L)),
+            consumerProps,
+            KafkaSupervisorIOConfig.DEFAULT_POLL_TIMEOUT_MILLIS,
+            true,
+            null,
+            null,
+            INPUT_FORMAT,
+            null,
+            Duration.standardHours(2).getStandardMinutes(),
+            null
+        )
+    );
+    return new KafkaIndexTaskRunner(task, LockGranularity.TIME_CHUNK);
   }
 
   @Test

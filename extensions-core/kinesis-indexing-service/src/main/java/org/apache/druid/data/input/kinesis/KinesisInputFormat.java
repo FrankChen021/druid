@@ -115,6 +115,12 @@ public class KinesisInputFormat implements InputFormat
     );
   }
 
+  @Override
+  public boolean supportsConcurrentReaders()
+  {
+    return valueFormat.supportsConcurrentReaders();
+  }
+
   @JsonProperty
   public InputFormat getValueFormat()
   {

@@ -56,14 +56,18 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ProtobufInputFormatTest
 {
@@ -140,6 +144,39 @@ public class ProtobufInputFormatTest
         NestedInputFormat.class
     );
     assertEquals(inputFormat, inputFormat2);
+  }
+
+  @Test
+  public void testConcurrentReaders() throws Exception
+  {
+    final ProtobufInputFormat inputFormat = new ProtobufInputFormat(flattenSpec, decoder);
+    assertTrue(inputFormat.supportsConcurrentReaders());
+
+    final DateTime dateTime = new DateTime(2012, 7, 12, 9, 30, ISOChronology.getInstanceUTC());
+    final ByteEntity entity = new ByteEntity(toByteBuffer(buildNestedData(dateTime)));
+    IntStream.range(0, 1_000).parallel().forEach(i -> {
+      try {
+        verifyNestedData(
+            inputFormat.createReader(new InputRowSchema(timestampSpec, dimensionsSpec, null), entity, null).read().next(),
+            dateTime
+        );
+      }
+      catch (IOException e) {
+        throw new UncheckedIOException(e);
+      }
+    });
+  }
+
+  @Test
+  public void testSchemaRegistryDoesNotSupportConcurrentReaders()
+  {
+    // All readers use the same ProtobufSchema, which creates its descriptor lazily without synchronization.
+    assertFalse(
+        new ProtobufInputFormat(
+            flattenSpec,
+            new SchemaRegistryBasedProtobufBytesDecoder("http://test:8081", 100, null, null, null, null)
+        ).supportsConcurrentReaders()
+    );
   }
 
   @Test
