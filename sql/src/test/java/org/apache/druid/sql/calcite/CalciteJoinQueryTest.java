@@ -2834,8 +2834,16 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   public void testLeftJoinWithConditionOnRightTableBelowFilter()
   {
     testOuterJoinBelowFilter(
-        "SELECT l.dim1 AS k, r.m1 AS v FROM foo l LEFT JOIN foo r ON l.dim1 = r.dim1 AND r.m1 > 4",
-        "k <> '1'",
+        """
+            SELECT k, v
+            FROM (
+              SELECT
+                l.dim1 AS k,
+                r.m1 AS v
+              FROM foo l
+              LEFT JOIN foo r ON l.dim1 = r.dim1 AND r.m1 > 4
+            )
+            WHERE k <> '1'""",
         new Object[]{"", null},
         new Object[]{"10.1", null},
         new Object[]{"2", null},
@@ -2849,8 +2857,16 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   {
     assumeFalse(isRunningMSQ() && isSortBasedJoin() == false, "MSQ refuses to do RIGHT join with broadcast.");
     testOuterJoinBelowFilter(
-        "SELECT r.dim1 AS k, l.m1 AS v FROM foo l RIGHT JOIN foo r ON l.dim1 = r.dim1 AND l.m1 > 4",
-        "k <> '1'",
+        """
+            SELECT k, v
+            FROM (
+              SELECT
+                r.dim1 AS k,
+                l.m1 AS v
+              FROM foo l
+              RIGHT JOIN foo r ON l.dim1 = r.dim1 AND l.m1 > 4
+            )
+            WHERE k <> '1'""",
         new Object[]{"", null},
         new Object[]{"10.1", null},
         new Object[]{"2", null},
@@ -2865,8 +2881,16 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     assumeFalse(isRunningMSQ() && isSortBasedJoin() == false, "MSQ refuses to do FULL join with broadcast.");
     // The filter turns this into a LEFT join.
     testOuterJoinBelowFilter(
-        "SELECT l.dim1 AS k, r.m1 AS v FROM foo l FULL JOIN foo r ON l.dim1 = r.dim1 AND r.m1 > 4",
-        "k <> '1'",
+        """
+            SELECT k, v
+            FROM (
+              SELECT
+                l.dim1 AS k,
+                r.m1 AS v
+              FROM foo l
+              FULL JOIN foo r ON l.dim1 = r.dim1 AND r.m1 > 4
+            )
+            WHERE k <> '1'""",
         new Object[]{"", null},
         new Object[]{"10.1", null},
         new Object[]{"2", null},
@@ -2879,8 +2903,16 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   public void testLeftJoinWithConditionOnRightTableBelowFilterForRowsWithoutMatch()
   {
     testOuterJoinBelowFilter(
-        "SELECT l.dim1 AS k, r.m1 AS v FROM foo l LEFT JOIN foo r ON l.dim1 = r.dim1 AND r.m1 > 4",
-        "v IS NULL",
+        """
+            SELECT k, v
+            FROM (
+              SELECT
+                l.dim1 AS k,
+                r.m1 AS v
+              FROM foo l
+              LEFT JOIN foo r ON l.dim1 = r.dim1 AND r.m1 > 4
+            )
+            WHERE v IS NULL""",
         new Object[]{"", null},
         new Object[]{"10.1", null},
         new Object[]{"2", null},
@@ -2888,15 +2920,18 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  private void testOuterJoinBelowFilter(final String joinSql, final String filter, final Object[]... expectedResults)
+  /**
+   * Runs a query with a filter above an outer join.
+   * The join has to be in a subquery, because the planner handles a filter directly above a sort-merge join in an earlier step.
+   */
+  private void testOuterJoinBelowFilter(final String sql, final Object[]... expectedResults)
   {
     assumeTrue(
         isSortBasedJoin() || testBuilder().isDecoupledMode(),
         "The coupled planner can only plan this with sort-merge joins."
     );
-    // The join is a subquery, because the planner handles a filter directly above a sort-merge join in an earlier step.
     testBuilder()
-        .sql("SELECT k, v FROM (" + joinSql + ") WHERE " + filter)
+        .sql(sql)
         .expectedResults(new UnorderedResultsVerifier(Arrays.asList(expectedResults), ResultMatchMode.EQUALS, null))
         .run();
   }
@@ -2905,25 +2940,62 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   public void testOuterJoinWithUnsupportedConditionOnOneTableBelowFilter()
   {
     assumeFalse(isRunningMSQ(), "MSQ can support some of these conditions with sort-merge joins.");
-    for (final String joinSql : Arrays.asList(
-        "SELECT l.dim1 AS k, r.m1 AS v FROM foo l LEFT JOIN foo r ON l.dim1 = r.dim1 AND l.m1 > 4",
-        "SELECT r.dim1 AS k, l.m1 AS v FROM foo l RIGHT JOIN foo r ON l.dim1 = r.dim1 AND r.m1 > 4",
-        "SELECT r.dim1 AS k, l.m1 AS v FROM foo l FULL JOIN foo r ON l.dim1 = r.dim1 AND r.m1 > 4"
-    )) {
-      assertQueryIsUnplannable(
-          "SELECT k, v FROM (" + joinSql + ") WHERE k <> '1'",
-          "SQL requires a join with 'GREATER_THAN' condition that is not supported."
-      );
-    }
+    final String expectedError = "SQL requires a join with 'GREATER_THAN' condition that is not supported.";
+    assertQueryIsUnplannable(
+        """
+            SELECT k, v
+            FROM (
+              SELECT
+                l.dim1 AS k,
+                r.m1 AS v
+              FROM foo l
+              LEFT JOIN foo r ON l.dim1 = r.dim1 AND l.m1 > 4
+            )
+            WHERE k <> '1'""",
+        expectedError
+    );
+    assertQueryIsUnplannable(
+        """
+            SELECT k, v
+            FROM (
+              SELECT
+                r.dim1 AS k,
+                l.m1 AS v
+              FROM foo l
+              RIGHT JOIN foo r ON l.dim1 = r.dim1 AND r.m1 > 4
+            )
+            WHERE k <> '1'""",
+        expectedError
+    );
+    assertQueryIsUnplannable(
+        """
+            SELECT k, v
+            FROM (
+              SELECT
+                r.dim1 AS k,
+                l.m1 AS v
+              FROM foo l
+              FULL JOIN foo r ON l.dim1 = r.dim1 AND r.m1 > 4
+            )
+            WHERE k <> '1'""",
+        expectedError
+    );
   }
 
   @Test
   public void testLeftJoinWithUnsupportedConditionOnBothTablesBelowFilter()
   {
     assertQueryIsUnplannable(
-        "SELECT k, v FROM (\n"
-        + "  SELECT l.dim1 AS k, r.m1 AS v FROM foo l LEFT JOIN foo r ON l.dim2 = r.dim2 AND l.m1 < r.m1\n"
-        + ") WHERE k <> '1'",
+        """
+            SELECT k, v
+            FROM (
+              SELECT
+                l.dim1 AS k,
+                r.m1 AS v
+              FROM foo l
+              LEFT JOIN foo r ON l.dim2 = r.dim2 AND l.m1 < r.m1
+            )
+            WHERE k <> '1'""",
         "SQL requires a join with 'LESS_THAN' condition that is not supported."
     );
   }
@@ -2933,9 +3005,16 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   {
     testBuilder()
         .sql(
-            "SELECT k, v FROM (\n"
-            + "  SELECT l.dim1 AS k, r.m1 AS v FROM foo l LEFT JOIN foo r ON l.dim2 = r.dim2 AND l.m1 < r.m1\n"
-            + ") WHERE v > 3"
+            """
+                SELECT k, v
+                FROM (
+                  SELECT
+                    l.dim1 AS k,
+                    r.m1 AS v
+                  FROM foo l
+                  LEFT JOIN foo r ON l.dim2 = r.dim2 AND l.m1 < r.m1
+                )
+                WHERE v > 3"""
         )
         .expectedResults(ImmutableList.of(new Object[]{"", 4f}))
         .run();
