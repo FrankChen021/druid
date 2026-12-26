@@ -339,6 +339,108 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testTableAppend()
+  {
+    testBuilder()
+        .sql("SELECT dim1, dim4, dbl1 FROM TABLE(APPEND('foo', 'numfoo')) WHERE dim1 IN ('2', 'abc') ORDER BY 2, 1")
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"2", null, null},
+                new Object[]{"abc", null, null},
+                new Object[]{"2", "a", 0.0},
+                new Object[]{"abc", "b", null}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testTableAppendGroupBy()
+  {
+    testBuilder()
+        .sql("SELECT dim4, COUNT(*), SUM(m1) FROM TABLE(APPEND('foo', 'numfoo', 'foo')) GROUP BY dim4")
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, 12L, 42.0},
+                new Object[]{"a", 3L, 6.0},
+                new Object[]{"b", 3L, 15.0}
+            )
+        )
+        .run();
+  }
+
+  @EnumSource(JoinAlgorithm.class)
+  @ParameterizedTest
+  public void testTableAppendInJoin(JoinAlgorithm joinAlgorithm)
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.SQL_JOIN_ALGORITHM, joinAlgorithm))
+        .sql(
+            "SELECT l.dim1, l.dim4, r.dim4\n"
+            + "FROM TABLE(APPEND('foo', 'numfoo')) l INNER JOIN TABLE(APPEND('foo', 'numfoo')) r ON l.dim1 = r.dim1\n"
+            + "WHERE l.m1 = 6\n"
+            + "ORDER BY 2, 3"
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"abc", null, null},
+                new Object[]{"abc", null, "b"},
+                new Object[]{"abc", "b", null},
+                new Object[]{"abc", "b", "b"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The time condition doesn't apply to a global table on the right side of a join,
+   * but it does if the table is appended to one that isn't global.
+   */
+  @Test
+  public void testTableAppendInJoinWithTimeCondition()
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.SQL_TIME_CONDITION, "2001/2002"))
+        .sql(
+            "SELECT r.dim1, COUNT(*)\n"
+            + "FROM foo INNER JOIN TABLE(APPEND('broadcast', 'numfoo')) r ON foo.cnt = r.cnt\n"
+            + "WHERE foo.dim1 = 'abc'\n"
+            + "GROUP BY r.dim1"
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"1", 2L},
+                new Object[]{"abc", 2L},
+                new Object[]{"def", 2L}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testTableAppendWithRestrictedTable()
+  {
+    testRestricted(
+        "SELECT dim4, m1 FROM TABLE(APPEND('numfoo', 'restrictedDatasource_m1_is_6', 'numfoo')) WHERE m1 >= 5 ORDER BY 2, 1",
+        ImmutableList.of(
+            new Object[]{"b", 5.0f},
+            new Object[]{"b", 5.0f},
+            new Object[]{null, 6.0f},
+            new Object[]{"b", 6.0f},
+            new Object[]{"b", 6.0f}
+        ),
+        ImmutableList.of(
+            new Object[]{null, 5.0f},
+            new Object[]{"b", 5.0f},
+            new Object[]{"b", 5.0f},
+            new Object[]{null, 6.0f},
+            new Object[]{"b", 6.0f},
+            new Object[]{"b", 6.0f}
+        )
+    );
+  }
+
+  @Test
   public void testSelectFromFooLimit2()
   {
     testBuilder()
