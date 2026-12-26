@@ -530,7 +530,7 @@ public class CalciteScanTimeOrderQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
-  @NotYetSupported({Modes.UNION_TIME_ORDERED_LIMIT, Modes.DD_UNION})
+  @NotYetSupported(Modes.DD_UNION)
   @Test
   public void testUnionAllWithAliasedTimeAndLimit()
   {
@@ -568,7 +568,7 @@ public class CalciteScanTimeOrderQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
-  @NotYetSupported({Modes.UNION_TIME_ORDERED_LIMIT, Modes.DD_UNION})
+  @NotYetSupported(Modes.DD_UNION)
   @Test
   public void testUnionAllWithLimit()
   {
@@ -1061,7 +1061,6 @@ public class CalciteScanTimeOrderQueryTest extends BaseCalciteQueryTest
     }
   }
 
-  @NotYetSupported(Modes.TIME_ORDERED_SCALAR_SUBQUERY)
   @Test
   public void testScalarSubqueryInSelect()
   {
