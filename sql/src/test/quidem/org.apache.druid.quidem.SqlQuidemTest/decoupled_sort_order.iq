@@ -1,0 +1,221 @@
+!set plannerStrategy DECOUPLED
+!use druidtest://?numMergeBuffers=3
+!set outputformat mysql
+
+# Constant sort keys are left out, so the sort has fewer keys than the query, or there is none.
+
+SELECT 'a' AS c, dim2, COUNT(*) AS cnt FROM foo GROUP BY 1, 2 ORDER BY 1 DESC, 3 DESC, 2;
++---+------+-----+
+| c | dim2 | cnt |
++---+------+-----+
+| a |      |   2 |
+| a | a    |   2 |
+| a |      |   1 |
+| a | abc  |   1 |
++---+------+-----+
+(4 rows)
+
+!ok
+DruidProject(c=['a'], dim2=[$0], cnt=[$1], druid=[logical])
+  DruidSort(sort0=[$1], sort1=[$0], dir0=[DESC], dir1=[ASC], druid=[logical])
+    DruidAggregate(group=[{2}], cnt=[COUNT()], druid=[logical])
+      DruidTableScan(table=[[druid, foo]], druid=[logical])
+
+!druidPlan
+
+SELECT dim2, m1, COUNT(*) AS cnt FROM foo WHERE dim2 = 'a' GROUP BY 1, 2 ORDER BY 2 DESC, 1, 3;
++------+-----+-----+
+| dim2 | m1  | cnt |
++------+-----+-----+
+| a    | 4.0 |   1 |
+| a    | 1.0 |   1 |
++------+-----+-----+
+(2 rows)
+
+!ok
+DruidProject(dim2=[CAST('a':VARCHAR):VARCHAR], m1=[$0], cnt=[$1], druid=[logical])
+  DruidSort(sort0=[$0], sort1=[$1], dir0=[DESC], dir1=[ASC], druid=[logical])
+    DruidAggregate(group=[{5}], cnt=[COUNT()], druid=[logical])
+      DruidFilter(condition=[=($2, 'a')])
+        DruidTableScan(table=[[druid, foo]], druid=[logical])
+
+!druidPlan
+
+SELECT CAST(NULL AS VARCHAR) AS c, __time FROM foo ORDER BY 1, 2 DESC LIMIT 2 OFFSET 1;
++---+-------------------------+
+| c | __time                  |
++---+-------------------------+
+|   | 2001-01-02 00:00:00.000 |
+|   | 2001-01-01 00:00:00.000 |
++---+-------------------------+
+(2 rows)
+
+!ok
+DruidProject(c=[null:VARCHAR], __time=[$0], druid=[logical])
+  DruidSort(sort0=[$0], dir0=[DESC], offset=[1], fetch=[2], druid=[logical])
+    DruidProject(__time=[$0], druid=[logical])
+      DruidTableScan(table=[[druid, foo]], druid=[logical])
+
+!druidPlan
+
+SELECT 0 AS c FROM foo ORDER BY 1 LIMIT 2;
++---+
+| c |
++---+
+| 0 |
+| 0 |
++---+
+(2 rows)
+
+!ok
+DruidProject(c=[0], druid=[logical])
+  DruidSort(fetch=[2], druid=[logical])
+    DruidTableScan(table=[[druid, foo]], druid=[logical])
+
+!druidPlan
+
+# Two sort keys are the same column.
+
+SELECT DISTINCT cnt AS a, CASE WHEN cnt BETWEEN 2 AND 1 THEN cnt ELSE cnt END AS b, m2 FROM foo ORDER BY 1, 2 DESC, 3 DESC;
++---+---+-----+
+| a | b | m2  |
++---+---+-----+
+| 1 | 1 | 6.0 |
+| 1 | 1 | 5.0 |
+| 1 | 1 | 4.0 |
+| 1 | 1 | 3.0 |
+| 1 | 1 | 2.0 |
+| 1 | 1 | 1.0 |
++---+---+-----+
+(6 rows)
+
+!ok
+DruidProject(a=[$0], b=[$0], m2=[$1], druid=[logical])
+  DruidSort(sort0=[$0], sort1=[$1], dir0=[ASC], dir1=[DESC], druid=[logical])
+    DruidAggregate(group=[{4, 6}], druid=[logical])
+      DruidTableScan(table=[[druid, foo]], druid=[logical])
+
+!druidPlan
+
+# There is no sort, because the optimizations leave only constant rows.
+
+SELECT COUNT(*) AS cnt FROM foo WHERE m1 > m1 ORDER BY 1 LIMIT 2;
++-----+
+| cnt |
++-----+
+|   0 |
++-----+
+(1 row)
+
+!ok
+DruidSort(fetch=[2], druid=[logical])
+  DruidValues(tuples=[[{ 0 }]])
+
+!druidPlan
+
+SELECT 3 AS c, FLOOR(TIMESTAMP '2000-01-01 00:00:00' TO YEAR) AS t FROM (VALUES (1), (2)) ORDER BY 1, 2 DESC;
++---+---------------------+
+| c | t                   |
++---+---------------------+
+| 3 | 2000-01-01 00:00:00 |
+| 3 | 2000-01-01 00:00:00 |
++---+---------------------+
+(2 rows)
+
+!ok
+DruidValues(tuples=[[{ 3, 2000-01-01 00:00:00 }, { 3, 2000-01-01 00:00:00 }]])
+
+!druidPlan
+
+# A sort by a cast becomes a sort by the column below it, if that leads to the same order.
+
+SELECT dim2, CAST(m1 AS BIGINT) AS m, SUM(cnt) AS cnt FROM foo GROUP BY dim2, m1 ORDER BY 1, 2;
++------+---+-----+
+| dim2 | m | cnt |
++------+---+-----+
+|      | 2 |   1 |
+|      | 6 |   1 |
+|      | 3 |   1 |
+| a    | 1 |   1 |
+| a    | 4 |   1 |
+| abc  | 5 |   1 |
++------+---+-----+
+(6 rows)
+
+!ok
+DruidProject(dim2=[$0], m=[CAST($1):BIGINT], cnt=[$2], druid=[logical])
+  DruidAggregate(group=[{2, 5}], cnt=[SUM($4)], druid=[logical])
+    DruidTableScan(table=[[druid, foo]], druid=[logical])
+
+!druidPlan
+
+# Here it doesn't: 1.0 and 1.7 are the same after the cast, so their rows must be sorted by m1.
+
+SELECT CAST(dbl1 AS BIGINT) AS d, m1, COUNT(*) AS cnt FROM numfoo GROUP BY dbl1, m1 ORDER BY 1, 2 DESC;
++---+-----+-----+
+| d | m1  | cnt |
++---+-----+-----+
+|   | 6.0 |   1 |
+|   | 5.0 |   1 |
+|   | 4.0 |   1 |
+| 0 | 3.0 |   1 |
+| 1 | 2.0 |   1 |
+| 1 | 1.0 |   1 |
++---+-----+-----+
+(6 rows)
+
+!ok
+DruidSort(sort0=[$0], sort1=[$1], dir0=[ASC], dir1=[DESC], druid=[logical])
+  DruidProject(d=[CAST($0):BIGINT], m1=[$1], cnt=[$2], druid=[logical])
+    DruidAggregate(group=[{7, 14}], cnt=[COUNT()], druid=[logical])
+      DruidTableScan(table=[[druid, numfoo]], druid=[logical])
+
+!druidPlan
+
+# The rows of the subquery are only sorted by x within the same value of dim2, so the outer sort must stay.
+
+SELECT * FROM (SELECT dim2, - m1 AS x FROM foo GROUP BY dim2, m1 ORDER BY dim2, m1 LIMIT 5) ORDER BY 2 DESC;
++------+------+
+| dim2 | x    |
++------+------+
+| a    | -1.0 |
+|      | -2.0 |
+|      | -3.0 |
+| a    | -4.0 |
+|      | -6.0 |
++------+------+
+(5 rows)
+
+!ok
+DruidProject(dim2=[$0], x=[$1], druid=[logical])
+  DruidSort(sort0=[$1], dir0=[DESC], druid=[logical])
+    DruidProject(dim2=[$0], x=[-($1)], m1=[$1], druid=[logical])
+      DruidSort(sort0=[$0], sort1=[$1], dir0=[ASC], dir1=[ASC], fetch=[5], druid=[logical])
+        DruidAggregate(group=[{2, 5}], druid=[logical])
+          DruidTableScan(table=[[druid, foo]], druid=[logical])
+
+!druidPlan
+
+# For the same reason, the window function must sort the rows by d.
+
+SELECT dim2, d, ROW_NUMBER() OVER (ORDER BY d) AS rn
+FROM (SELECT dim2, CAST(m1 AS BIGINT) AS d FROM foo GROUP BY dim2, m1 ORDER BY dim2, m1 LIMIT 5);
++------+---+----+
+| dim2 | d | rn |
++------+---+----+
+|      | 3 |  3 |
+| a    | 1 |  1 |
+| a    | 4 |  4 |
+|      | 2 |  2 |
+|      | 6 |  5 |
++------+---+----+
+(5 rows)
+
+!ok
+DruidWindow(window#0=[window(order by [1] rows between UNBOUNDED PRECEDING and CURRENT ROW aggs [ROW_NUMBER()])])
+  DruidProject(dim2=[$0], d=[CAST($1):BIGINT], druid=[logical])
+    DruidSort(sort0=[$0], sort1=[$1], dir0=[ASC], dir1=[ASC], fetch=[5], druid=[logical])
+      DruidAggregate(group=[{2, 5}], druid=[logical])
+        DruidTableScan(table=[[druid, foo]], druid=[logical])
+
+!druidPlan
