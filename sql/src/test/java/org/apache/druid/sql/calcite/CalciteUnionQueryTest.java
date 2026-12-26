@@ -481,7 +481,6 @@ public class CalciteUnionQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
-  @NotYetSupported(Modes.NOT_ENOUGH_RULES)
   @Test
   public void testUnionAllLexicographicTopNOverFilteredRenamedArm()
   {

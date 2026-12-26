@@ -49,8 +49,10 @@ import org.apache.calcite.rel.rules.JoinPushThroughJoinRule;
 import org.apache.calcite.rel.rules.ProjectMergeRule;
 import org.apache.calcite.rel.rules.ProjectRemoveRule;
 import org.apache.calcite.rel.rules.PruneEmptyRules;
+import org.apache.calcite.sql.SqlExplain;
 import org.apache.calcite.sql.SqlExplainFormat;
 import org.apache.calcite.sql.SqlExplainLevel;
+import org.apache.calcite.sql.SqlNode;
 import org.apache.calcite.sql2rel.RelDecorrelator;
 import org.apache.calcite.tools.Program;
 import org.apache.calcite.tools.Programs;
@@ -59,6 +61,7 @@ import org.apache.druid.java.util.common.logger.Logger;
 import org.apache.druid.query.JoinAlgorithm;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.sql.calcite.external.ExternalTableScanRule;
+import org.apache.druid.sql.calcite.parser.DruidSqlIngest;
 import org.apache.druid.sql.calcite.rule.AggregateMergeRule;
 import org.apache.druid.sql.calcite.rule.AggregatePullUpLookupRule;
 import org.apache.druid.sql.calcite.rule.CaseToCoalesceRule;
@@ -80,13 +83,16 @@ import org.apache.druid.sql.calcite.rule.RewriteFirstValueLastValueRule;
 import org.apache.druid.sql.calcite.rule.SortCollapseRule;
 import org.apache.druid.sql.calcite.rule.logical.DruidAggregateRemoveRedundancyRule;
 import org.apache.druid.sql.calcite.rule.logical.DruidJoinRule;
+import org.apache.druid.sql.calcite.rule.logical.DruidLogicalConventionProgram;
 import org.apache.druid.sql.calcite.rule.logical.DruidLogicalRules;
+import org.apache.druid.sql.calcite.rule.logical.DruidSortProjectTransposeRule;
 import org.apache.druid.sql.calcite.rule.logical.LogicalUnnestRule;
 import org.apache.druid.sql.calcite.rule.logical.UnnestInputCleanupRule;
 import org.apache.druid.sql.calcite.run.EngineFeature;
 import org.apache.druid.sql.hook.DruidHook;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 
@@ -265,8 +271,9 @@ public class CalciteRulesManager
   public List<Program> programs(final PlannerContext plannerContext)
   {
     final boolean isDebug = plannerContext.queryContext().isDebug();
-    final Program druidPreProgram = buildPreProgram(plannerContext, true);
-    final Program bindablePreProgram = buildPreProgram(plannerContext, false);
+    final Program druidPreProgram = buildPreProgram(plannerContext, true, false);
+    final Program bindablePreProgram = buildPreProgram(plannerContext, false, false);
+    final Program decoupledPreProgram = buildPreProgram(plannerContext, true, true);
 
     return ImmutableList.of(
         Programs.sequence(
@@ -282,11 +289,11 @@ public class CalciteRulesManager
             new LoggingProgram("After bindable volcano planner program", isDebug)
         ),
         Programs.sequence(
-            druidPreProgram,
+            decoupledPreProgram,
             buildDecoupledLogicalOptimizationProgram(plannerContext),
             SaveLogicalPlanProgram.INSTANCE,
             new LoggingProgram("After DecoupledLogicalOptimizationProgram program", isDebug),
-            Programs.ofRules(logicalConventionRuleSet(plannerContext)),
+            new DruidLogicalConventionProgram(logicalConventionRuleSet(plannerContext)),
             new LoggingProgram("After logical volcano planner program", isDebug)
         )
     );
@@ -297,7 +304,13 @@ public class CalciteRulesManager
     final HepProgramBuilder builder = HepProgram.builder();
     builder.addMatchOrder(HepMatchOrder.BOTTOM_UP);
     builder.addMatchLimit(CalciteRulesManager.HEP_DEFAULT_MATCH_LIMIT);
-    builder.addRuleCollection(baseRuleSet(plannerContext, false));
+    final List<RelOptRule> baseRules = new ArrayList<>(baseRuleSet(plannerContext, false));
+    Collections.replaceAll(baseRules, CoreRules.SORT_PROJECT_TRANSPOSE, DruidSortProjectTransposeRule.INSTANCE);
+    if (isIngestion(plannerContext.getSqlNode())) {
+      // The sort keys come from CLUSTERED BY, which also decides on the shard spec and on the order of the columns in the segments.
+      baseRules.remove(CoreRules.SORT_REMOVE_CONSTANT_KEYS);
+    }
+    builder.addRuleCollection(baseRules);
     builder.addRuleInstance(CoreRules.UNION_MERGE);
     builder.addRuleInstance(FilterCorrelateRule.Config.DEFAULT.toRule());
     builder.addRuleInstance(filterProjectTransposeRule(plannerContext));
@@ -320,13 +333,23 @@ public class CalciteRulesManager
     );
   }
 
+  private static boolean isIngestion(final SqlNode statement)
+  {
+    return (statement instanceof SqlExplain explain ? explain.getExplicandum() : statement) instanceof DruidSqlIngest;
+  }
+
   /**
    * Build the program that runs prior to the cost-based {@link VolcanoPlanner}.
    *
    * @param plannerContext planner context
    * @param isDruid        whether this is a Druid program
+   * @param isDecoupled    whether this is the Druid program of the decoupled planner
    */
-  private Program buildPreProgram(final PlannerContext plannerContext, final boolean isDruid)
+  private Program buildPreProgram(
+      final PlannerContext plannerContext,
+      final boolean isDruid,
+      final boolean isDecoupled
+  )
   {
     final boolean isDebug = plannerContext.queryContext().isDebug();
 
@@ -342,7 +365,7 @@ public class CalciteRulesManager
     prePrograms.add(new LoggingProgram("Finished expression reduction program", isDebug));
 
     if (isDruid) {
-      prePrograms.add(buildPreVolcanoManipulationProgram(plannerContext));
+      prePrograms.add(buildPreVolcanoManipulationProgram(plannerContext, isDecoupled));
       prePrograms.add(new LoggingProgram("Finished pre-Volcano manipulation program", isDebug));
     }
 
@@ -354,7 +377,7 @@ public class CalciteRulesManager
    * helps the cost-based planner finish faster, and helps the decoupled planner generate the same plans as the
    * classic planner.
    */
-  private Program buildPreVolcanoManipulationProgram(final PlannerContext plannerContext)
+  private Program buildPreVolcanoManipulationProgram(final PlannerContext plannerContext, final boolean isDecoupled)
   {
     final HepProgramBuilder builder = HepProgram.builder();
     builder.addMatchLimit(CalciteRulesManager.HEP_DEFAULT_MATCH_LIMIT);
@@ -365,7 +388,7 @@ public class CalciteRulesManager
     }
 
     // Apply SORT_PROJECT_TRANSPOSE to match the expected order of "sort" and "sortProject" in PartialDruidQuery.
-    builder.addRuleInstance(CoreRules.SORT_PROJECT_TRANSPOSE);
+    builder.addRuleInstance(isDecoupled ? DruidSortProjectTransposeRule.INSTANCE : CoreRules.SORT_PROJECT_TRANSPOSE);
 
     return Programs.of(builder.build(), true, DefaultRelMetadataProvider.INSTANCE);
   }

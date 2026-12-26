@@ -52,6 +52,7 @@ import org.apache.druid.msq.test.MSQTestTaskActionClient;
 import org.apache.druid.msq.util.MultiStageQueryContext;
 import org.apache.druid.query.DruidMetrics;
 import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.QueryContexts;
 import org.apache.druid.query.aggregation.AggregatorFactory;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.expression.TestExprMacroTable;
@@ -76,6 +77,7 @@ import org.joda.time.Duration;
 import org.joda.time.Interval;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentMatcher;
 import org.mockito.ArgumentMatchers;
@@ -1899,6 +1901,66 @@ public class MSQReplaceTest extends MSQTestBase
                          invalidSqlIs("Invalid CLUSTERED BY clause [`m1` DESC]: cannot sort in descending order.")
                      )
                      .verifyPlanningErrors();
+  }
+
+  /**
+   * A constant column in CLUSTERED BY doesn't change the order of the rows.
+   * But it belongs to the shard spec, and it comes first in the segments.
+   */
+  @EnumSource(QueryContexts.PlannerStrategy.class)
+  @ParameterizedTest
+  public void testReplaceClusteredByConstant(final QueryContexts.PlannerStrategy plannerStrategy)
+  {
+    final Map<String, Object> context = QueryContexts.override(
+        QUERY_CONTEXT_WITH_REPLACE_LOCK_AND_COMPACTION_STATE,
+        QueryContextParameters.PLANNER_STRATEGY,
+        plannerStrategy
+    );
+    final RowSignature rowSignature = RowSignature.builder()
+                                                  .add("__time", ColumnType.LONG)
+                                                  .add("tenant", ColumnType.STRING)
+                                                  .add("dim1", ColumnType.STRING)
+                                                  .add("cnt", ColumnType.LONG)
+                                                  .build();
+
+    testIngestQuery().setSql(
+                         "REPLACE INTO foo1\n"
+                         + "OVERWRITE ALL\n"
+                         + "SELECT dim1, 'a' AS tenant, COUNT(*) AS cnt\n"
+                         + "FROM foo\n"
+                         + "GROUP BY dim1\n"
+                         + "PARTITIONED BY ALL\n"
+                         + "CLUSTERED BY tenant, dim1"
+                     )
+                     .setExpectedDataSource("foo1")
+                     .setExpectedShardSpec(DimensionRangeShardSpec.class)
+                     .setExpectedRowSignature(rowSignature)
+                     .setQueryContext(context)
+                     .setExpectedSegments(ImmutableSet.of(SegmentId.of("foo1", Intervals.ETERNITY, "test", 0)))
+                     .setExpectedResultRows(
+                         ImmutableList.of(
+                             new Object[]{0L, "a", "", 1L},
+                             new Object[]{0L, "a", "1", 1L},
+                             new Object[]{0L, "a", "10.1", 1L},
+                             new Object[]{0L, "a", "2", 1L},
+                             new Object[]{0L, "a", "abc", 1L},
+                             new Object[]{0L, "a", "def", 1L}
+                         )
+                     )
+                     .setExpectedLastCompactionState(
+                         expectedCompactionState(
+                             context,
+                             ImmutableList.of("tenant", "dim1"),
+                             ImmutableList.of(
+                                 new StringDimensionSchema("tenant"),
+                                 new StringDimensionSchema("dim1"),
+                                 new LongDimensionSchema("cnt")
+                             ),
+                             GranularityType.ALL,
+                             Intervals.ETERNITY
+                         )
+                     )
+                     .verifyResults();
   }
 
   @MethodSource("data")

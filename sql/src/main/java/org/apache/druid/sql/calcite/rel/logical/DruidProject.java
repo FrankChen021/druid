@@ -24,11 +24,9 @@ import org.apache.calcite.plan.RelOptCluster;
 import org.apache.calcite.plan.RelOptCost;
 import org.apache.calcite.plan.RelOptPlanner;
 import org.apache.calcite.plan.RelTraitSet;
-import org.apache.calcite.rel.RelCollationTraitDef;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.RelWriter;
 import org.apache.calcite.rel.core.Project;
-import org.apache.calcite.rel.metadata.RelMdCollation;
 import org.apache.calcite.rel.metadata.RelMetadataQuery;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rex.RexNode;
@@ -85,17 +83,5 @@ public class DruidProject extends Project implements DruidLogicalNode
   public RelWriter explainTerms(RelWriter pw)
   {
     return super.explainTerms(pw).item("druid", "logical");
-  }
-
-  public static DruidProject create(final RelNode input, final List<? extends RexNode> projects, RelDataType rowType)
-  {
-    final RelOptCluster cluster = input.getCluster();
-    final RelMetadataQuery mq = cluster.getMetadataQuery();
-    final RelTraitSet traitSet =
-        input.getTraitSet().replaceIfs(
-            RelCollationTraitDef.INSTANCE,
-            () -> RelMdCollation.project(mq, input, projects)
-        );
-    return new DruidProject(cluster, traitSet, input, projects, rowType);
   }
 }
