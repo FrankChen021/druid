@@ -40,7 +40,7 @@ import org.apache.druid.sql.destination.IngestDestination;
 public class IngestionTestSqlEngine implements SqlEngine
 {
   @Inject
-  private IngestionTestSqlEngine()
+  IngestionTestSqlEngine()
   {
   }
 
