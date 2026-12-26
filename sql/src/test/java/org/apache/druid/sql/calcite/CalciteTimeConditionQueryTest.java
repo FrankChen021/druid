@@ -231,7 +231,7 @@ public class CalciteTimeConditionQueryTest extends BaseCalciteQueryTest
                 .dataSource(
                     UnnestDataSource.create(
                         new TableDataSource(CalciteTests.DATASOURCE1),
-                        nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                        expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                         null
                     )
                 )

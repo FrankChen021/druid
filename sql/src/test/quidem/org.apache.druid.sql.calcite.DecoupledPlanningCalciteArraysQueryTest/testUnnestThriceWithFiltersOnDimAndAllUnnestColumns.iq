@@ -16,8 +16,12 @@
 +---------+--------------+--------------+--------------+
 | dimZipf | dim3_unnest1 | dim3_unnest2 | dim3_unnest3 |
 +---------+--------------+--------------+--------------+
+| 27      | Baz          | Hello        | World        |
+| 27      | Baz          | Hello        | World        |
+| 27      | Baz          | Hello        | World        |
+| 27      | Baz          | Hello        | World        |
 +---------+--------------+--------------+--------------+
-(0 rows)
+(4 rows)
 
 !ok
 LogicalProject(dimZipf=[$0], dim3_unnest1=[CAST('Baz':VARCHAR):VARCHAR], dim3_unnest2=[$1], dim3_unnest3=[$3])
@@ -32,11 +36,11 @@ LogicalProject(dimZipf=[$0], dim3_unnest1=[CAST('Baz':VARCHAR):VARCHAR], dim3_un
 
 !logicalPlan
 DruidProject(dimZipf=[$0], dim3_unnest1=[CAST('Baz':VARCHAR):VARCHAR], dim3_unnest2=[$1], dim3_unnest3=[$3], druid=[logical])
-  DruidUnnest(unnestExpr=[MV_TO_ARRAY($2)], filter=[=($0, 'World')])
+  DruidUnnest(unnestExpr=[$2], filter=[=($0, 'World')])
     DruidProject(dimZipf=[$1], EXPR$00=[$2], dimMultivalEnumerated0=[$0], druid=[logical])
-      DruidUnnest(unnestExpr=[MV_TO_ARRAY($0)], filter=[=($0, 'Hello')])
+      DruidUnnest(unnestExpr=[$0], filter=[=($0, 'Hello')])
         DruidProject(dimMultivalEnumerated=[$0], dimZipf=[$1], druid=[logical])
-          DruidUnnest(unnestExpr=[MV_TO_ARRAY($0)], filter=[=($0, 'Baz')])
+          DruidUnnest(unnestExpr=[$0], filter=[=($0, 'Baz')])
             DruidProject(dimMultivalEnumerated=[$2], dimZipf=[$8], druid=[logical])
               DruidFilter(condition=[=(CAST($8):INTEGER, 27)])
                 DruidTableScan(table=[[druid, lotsocolumns]], druid=[logical])
@@ -66,8 +70,8 @@ DruidProject(dimZipf=[$0], dim3_unnest1=[CAST('Baz':VARCHAR):VARCHAR], dim3_unne
         "virtualColumn" : {
           "type" : "expression",
           "name" : "j0.unnest",
-          "expression" : "mv_to_array(\"dimMultivalEnumerated\")",
-          "outputType" : "ARRAY<STRING>"
+          "expression" : "\"dimMultivalEnumerated\"",
+          "outputType" : "STRING"
         },
         "unnestFilter" : {
           "type" : "equals",
@@ -79,8 +83,8 @@ DruidProject(dimZipf=[$0], dim3_unnest1=[CAST('Baz':VARCHAR):VARCHAR], dim3_unne
       "virtualColumn" : {
         "type" : "expression",
         "name" : "j0.unnest",
-        "expression" : "mv_to_array(\"dimMultivalEnumerated\")",
-        "outputType" : "ARRAY<STRING>"
+        "expression" : "\"dimMultivalEnumerated\"",
+        "outputType" : "STRING"
       },
       "unnestFilter" : {
         "type" : "equals",
@@ -92,8 +96,8 @@ DruidProject(dimZipf=[$0], dim3_unnest1=[CAST('Baz':VARCHAR):VARCHAR], dim3_unne
     "virtualColumn" : {
       "type" : "expression",
       "name" : "_j0.unnest",
-      "expression" : "mv_to_array(\"dimMultivalEnumerated\")",
-      "outputType" : "ARRAY<STRING>"
+      "expression" : "\"dimMultivalEnumerated\"",
+      "outputType" : "STRING"
     },
     "unnestFilter" : {
       "type" : "equals",

@@ -171,10 +171,6 @@ public @interface DecoupledTestConfig
      */
     UNNEST_EXTRA_SCAN,
     /**
-     * Extra virtualcolumn appeared; seemingly unused
-     */
-    UNUSED_VIRTUALCOLUMN,
-    /**
      * Unnest uses a VC to access a constant like array(1,2,3).
      */
     UNNEST_VC_USES_PROJECTED_CONSTANT,
@@ -185,17 +181,9 @@ public @interface DecoupledTestConfig
      */
     SCAN_QUERY_ON_FILTERED_DS_DOING_FILTERING,
     /**
-     * New plan UNNEST-s a different resultset.
-     */
-    UNNEST_DIFFERENT_RESULTSET,
-    /**
      * Uses a UNION ALL query.
      */
-    UNION_ALL_QUERY,
-    /**
-     * This is due to substring('',1') is null.
-     */
-    UNNEST_SUBSTRING_EMPTY;
+    UNION_ALL_QUERY;
 
     public boolean isPresent()
     {
