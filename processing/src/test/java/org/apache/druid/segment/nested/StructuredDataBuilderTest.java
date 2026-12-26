@@ -85,7 +85,7 @@ public class StructuredDataBuilderTest
   @Test
   public void testBuildArrayMultipleDepths()
   {
-    // [[1], [null, [2]]]
+    // [[1, {}], [null, [2]]]
     Object[] array = new Object[]{2};
     StructuredDataBuilder.Element element1 = new StructuredDataBuilder.Element(
         List.of(new NestedPathArrayElement(0), new NestedPathArrayElement(0)),
@@ -97,8 +97,41 @@ public class StructuredDataBuilderTest
         array,
         0
     );
-    List<Object> expected = List.of(List.of(1), Arrays.asList(null, array));
+    List<Object> expected = List.of(List.of(1, Map.of()), Arrays.asList(null, array));
     Assertions.assertEquals(StructuredData.wrap(expected), new StructuredDataBuilder(element1, element2).build());
+  }
+
+  @Test
+  public void testBuildArrayWithMissingElements()
+  {
+    final StructuredDataBuilder.Element x = StructuredDataBuilder.Element.of(
+        List.of(new NestedPathArrayElement(0)),
+        "x"
+    );
+    final StructuredDataBuilder.Element y = StructuredDataBuilder.Element.of(
+        List.of(new NestedPathArrayElement(3)),
+        "y"
+    );
+    final StructuredDataBuilder.Element object = StructuredDataBuilder.Element.of(
+        List.of(new NestedPathArrayElement(3), new NestedPathField("c")),
+        1
+    );
+
+    // ["x", {}]
+    Assertions.assertEquals(
+        StructuredData.wrap(List.of("x", Map.of())),
+        new StructuredDataBuilder(x).build()
+    );
+    // ["x", {}, {}, "y"]
+    Assertions.assertEquals(
+        StructuredData.wrap(List.of("x", Map.of(), Map.of(), "y")),
+        new StructuredDataBuilder(x, y).build()
+    );
+    // ["x", null, null, {"c": 1}]
+    Assertions.assertEquals(
+        StructuredData.wrap(Arrays.asList("x", null, null, Map.of("c", 1))),
+        new StructuredDataBuilder(x, object).build()
+    );
   }
 
   @Test
@@ -130,7 +163,7 @@ public class StructuredDataBuilderTest
   @Test
   public void testBuildMixedMultipleDepths()
   {
-    // {"x": {"y": "hi-xy", "array": ["hi-x-array-0", null, "hi-x-array-2"]}}
+    // {"x": {"y": "hi-xy", "array": ["hi-x-array-0", {}, "hi-x-array-2"]}}
     StructuredDataBuilder.Element xyElement = new StructuredDataBuilder.Element(
         List.of(new NestedPathField("x"), new NestedPathField("y")),
         "hi-xy",
@@ -149,7 +182,7 @@ public class StructuredDataBuilderTest
 
     Map<String, Object> expected = Map.of(
         "x",
-        Map.of("y", "hi-xy", "array", Arrays.asList("hi-x-array-0", null, "hi-x-array-2"))
+        Map.of("y", "hi-xy", "array", List.of("hi-x-array-0", Map.of(), "hi-x-array-2"))
     );
     Assertions.assertEquals(StructuredData.wrap(expected), new StructuredDataBuilder(xyElement, xArray, xArray2).build());
   }
