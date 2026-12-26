@@ -80,7 +80,8 @@ public class VersionedIntervalTimeline<VersionType, ObjectType extends Overshado
 
   // Below timelines stores only *visible* timelineEntries
   // adjusted interval -> timelineEntry
-  private final NavigableMap<Interval, TimelineEntry> completePartitionsTimeline;
+  @VisibleForTesting
+  final NavigableMap<Interval, TimelineEntry> completePartitionsTimeline;
   // IncompletePartitionsTimeline also includes completePartitionsTimeline
   // adjusted interval -> timelineEntry
   @VisibleForTesting
@@ -819,8 +820,13 @@ public class VersionedIntervalTimeline<VersionType, ObjectType extends Overshado
             }
           });
     } else {
-      for (Entry<Interval, TimelineEntry> entry : timeline.entrySet()) {
+      for (Entry<Interval, TimelineEntry> entry : entriesFromFirstOverlap(timeline, interval)) {
         Interval timelineInterval = entry.getKey();
+        if (timelineInterval.getStartMillis() >= interval.getEndMillis()) {
+          // The timeline is sorted by start, so nothing from here on overlaps the interval.
+          break;
+        }
+
         TimelineEntry val = entry.getValue();
 
         // exclude empty partition holders (i.e. tombstones) since they do not add value
@@ -870,6 +876,35 @@ public class VersionedIntervalTimeline<VersionType, ObjectType extends Overshado
     }
 
     return retVal;
+  }
+
+  /**
+   * Returns the entries of the given timeline in order, starting at the first one that can overlap the given interval,
+   * which is found by a search rather than by iterating from the start of the timeline.
+   *
+   * This relies on the intervals of a timeline of visible entries being sorted by start and not overlapping each
+   * other, which also means that they are sorted by end. Therefore, the only entry starting before the given interval
+   * that can overlap it is the last such entry.
+   *
+   * @param timeline a timeline of visible entries, sorted by {@link Comparators#intervalsByStartThenEnd()}, whose
+   *                 intervals are not empty and do not overlap each other. This must not be one of the
+   *                 {@link IntervalTreeMap}s used with {@link #fastIntervalSearch}, which are sorted differently.
+   * @param interval a non-empty interval
+   */
+  @GuardedBy("lock")
+  private Iterable<Entry<Interval, TimelineEntry>> entriesFromFirstOverlap(
+      final NavigableMap<Interval, TimelineEntry> timeline,
+      final Interval interval
+  )
+  {
+    // Sorts before all intervals with the same start, since no interval of the timeline is empty.
+    final Interval startOfInterval = interval.withEndMillis(interval.getStartMillis());
+    final Interval lastStartingBefore = timeline.lowerKey(startOfInterval);
+    if (lastStartingBefore != null && lastStartingBefore.getEndMillis() > interval.getStartMillis()) {
+      return timeline.tailMap(lastStartingBefore, true).entrySet();
+    } else {
+      return timeline.tailMap(startOfInterval, true).entrySet();
+    }
   }
 
   public class TimelineEntry
