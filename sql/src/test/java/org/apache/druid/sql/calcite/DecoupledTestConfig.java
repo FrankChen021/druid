@@ -123,14 +123,10 @@ public @interface DecoupledTestConfig
     EQUIV_PLAN,
     /**
      * {@link org.apache.druid.query.context.QueryContextParameters#ENABLE_JOIN_LEFT_TABLE_SCAN_DIRECT} not supported.
+     *
+     * Joins read the left table directly without it, but its filter is above the join instead of in the join.
      */
     JOIN_LEFT_DIRECT_ACCESS,
-    /**
-     * Different filter layout.
-     *
-     * Filter is pushed below join to the left.
-     */
-    JOIN_FILTER_LOCATIONS,
     /**
      * New scans / etc.
      */
@@ -141,13 +137,6 @@ public @interface DecoupledTestConfig
      * Example: ScanQuery over a join projects columns=[dim2, j0.m1, m1, m2] instead of just columns=[dim2, m2]
      */
     EQUIV_PLAN_EXTRA_COLUMNS,
-    /**
-     * Materialization of a CAST was pushed down to a join branch
-     *
-     * instead of  joining on condition (CAST("j0.k", 'DOUBLE') == "_j0.m1")
-     * a vc was computed for CAST("j0.k", 'DOUBLE')
-     */
-    EQUIV_PLAN_CAST_MATERIALIZED_EARLIER,
     /**
      * Filter pushed down.
      *
@@ -163,10 +152,6 @@ public @interface DecoupledTestConfig
      */
     FILTER_PUSHED_DOWN_FROM_JOIN_CAN_BE_MORE,
     /**
-     * Strange things; needs more investigation
-     */
-    IRRELEVANT_SCANQUERY,
-    /**
      * Extra scan query under {@link UnnestDataSource}.
      */
     UNNEST_EXTRA_SCAN,
@@ -174,12 +159,6 @@ public @interface DecoupledTestConfig
      * Unnest uses a VC to access a constant like array(1,2,3).
      */
     UNNEST_VC_USES_PROJECTED_CONSTANT,
-    /**
-     * This should need some investigation.
-     *
-     * Its not invalid; just strange.
-     */
-    SCAN_QUERY_ON_FILTERED_DS_DOING_FILTERING,
     /**
      * Uses a UNION ALL query.
      */

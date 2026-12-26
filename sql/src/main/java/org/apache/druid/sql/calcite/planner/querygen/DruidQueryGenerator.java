@@ -272,7 +272,8 @@ public class DruidQueryGenerator
         return true;
       }
       if (sourceDesc.dataSource.isGlobal()) {
-        return false;
+        // A lookup can be the right side of a join, but not a join of two lookups.
+        return joinType == JoinPosition.RIGHT && !sourceDesc.dataSource.getChildren().isEmpty();
       }
       return joinType == JoinPosition.RIGHT;
     }

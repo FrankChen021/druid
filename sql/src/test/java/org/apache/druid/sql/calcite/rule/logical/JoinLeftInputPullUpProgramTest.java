@@ -1,0 +1,319 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+package org.apache.druid.sql.calcite.rule.logical;
+
+import org.apache.calcite.plan.RelOptCluster;
+import org.apache.calcite.plan.RelOptUtil;
+import org.apache.calcite.plan.hep.HepPlanner;
+import org.apache.calcite.plan.hep.HepProgram;
+import org.apache.calcite.prepare.RelOptTableImpl;
+import org.apache.calcite.rel.RelNode;
+import org.apache.calcite.rel.core.JoinRelType;
+import org.apache.calcite.rel.core.RelFactories;
+import org.apache.calcite.rel.hint.RelHint;
+import org.apache.calcite.rel.logical.LogicalTableScan;
+import org.apache.calcite.rel.type.RelDataType;
+import org.apache.calcite.rex.RexBuilder;
+import org.apache.calcite.rex.RexNode;
+import org.apache.calcite.sql.fun.SqlStdOperatorTable;
+import org.apache.calcite.sql.type.SqlTypeName;
+import org.apache.calcite.tools.RelBuilder;
+import org.apache.druid.query.JoinAlgorithm;
+import org.apache.druid.query.QueryContext;
+import org.apache.druid.sql.calcite.planner.DruidTypeSystem;
+import org.apache.druid.sql.calcite.planner.PlannerContext;
+import org.apache.druid.sql.calcite.run.QueryMaker;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.Mockito;
+
+import java.util.List;
+
+public class JoinLeftInputPullUpProgramTest
+{
+  private static final RelDataType TABLE_TYPE = DruidTypeSystem.TYPE_FACTORY.builder()
+                                                                            .add("s", SqlTypeName.VARCHAR)
+                                                                            .add("l", SqlTypeName.BIGINT)
+                                                                            .build();
+
+  private PlannerContext plannerContext;
+  private RelOptCluster cluster;
+  private RelBuilder builder;
+
+  @BeforeEach
+  public void setUp()
+  {
+    plannerContext = Mockito.mock(PlannerContext.class);
+    Mockito.when(plannerContext.queryContext()).thenReturn(QueryContext.empty());
+    Mockito.when(plannerContext.getJoinAlgorithm()).thenReturn(JoinAlgorithm.BROADCAST);
+    cluster = RelOptCluster.create(new HepPlanner(HepProgram.builder().build()), new RexBuilder(DruidTypeSystem.TYPE_FACTORY));
+    builder = RelFactories.LOGICAL_BUILDER.create(cluster, null);
+  }
+
+  @Test
+  public void test_filterAndExpressionOnBothTables()
+  {
+    scan("a").filter(isPositive("l")).project(upper("s"), builder.field("l"));
+    scan("b").filter(isPositive("l")).project(upper("s"));
+    join(JoinRelType.INNER);
+    assertPlan(
+        """
+            LogicalProject($f0=[UPPER($0)], l=[$1], $f00=[$2])
+              LogicalFilter(condition=[>($1, 0)])
+                LogicalJoin(condition=[=(UPPER($0), $2)], joinType=[inner])
+                  LogicalTableScan(table=[[a]])
+                  LogicalProject($f0=[UPPER($0)])
+                    LogicalFilter(condition=[>($1, 0)])
+                      LogicalTableScan(table=[[b]])
+            """
+    );
+  }
+
+  @Test
+  public void test_severalJoins()
+  {
+    scan("a").filter(isPositive("l"));
+    scan("b");
+    join(JoinRelType.LEFT);
+    builder.project(upper("s"), builder.field(3)).filter(isPositive("l"));
+    scan("c");
+    join(JoinRelType.INNER);
+    assertPlan(
+        """
+            LogicalProject($f0=[UPPER($0)], l=[$3], s=[$4], l0=[$5])
+              LogicalFilter(condition=[AND(>($1, 0), >($3, 0))])
+                LogicalJoin(condition=[=(UPPER($0), $4)], joinType=[inner])
+                  LogicalJoin(condition=[=($0, $2)], joinType=[left])
+                    LogicalTableScan(table=[[a]])
+                    LogicalTableScan(table=[[b]])
+                  LogicalTableScan(table=[[c]])
+            """
+    );
+  }
+
+  @Test
+  public void test_nullConstant()
+  {
+    scan("a").project(builder.literal(null), builder.field("l"));
+    scan("b");
+    join(JoinRelType.INNER);
+    assertPlan(
+        """
+            LogicalProject($f0=[null:NULL], l=[$1], s=[$2], l0=[$3])
+              LogicalJoin(condition=[false], joinType=[inner])
+                LogicalTableScan(table=[[a]])
+                LogicalTableScan(table=[[b]])
+            """
+    );
+  }
+
+  @Test
+  public void test_onlyColumns()
+  {
+    scan("a").project(builder.field("s"));
+    scan("b");
+    join(JoinRelType.INNER);
+    assertUnchanged();
+  }
+
+  /**
+   * These joins return rows of the right table that have no match in the left one, and a filter above the join would remove them.
+   */
+  @ParameterizedTest
+  @EnumSource(value = JoinRelType.class, names = {"RIGHT", "FULL"})
+  public void test_joinThatKeepsAllRowsOfTheRightTable(final JoinRelType joinType)
+  {
+    scan("a").filter(isPositive("l"));
+    scan("b");
+    join(joinType);
+    assertUnchanged();
+  }
+
+  /**
+   * The left input of the upper join needs a subquery in any case. Moving the filter wouldn't save it.
+   */
+  @ParameterizedTest
+  @EnumSource(value = JoinRelType.class, names = {"RIGHT", "FULL"})
+  public void test_joinBelowJoinThatKeepsAllRowsOfTheRightTable(final JoinRelType joinType)
+  {
+    scan("a").filter(isPositive("l"));
+    scan("b");
+    join(JoinRelType.INNER);
+    builder.project(builder.field(3), builder.field(0));
+    scan("c");
+    join(joinType);
+    assertUnchanged();
+  }
+
+  @Test
+  public void test_joinInSubqueryBelowJoinThatKeepsAllRowsOfTheRightTable()
+  {
+    scan("a").filter(isPositive("l"));
+    scan("b");
+    join(JoinRelType.INNER);
+    builder.aggregate(builder.groupKey("s"));
+    scan("c");
+    join(JoinRelType.FULL);
+    assertPlan(
+        """
+            LogicalJoin(condition=[=($0, $1)], joinType=[full])
+              LogicalAggregate(group=[{0}])
+                LogicalFilter(condition=[>($1, 0)])
+                  LogicalJoin(condition=[=($0, $2)], joinType=[inner])
+                    LogicalTableScan(table=[[a]])
+                    LogicalTableScan(table=[[b]])
+              LogicalTableScan(table=[[c]])
+            """
+    );
+  }
+
+  @Test
+  public void test_sortMergeJoin()
+  {
+    Mockito.when(plannerContext.getJoinAlgorithm()).thenReturn(JoinAlgorithm.SORT_MERGE);
+    scan("a").filter(isPositive("l"));
+    scan("b");
+    join(JoinRelType.INNER);
+    assertUnchanged();
+  }
+
+  @Test
+  public void test_sortMergeHint()
+  {
+    scan("a").filter(isPositive("l"));
+    scan("b");
+    join(JoinRelType.INNER);
+    builder.hints(RelHint.builder("sort_merge").build());
+    assertUnchanged();
+  }
+
+  @Test
+  public void test_leftInputIsSortMergeJoin()
+  {
+    scan("a");
+    scan("b");
+    join(JoinRelType.INNER);
+    builder.hints(RelHint.builder("sort_merge").build()).filter(isPositive("l"));
+    scan("c");
+    join(JoinRelType.INNER);
+    assertUnchanged();
+  }
+
+  @Test
+  public void test_dart()
+  {
+    Mockito.when(plannerContext.getQueryMaker()).thenReturn(
+        Mockito.mock(QueryMaker.class, Mockito.withSettings().extraInterfaces(QueryMaker.FromDruidLogical.class))
+    );
+    scan("a").filter(isPositive("l"));
+    scan("b");
+    join(JoinRelType.INNER);
+    assertUnchanged();
+  }
+
+  @Test
+  public void test_filterAboveLimit()
+  {
+    scan("a").limit(0, 10).filter(isPositive("l"));
+    scan("b");
+    join(JoinRelType.INNER);
+    assertPlan(
+        """
+            LogicalFilter(condition=[>($1, 0)])
+              LogicalJoin(condition=[=($0, $2)], joinType=[inner])
+                LogicalSort(fetch=[10])
+                  LogicalTableScan(table=[[a]])
+                LogicalTableScan(table=[[b]])
+            """
+    );
+  }
+
+  @Test
+  public void test_expressionAboveLimit()
+  {
+    scan("a").limit(0, 10).project(upper("s"));
+    scan("b");
+    join(JoinRelType.INNER);
+    assertUnchanged();
+  }
+
+  @Test
+  public void test_filterAboveAggregate()
+  {
+    scan("a").aggregate(builder.groupKey("s"), builder.count(false, "c")).filter(isPositive("c"));
+    scan("b");
+    join(JoinRelType.INNER);
+    assertUnchanged();
+  }
+
+  @Test
+  public void test_windowFunction()
+  {
+    scan("a").project(builder.field("s"), builder.count().over().orderBy(builder.field("l")).toRex());
+    scan("b");
+    join(JoinRelType.INNER);
+    assertUnchanged();
+  }
+
+  private RelBuilder scan(final String table)
+  {
+    return builder.push(
+        LogicalTableScan.create(cluster, RelOptTableImpl.create(null, TABLE_TYPE, List.of(table), null), List.of())
+    );
+  }
+
+  /**
+   * Joins the two rels on the stack on their first fields.
+   */
+  private void join(final JoinRelType joinType)
+  {
+    builder.join(joinType, builder.equals(builder.field(2, 0, 0), builder.field(2, 1, 0)));
+  }
+
+  private RexNode isPositive(final String field)
+  {
+    return builder.greaterThan(builder.field(field), builder.literal(0));
+  }
+
+  private RexNode upper(final String field)
+  {
+    return builder.call(SqlStdOperatorTable.UPPER, builder.field(field));
+  }
+
+  private void assertUnchanged()
+  {
+    assertPlan(RelOptUtil.toString(builder.peek()));
+  }
+
+  private void assertPlan(final String expectedPlan)
+  {
+    final RelNode rel = new JoinLeftInputPullUpProgram(plannerContext).run(
+        cluster.getPlanner(),
+        builder.build(),
+        cluster.traitSet(),
+        List.of(),
+        List.of()
+    );
+    Assertions.assertEquals(expectedPlan, RelOptUtil.toString(rel));
+  }
+}

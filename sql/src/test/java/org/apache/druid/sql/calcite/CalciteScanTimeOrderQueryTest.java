@@ -30,6 +30,7 @@ import org.apache.druid.query.InlineDataSource;
 import org.apache.druid.query.LookupDataSource;
 import org.apache.druid.query.Order;
 import org.apache.druid.query.ProjectDataSource;
+import org.apache.druid.query.Query;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.TableDataSource;
 import org.apache.druid.query.UnionDataSource;
@@ -838,7 +839,19 @@ public class CalciteScanTimeOrderQueryTest extends BaseCalciteQueryTest
         WHERE f.m1 IN (SELECT g.m1 FROM foo g WHERE g.dim1 = f.dim1 AND g.m1 > 3)
         LIMIT 2""";
 
-    if (testBuilder().config.isRunningMSQ()) {
+    if (testBuilder().isDecoupledMode()) {
+      testBuilder()
+          .sql(sql)
+          .queryContext(context)
+          .expectedQueries(ImmutableList.of(filteredJoinOnTable(context)))
+          .expectedResults(
+              ImmutableList.of(
+                  new Object[]{"abc"},
+                  new Object[]{"def"}
+              )
+          )
+          .run();
+    } else if (testBuilder().config.isRunningMSQ()) {
       testBuilder()
           .sql(sql)
           .queryContext(context)
@@ -987,7 +1000,19 @@ public class CalciteScanTimeOrderQueryTest extends BaseCalciteQueryTest
         WHERE f.b IN (SELECT g.m1 FROM foo g WHERE g.dim1 = f.a AND g.m1 > 3)
         LIMIT 2""";
 
-    if (testBuilder().config.isRunningMSQ()) {
+    if (testBuilder().isDecoupledMode()) {
+      testBuilder()
+          .sql(sql)
+          .queryContext(context)
+          .expectedQueries(ImmutableList.of(filteredJoinOnTable(context)))
+          .expectedResults(
+              ImmutableList.of(
+                  new Object[]{"abc"},
+                  new Object[]{"def"}
+              )
+          )
+          .run();
+    } else if (testBuilder().config.isRunningMSQ()) {
       testBuilder()
           .sql(sql)
           .queryContext(context)
@@ -1296,6 +1321,51 @@ public class CalciteScanTimeOrderQueryTest extends BaseCalciteQueryTest
             e.getMessage()
         )
     );
+  }
+
+  /**
+   * Returns the query of the decoupled planner for {@link #testCorrelatedInSubqueryOverProjection()}.
+   * It filters above the join, so the left side of the join is a table that native can read in time order.
+   */
+  private static Query<?> filteredJoinOnTable(final Map<String, Object> context)
+  {
+    return newScanQueryBuilder()
+        .dataSource(
+            join(
+                new TableDataSource(CalciteTests.DATASOURCE1),
+                new QueryDataSource(
+                    GroupByQuery.builder()
+                                .setDataSource(CalciteTests.DATASOURCE1)
+                                .setInterval(querySegmentSpec(Filtration.eternity()))
+                                .setGranularity(Granularities.ALL)
+                                .setDimFilter(
+                                    and(
+                                        range("m1", ColumnType.FLOAT, 3.0, null, true, false),
+                                        notNull("dim1")
+                                    )
+                                )
+                                .setDimensions(
+                                    dimensions(
+                                        new DefaultDimensionSpec("dim1", "d0"),
+                                        new DefaultDimensionSpec("m1", "d1", ColumnType.FLOAT)
+                                    )
+                                )
+                                .setContext(context)
+                                .build()
+                ),
+                "j0.",
+                "((\"dim1\" == \"j0.d0\") && (\"m1\" == \"j0.d1\"))",
+                JoinType.INNER
+            )
+        )
+        .intervals(querySegmentSpec(Filtration.eternity()))
+        .filters(range("m1", ColumnType.FLOAT, 0.0, null, true, false))
+        .columns("dim1", "__time")
+        .columnTypes(ColumnType.STRING, ColumnType.LONG)
+        .limit(2)
+        .order(Order.DESCENDING)
+        .context(context)
+        .build();
   }
 
   /**
