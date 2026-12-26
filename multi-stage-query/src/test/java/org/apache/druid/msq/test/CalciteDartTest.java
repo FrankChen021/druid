@@ -60,6 +60,30 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testInformationSchema()
+  {
+    testBuilder()
+        .sql(
+            "SELECT DATA_TYPE, COUNT(*)\n"
+            + "FROM INFORMATION_SCHEMA.COLUMNS\n"
+            + "WHERE TABLE_SCHEMA = 'druid' AND TABLE_NAME = 'foo'\n"
+            + "GROUP BY DATA_TYPE\n"
+            + "ORDER BY DATA_TYPE"
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"BIGINT", 1L},
+                new Object[]{"COMPLEX<hyperUnique>", 1L},
+                new Object[]{"DOUBLE", 1L},
+                new Object[]{"FLOAT", 1L},
+                new Object[]{"TIMESTAMP", 1L},
+                new Object[]{"VARCHAR", 3L}
+            )
+        )
+        .run();
+  }
+
+  @Test
   public void testOrderBy()
   {
     testBuilder()
