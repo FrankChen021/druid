@@ -310,7 +310,11 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   {
     testBuilder()
         .queryContext(SEVERAL_PARTITIONS)
-        .sql("SELECT COUNT(*), SUM(l1) FROM numfoo")
+        .sql(
+            """
+                SELECT COUNT(*), SUM(l1)
+                FROM numfoo"""
+        )
         .expectedResults(ImmutableList.of(new Object[]{6L, 325330L}))
         .run();
   }
@@ -320,7 +324,12 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   {
     testBuilder()
         .queryContext(SEVERAL_PARTITIONS)
-        .sql("SELECT dim1 FROM foo ORDER BY dim1 DESC")
+        .sql(
+            """
+                SELECT dim1
+                FROM foo
+                ORDER BY dim1 DESC"""
+        )
         .expectedResults(
             ImmutableList.of(
                 new Object[]{"def"},
@@ -339,7 +348,13 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   {
     testBuilder()
         .queryContext(SEVERAL_PARTITIONS)
-        .sql("SELECT dim1, SUM(m1) FROM foo GROUP BY dim1 ORDER BY 2 DESC")
+        .sql(
+            """
+                SELECT dim1, SUM(m1)
+                FROM foo
+                GROUP BY dim1
+                ORDER BY 2 DESC"""
+        )
         .expectedResults(
             ImmutableList.of(
                 new Object[]{"abc", 6.0},
