@@ -23,6 +23,7 @@ import com.google.inject.Inject;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.error.InvalidInput;
 import org.apache.druid.query.DataSource;
+import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.SystemTableAccess;
 import org.apache.druid.query.SystemTableDataSource;
 import org.apache.druid.segment.Segment;
@@ -56,6 +57,16 @@ public class SystemTableSegmentWrangler implements SegmentWrangler
   @Override
   public Iterable<Segment> getSegmentsForIntervals(final DataSource dataSource, final Iterable<Interval> intervals)
   {
+    return getSegmentsForIntervals(dataSource, intervals, QueryContext.empty());
+  }
+
+  @Override
+  public Iterable<Segment> getSegmentsForIntervals(
+      final DataSource dataSource,
+      final Iterable<Interval> intervals,
+      final QueryContext queryContext
+  )
+  {
     final SystemTableDataSource systemTable = (SystemTableDataSource) dataSource;
     final SystemTableDataProvider provider = dataProviders.get(systemTable.getTable());
     final SystemTableDescriptor descriptor = descriptors.get(systemTable.getTable());
@@ -67,7 +78,13 @@ public class SystemTableSegmentWrangler implements SegmentWrangler
       throw DruidException.defensive("System table[%s] was not authorized before execution", systemTable.getTable());
     }
     return List.of(
-        new SystemTableSegment(provider, descriptor.getRowSignature(), descriptor.getAuthorizationColumns(), access)
+        new SystemTableSegment(
+            provider,
+            descriptor.getRowSignature(),
+            descriptor.getAuthorizationColumns(),
+            access,
+            queryContext
+        )
     );
   }
 }

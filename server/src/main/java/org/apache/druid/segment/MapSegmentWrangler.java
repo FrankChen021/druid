@@ -22,6 +22,7 @@ package org.apache.druid.segment;
 import com.google.inject.Inject;
 import org.apache.druid.java.util.common.ISE;
 import org.apache.druid.query.DataSource;
+import org.apache.druid.query.QueryContext;
 import org.joda.time.Interval;
 
 import java.util.Map;
@@ -44,10 +45,25 @@ public class MapSegmentWrangler implements SegmentWrangler
   @Override
   public Iterable<Segment> getSegmentsForIntervals(final DataSource dataSource, final Iterable<Interval> intervals)
   {
+    return getWrangler(dataSource).getSegmentsForIntervals(dataSource, intervals);
+  }
+
+  @Override
+  public Iterable<Segment> getSegmentsForIntervals(
+      final DataSource dataSource,
+      final Iterable<Interval> intervals,
+      final QueryContext queryContext
+  )
+  {
+    return getWrangler(dataSource).getSegmentsForIntervals(dataSource, intervals, queryContext);
+  }
+
+  private SegmentWrangler getWrangler(final DataSource dataSource)
+  {
     final SegmentWrangler wrangler = wranglers.get(dataSource.getClass());
 
     if (wrangler != null) {
-      return wrangler.getSegmentsForIntervals(dataSource, intervals);
+      return wrangler;
     } else {
       // Reasonable as a user-facing error message.
       throw new ISE("Cannot read directly out of dataSource: %s", dataSource);
