@@ -589,7 +589,7 @@ public class CalciteRulesManager
     {
       final RelBuilder relBuilder = RelFactories.LOGICAL_BUILDER.create(rel.getCluster(), null);
       final RelNode decorrelatedRel = RelDecorrelator.decorrelateQuery(rel, relBuilder);
-      RelNode ret = new DruidRelFieldTrimmer(null, relBuilder).trim(decorrelatedRel);
+      RelNode ret = new DruidRelFieldTrimmer(null, relBuilder, false).trim(decorrelatedRel);
       return ret;
     }
 
@@ -605,7 +605,7 @@ public class CalciteRulesManager
         List<RelOptLattice> lattices)
     {
       final RelBuilder relBuilder = RelFactories.LOGICAL_BUILDER.create(rel.getCluster(), null);
-      RelNode ret = new DruidRelFieldTrimmer(null, relBuilder).trim(rel);
+      RelNode ret = new DruidRelFieldTrimmer(null, relBuilder, true).trim(rel);
       return ret;
     }
   }

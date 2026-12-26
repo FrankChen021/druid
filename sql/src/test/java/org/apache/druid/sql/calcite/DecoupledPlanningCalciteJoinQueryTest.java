@@ -19,7 +19,9 @@
 
 package org.apache.druid.sql.calcite;
 
+import com.google.common.collect.ImmutableList;
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -49,5 +51,54 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
   {
     assertNotNull(queryFrameworkRule.getAnnotation(DecoupledTestConfig.class));
     assertNotNull(queryContext);
+  }
+
+  @Test
+  public void testUnusedLeftJoin()
+  {
+    // The query doesn't use the values of "b", and each of them exists only once. So the join isn't needed.
+    // It couldn't run either, because joins don't support the condition on "a" only.
+    testBuilder()
+        .sql(
+            """
+                SELECT a.m1, COUNT(*)
+                FROM foo a
+                LEFT JOIN (SELECT DISTINCT dim2 FROM foo) b ON a.dim1 = b.dim2 AND a.m1 > 2
+                WHERE a.m2 < 4
+                GROUP BY a.m1"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{1.0f, 1L},
+                new Object[]{2.0f, 1L},
+                new Object[]{3.0f, 1L}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testUnusedRightJoinBelowOtherJoin()
+  {
+    // The query needs the join with the lookup, but not the one with "a".
+    testBuilder()
+        .sql(
+            """
+                SELECT b.m1, c.v
+                FROM (SELECT DISTINCT dim2 FROM foo) a
+                RIGHT JOIN foo b ON a.dim2 = b.dim1 AND b.m1 > 2
+                LEFT JOIN lookup.lookyloo c ON b.dim2 = c.k"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{1.0f, "xa"},
+                new Object[]{2.0f, null},
+                new Object[]{3.0f, null},
+                new Object[]{4.0f, "xa"},
+                new Object[]{5.0f, "xabc"},
+                new Object[]{6.0f, null}
+            )
+        )
+        .run();
   }
 }

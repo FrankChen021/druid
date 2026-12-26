@@ -22,6 +22,8 @@ package org.apache.druid.sql.calcite.planner;
 import com.google.common.collect.ImmutableList;
 import org.apache.calcite.plan.RelOptUtil;
 import org.apache.calcite.rel.RelNode;
+import org.apache.calcite.rel.core.Join;
+import org.apache.calcite.rel.core.JoinRelType;
 import org.apache.calcite.rel.type.RelDataTypeField;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.rex.RexPermuteInputsShuttle;
@@ -49,11 +51,22 @@ import java.util.Set;
 public class DruidRelFieldTrimmer extends RelFieldTrimmer
 {
   private final RelBuilder relBuilder;
+  private final boolean removeUnusedJoins;
 
-  public DruidRelFieldTrimmer(@Nullable SqlValidator validator, RelBuilder relBuilder)
+  /**
+   * @param removeUnusedJoins whether to remove outer joins whose result is just one of the inputs.
+   *                          This is the case if the query uses no column of the other input,
+   *                          and if that input has at most one match for each row.
+   */
+  public DruidRelFieldTrimmer(
+      @Nullable SqlValidator validator,
+      RelBuilder relBuilder,
+      boolean removeUnusedJoins
+  )
   {
     super(validator, relBuilder);
     this.relBuilder = relBuilder;
+    this.removeUnusedJoins = removeUnusedJoins;
   }
 
   @Override
@@ -136,6 +149,43 @@ public class DruidRelFieldTrimmer extends RelFieldTrimmer
     );
 
     return result(newCorrelate, mapping);
+  }
+
+  @Override
+  public TrimResult trimFields(Join join, ImmutableBitSet fieldsUsed, Set<RelDataTypeField> extraFields)
+  {
+    if (!removeUnusedJoins) {
+      return super.trimFields(join, fieldsUsed, extraFields);
+    }
+
+    final int leftFieldCount = join.getLeft().getRowType().getFieldCount();
+    final int fieldCount = join.getRowType().getFieldCount();
+
+    if (join.getJoinType() == JoinRelType.LEFT
+        && ImmutableBitSet.range(leftFieldCount).contains(fieldsUsed)
+        && isUnique(join.getRight(), join.analyzeCondition().rightSet())) {
+      final TrimResult left = trimChild(join, join.getLeft(), fieldsUsed, extraFields);
+      return result(left.left, makeMapping(ImmutableList.of(left.right, unusedFields(fieldCount - leftFieldCount))));
+    }
+
+    if (join.getJoinType() == JoinRelType.RIGHT
+        && ImmutableBitSet.range(leftFieldCount, fieldCount).contains(fieldsUsed)
+        && isUnique(join.getLeft(), join.analyzeCondition().leftSet())) {
+      final TrimResult right = trimChild(join, join.getRight(), fieldsUsed.shift(-leftFieldCount), extraFields);
+      return result(right.left, makeMapping(ImmutableList.of(unusedFields(leftFieldCount), right.right)));
+    }
+
+    return super.trimFields(join, fieldsUsed, extraFields);
+  }
+
+  private static boolean isUnique(RelNode input, ImmutableBitSet columns)
+  {
+    return Boolean.TRUE.equals(input.getCluster().getMetadataQuery().areColumnsUnique(input, columns));
+  }
+
+  private static Mapping unusedFields(int fieldCount)
+  {
+    return Mappings.create(MappingType.INVERSE_SURJECTION, fieldCount, 0);
   }
 
   /**
