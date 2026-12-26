@@ -53,6 +53,7 @@ import org.apache.druid.msq.util.MultiStageQueryContext;
 import org.apache.druid.query.DruidMetrics;
 import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.QueryContexts;
+import org.apache.druid.query.QueryContexts.PlannerStrategy;
 import org.apache.druid.query.aggregation.AggregatorFactory;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.expression.TestExprMacroTable;
@@ -1278,6 +1279,55 @@ public class MSQReplaceTest extends MSQTestBase
                              Collections.singletonList(new FloatDimensionSchema("m1")),
                              GranularityType.MONTH,
                              Intervals.of("2000-01-01T/2000-03-01T")
+                         )
+                     )
+                     .verifyResults();
+  }
+
+  /**
+   * The table is replaced with a union of itself and a subquery, which only the decoupled planner supports.
+   */
+  @Test
+  public void testReplaceWithUnionAllOfTableAndSubquery()
+  {
+    testIngestQuery().setSql(
+                         """
+                             REPLACE INTO foo
+                             OVERWRITE ALL
+                             SELECT
+                               __time,
+                               dim1,
+                               m1
+                             FROM foo
+                             WHERE dim1 = 'abc'
+                             UNION ALL
+                             SELECT
+                               MIN(__time),
+                               'total',
+                               SUM(m1)
+                             FROM foo
+                             PARTITIONED BY ALL"""
+                     )
+                     .setQueryContext(
+                         QueryContext.builder()
+                                     .putAll(DEFAULT_MSQ_CONTEXT)
+                                     .put(QueryContextParameters.PLANNER_STRATEGY, PlannerStrategy.DECOUPLED)
+                                     .toMap()
+                     )
+                     .setExpectedDataSource("foo")
+                     .setExpectedRowSignature(
+                         RowSignature.builder()
+                                     .add("__time", ColumnType.LONG)
+                                     .add("dim1", ColumnType.STRING)
+                                     .add("m1", ColumnType.DOUBLE)
+                                     .build()
+                     )
+                     .setExpectedDestinationIntervals(Intervals.ONLY_ETERNITY)
+                     .setExpectedSegments(ImmutableSet.of(SegmentId.of("foo", Intervals.ETERNITY, "test", 0)))
+                     .setExpectedResultRows(
+                         ImmutableList.of(
+                             new Object[]{946684800000L, "total", 21.0D},
+                             new Object[]{978480000000L, "abc", 6.0D}
                          )
                      )
                      .verifyResults();

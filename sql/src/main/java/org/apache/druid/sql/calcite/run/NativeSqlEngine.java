@@ -284,6 +284,7 @@ public class NativeSqlEngine implements SqlEngine
       case ALLOW_BROADCAST_RIGHTY_JOIN:
       case ALLOW_TOP_LEVEL_UNION_ALL:
       case TIME_BOUNDARY_QUERY:
+      case UNION_QUERY:
       case GROUPBY_IMPLICITLY_SORTS:
       case CAN_DDL:
         return true;

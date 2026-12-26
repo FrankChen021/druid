@@ -34,6 +34,7 @@ import org.apache.druid.query.DataSource;
 import org.apache.druid.query.FilteredDataSource;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.UnionDataSource;
+import org.apache.druid.query.union.UnionQuery;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.querygen.DruidQueryGenerator.PDQVertexFactory.PDQVertex;
 import org.apache.druid.sql.calcite.planner.querygen.SourceDescProducer.SourceDesc;
@@ -46,6 +47,7 @@ import org.apache.druid.sql.calcite.rel.logical.DruidJoin;
 import org.apache.druid.sql.calcite.rel.logical.DruidLogicalNode;
 import org.apache.druid.sql.calcite.rel.logical.DruidSort;
 import org.apache.druid.sql.calcite.rel.logical.DruidUnion;
+import org.apache.druid.sql.calcite.run.EngineFeature;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
@@ -389,7 +391,7 @@ public class DruidQueryGenerator
             return DruidRels.makeUnionSourceDesc(arms, scan.getRowType());
           }
 
-          // Some input cannot be an arm of a UnionDataSource, so the union runs as a UnionQuery of subqueries.
+          // The union runs as a UnionQuery of subqueries.
           for (Vertex inputVertex : inputs) {
             sourceDescs.add(toSubquery(inputVertex));
           }
@@ -413,8 +415,10 @@ public class DruidQueryGenerator
       }
 
       /**
-       * Returns the inputs of this vertex's {@link DruidUnion} as arms of a {@link UnionDataSource}, or null if any
-       * of them cannot be one.
+       * Returns the inputs of this vertex's {@link DruidUnion} as arms of a {@link UnionDataSource},
+       * or null if the union must be a {@link UnionQuery}, because an input can't be read directly.
+       *
+       * Engines without {@link UnionQuery} can read subqueries as arms.
        */
       @Nullable
       private List<SourceDesc> unwrapUnionArms()
@@ -423,10 +427,13 @@ public class DruidQueryGenerator
         final List<SourceDesc> arms = new ArrayList<>();
         for (final Vertex vertex : inputs) {
           final SourceDesc arm = vertex.unwrapUnionArm();
-          if (arm == null || arm.rowSignature.size() != fieldCount) {
+          if (arm != null && arm.rowSignature.size() == fieldCount) {
+            arms.add(arm);
+          } else if (plannerContext.featureAvailable(EngineFeature.UNION_QUERY)) {
             return null;
+          } else {
+            arms.add(toSubquery(vertex));
           }
-          arms.add(arm);
         }
         return arms;
       }

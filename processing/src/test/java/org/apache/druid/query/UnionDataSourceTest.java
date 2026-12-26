@@ -123,6 +123,22 @@ public class UnionDataSourceTest
     Assertions.assertEquals(ImmutableSet.of("foo", "bar"), unionDataSourceWithDuplicates.getTableNames());
   }
 
+  /**
+   * Only the names of tables are returned, also for unions that the native engine can't read.
+   */
+  @Test
+  public void test_getTableNames_ofOtherDataSources()
+  {
+    Assertions.assertEquals(Set.of("foo"), tableAndInlineUniondataSource.getTableNames());
+
+    final DataSource subquery =
+        new QueryDataSource(Druids.newScanQueryBuilder().dataSource("foo").eternityInterval().build());
+    Assertions.assertEquals(
+        Set.of("foo", "bar"),
+        new UnionDataSource(List.of(subquery, new LookupDataSource("lookup"), new TableDataSource("bar"))).getTableNames()
+    );
+  }
+
   @Test
   public void test_getReservedColumns()
   {

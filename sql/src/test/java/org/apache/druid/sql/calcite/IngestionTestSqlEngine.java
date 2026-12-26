@@ -92,6 +92,7 @@ public class IngestionTestSqlEngine implements SqlEngine
       case TIMESERIES_QUERY:
       case TOPN_QUERY:
       case TIME_BOUNDARY_QUERY:
+      case UNION_QUERY:
       case UNNEST:
       case GROUPBY_IMPLICITLY_SORTS:
       case WINDOW_FUNCTIONS:

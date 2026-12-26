@@ -215,6 +215,7 @@ public class DartSqlEngine implements SqlEngine
       case TIMESERIES_QUERY:
       case TOPN_QUERY:
       case TIME_BOUNDARY_QUERY:
+      case UNION_QUERY:
       case GROUPING_SETS:
       case GROUPBY_IMPLICITLY_SORTS:
         return false;
