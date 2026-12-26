@@ -20,14 +20,12 @@
 package org.apache.druid.segment.nested;
 
 import com.google.common.base.Preconditions;
-import com.google.common.collect.Maps;
 import org.apache.druid.collections.bitmap.ImmutableBitmap;
 import org.apache.druid.collections.bitmap.MutableBitmap;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.java.util.common.io.Closer;
 import org.apache.druid.java.util.common.io.smoosh.SmooshedWriter;
 import org.apache.druid.java.util.common.logger.Logger;
-import org.apache.druid.math.expr.ExprEval;
 import org.apache.druid.segment.ColumnValueSelector;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.StringEncodingStrategies;
@@ -49,9 +47,13 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.channels.WritableByteChannel;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableMap;
 import java.util.SortedMap;
+import java.util.TreeMap;
 
 /**
  * Serializer for {@link NestedCommonFormatColumn} which can store nested data. The serializer stores several components
@@ -80,60 +82,6 @@ public class NestedDataColumnSerializer extends NestedCommonFormatColumnSerializ
   private final NestedCommonFormatColumnFormatSpec columnFormatSpec;
   private final Closer closer;
 
-  private final StructuredDataProcessor fieldProcessor = new StructuredDataProcessor()
-  {
-    @Override
-    public ProcessedValue<?> processField(ArrayList<NestedPathPart> fieldPath, @Nullable Object fieldValue)
-    {
-      final GlobalDictionaryEncodedFieldColumnWriter<?> writer = fieldWriters.get(
-          NestedPathFinder.toNormalizedJsonPath(fieldPath)
-      );
-      if (writer != null) {
-        try {
-          final ExprEval<?> eval = ExprEval.bestEffortOf(fieldValue);
-          if (eval.type().isPrimitive() || eval.type().isPrimitiveArray()) {
-            writer.addValue(rowCount, eval.value());
-          } else {
-            // behave consistently with nested column indexer, which defaults to string
-            writer.addValue(rowCount, eval.asString());
-          }
-          // serializer doesn't use size estimate
-          return ProcessedValue.NULL_LITERAL;
-        }
-        catch (IOException e) {
-          throw DruidException.defensive(e, "Failed to write field [%s], unhandled value", fieldPath);
-        }
-      }
-      return ProcessedValue.NULL_LITERAL;
-    }
-
-    @Nullable
-    @Override
-    public ProcessedValue<?> processArrayField(
-        ArrayList<NestedPathPart> fieldPath,
-        @Nullable List<?> array
-    )
-    {
-      final ExprEval<?> eval = ExprEval.bestEffortArray(array);
-      if (eval.type().isPrimitiveArray()) {
-        final GlobalDictionaryEncodedFieldColumnWriter<?> writer = fieldWriters.get(
-            NestedPathFinder.toNormalizedJsonPath(fieldPath)
-        );
-        if (writer != null) {
-          try {
-            writer.addValue(rowCount, eval.value());
-            // serializer doesn't use size estimate
-            return ProcessedValue.NULL_LITERAL;
-          }
-          catch (IOException e) {
-            throw DruidException.defensive(e, "Failed to write field [%s] value [%s]", fieldPath, array);
-          }
-        }
-      }
-      return null;
-    }
-  };
-
   private DictionaryIdLookup globalDictionaryIdLookup;
   private SortedMap<String, FieldTypeInfo.MutableTypeSet> fields;
   private DictionaryWriter<String> fieldsWriter;
@@ -145,7 +93,8 @@ public class NestedDataColumnSerializer extends NestedCommonFormatColumnSerializ
   @Nullable private CompressedVariableSizedBlobColumnSerializer rawWriter;
   private ByteBufferWriter<ImmutableBitmap> nullBitmapWriter;
   private MutableBitmap nullRowsBitmap;
-  private Map<String, GlobalDictionaryEncodedFieldColumnWriter<?>> fieldWriters;
+  private final NavigableMap<String, GlobalDictionaryEncodedFieldColumnWriter<?>> fieldWriters = new TreeMap<>();
+  @Nullable private NestedFieldsWriter allFieldsWriter;
   private int rowCount = 0;
   private boolean closedForWrite = false;
   private boolean writeDictionary = true;
@@ -243,6 +192,10 @@ public class NestedDataColumnSerializer extends NestedCommonFormatColumnSerializ
   @Override
   public void open() throws IOException
   {
+    if (!dictionarySerialized) {
+      // The writers of the fields read the dictionaries.
+      throw DruidException.defensive("Must serialize value dictionaries before opening column [%s]", name);
+    }
     if (ObjectStorageEncoding.NONE.equals(columnFormatSpec.getObjectStorageEncoding())) {
       rawWriter = null;
     } else if (ObjectStorageEncoding.SMILE.equals(columnFormatSpec.getObjectStorageEncoding())) {
@@ -264,21 +217,21 @@ public class NestedDataColumnSerializer extends NestedCommonFormatColumnSerializ
     nullBitmapWriter.open();
 
     nullRowsBitmap = columnFormatSpec.getBitmapEncoding().getBitmapFactory().makeEmptyMutableBitmap();
+
+    int ctr = 0;
+    for (Map.Entry<String, FieldTypeInfo.MutableTypeSet> field : fields.entrySet()) {
+      fieldWriters.put(field.getKey(), openFieldWriter(field.getValue(), NESTED_FIELD_PREFIX + ctr++));
+    }
+    allFieldsWriter = new NestedFieldsWriter(fieldWriters.navigableKeySet(), fieldWriters);
   }
 
   @Override
   public void serializeFields(SortedMap<String, FieldTypeInfo.MutableTypeSet> fields) throws IOException
   {
     this.fields = fields;
-    this.fieldWriters = Maps.newHashMapWithExpectedSize(fields.size());
-    int ctr = 0;
     for (Map.Entry<String, FieldTypeInfo.MutableTypeSet> field : fields.entrySet()) {
-      final String fieldName = field.getKey();
-      final String fieldFileName = NESTED_FIELD_PREFIX + ctr++;
-      fieldsWriter.write(fieldName);
+      fieldsWriter.write(field.getKey());
       fieldsInfoWriter.write(field.getValue());
-      final GlobalDictionaryEncodedFieldColumnWriter<?> writer = openFieldWriter(field, fieldFileName);
-      fieldWriters.put(fieldName, writer);
     }
   }
 
@@ -338,6 +291,37 @@ public class NestedDataColumnSerializer extends NestedCommonFormatColumnSerializ
 
   public void serialize(StructuredData data) throws IOException
   {
+    serializeData(data);
+    allFieldsWriter.addRow(data);
+  }
+
+  /**
+   * Splits what {@link #serialize} does into parts, which different threads can use at the same time.
+   * The first one writes the data itself, each of the others writes some of the fields.
+   * All rows must be added to every part, and {@link #serialize} must not be called then.
+   */
+  public List<NestedRowWriter> split(int maxFieldParts)
+  {
+    final List<NestedRowWriter> parts = new ArrayList<>();
+    parts.add(this::serializeData);
+    parts.addAll(NestedFieldsWriter.split(fieldWriters, maxFieldParts));
+    return parts;
+  }
+
+  /**
+   * The writers of all fields. After the last row was added, different threads can call
+   * {@link GlobalDictionaryEncodedFieldColumnWriter#finish} for different fields at the same time.
+   */
+  public Collection<GlobalDictionaryEncodedFieldColumnWriter<?>> getFieldWriters()
+  {
+    return Collections.unmodifiableCollection(fieldWriters.values());
+  }
+
+  /**
+   * Writes the data itself, without the fields.
+   */
+  private void serializeData(@Nullable StructuredData data) throws IOException
+  {
     if (!dictionarySerialized) {
       throw DruidException.defensive(
           "Must serialize value dictionaries before serializing values for column [%s]", name
@@ -348,9 +332,6 @@ public class NestedDataColumnSerializer extends NestedCommonFormatColumnSerializ
     }
     if (rawWriter != null) {
       rawWriter.addValue(NestedDataComplexTypeSerde.INSTANCE.toBytes(data));
-    }
-    if (data != null) {
-      fieldProcessor.processFields(data.getValue());
     }
     rowCount++;
   }
@@ -436,6 +417,8 @@ public class NestedDataColumnSerializer extends NestedCommonFormatColumnSerializ
       channel.close();
     }
 
+    // release its references to the field writers, too
+    allFieldsWriter = null;
     for (Map.Entry<String, FieldTypeInfo.MutableTypeSet> field : fields.entrySet()) {
       // remove writer so that it can be collected when we are done with it
       GlobalDictionaryEncodedFieldColumnWriter<?> writer = fieldWriters.remove(field.getKey());
@@ -452,61 +435,53 @@ public class NestedDataColumnSerializer extends NestedCommonFormatColumnSerializ
     this.dictionarySerialized = true;
   }
 
-  public void setFieldsAndOpenWriters(NestedDataColumnSerializer serializer) throws IOException
+  public void setFields(NestedDataColumnSerializer serializer)
   {
     fields = serializer.fields;
-    this.fieldWriters = Maps.newHashMapWithExpectedSize(fields.size());
-    int ctr = 0;
-    for (Map.Entry<String, FieldTypeInfo.MutableTypeSet> field : fields.entrySet()) {
-      final String fieldName = field.getKey();
-      final String fieldFileName = NESTED_FIELD_PREFIX + ctr++;
-      final GlobalDictionaryEncodedFieldColumnWriter<?> writer = openFieldWriter(
-          field,
-          fieldFileName
-      );
-      fieldWriters.put(fieldName, writer);
-    }
   }
 
   private GlobalDictionaryEncodedFieldColumnWriter<?> openFieldWriter(
-      Map.Entry<String, FieldTypeInfo.MutableTypeSet> field,
+      FieldTypeInfo.MutableTypeSet types,
       String fieldFileName
   ) throws IOException
   {
+    // Each field has its own, so that different threads can write different fields.
+    final SegmentWriteOutMedium fieldWriteOutMedium = segmentWriteOutMedium.makeChildWriteOutMedium();
+    final DictionaryIdLookup fieldDictionaryIdLookup = globalDictionaryIdLookup.makeView();
     final GlobalDictionaryEncodedFieldColumnWriter<?> writer;
-    final ColumnType type = field.getValue().getSingleType();
+    final ColumnType type = types.getSingleType();
     if (type != null) {
       if (Types.is(type, ValueType.STRING)) {
         writer = new ScalarStringFieldColumnWriter(
             name,
             fieldFileName,
-            segmentWriteOutMedium,
+            fieldWriteOutMedium,
             columnFormatSpec,
-            globalDictionaryIdLookup
+            fieldDictionaryIdLookup
         );
       } else if (Types.is(type, ValueType.LONG)) {
         writer = new ScalarLongFieldColumnWriter(
             name,
             fieldFileName,
-            segmentWriteOutMedium,
+            fieldWriteOutMedium,
             columnFormatSpec,
-            globalDictionaryIdLookup
+            fieldDictionaryIdLookup
         );
       } else if (Types.is(type, ValueType.DOUBLE)) {
         writer = new ScalarDoubleFieldColumnWriter(
             name,
             fieldFileName,
-            segmentWriteOutMedium,
+            fieldWriteOutMedium,
             columnFormatSpec,
-            globalDictionaryIdLookup
+            fieldDictionaryIdLookup
         );
       } else if (Types.is(type, ValueType.ARRAY)) {
         writer = new VariantArrayFieldColumnWriter(
             name,
             fieldFileName,
-            segmentWriteOutMedium,
+            fieldWriteOutMedium,
             columnFormatSpec,
-            globalDictionaryIdLookup
+            fieldDictionaryIdLookup
         );
       } else {
         throw DruidException.defensive("Invalid field type [%s], how did this happen?", type);
@@ -515,9 +490,9 @@ public class NestedDataColumnSerializer extends NestedCommonFormatColumnSerializ
       writer = new VariantFieldColumnWriter(
           name,
           fieldFileName,
-          segmentWriteOutMedium,
+          fieldWriteOutMedium,
           columnFormatSpec,
-          globalDictionaryIdLookup
+          fieldDictionaryIdLookup
       );
     }
     writer.open();

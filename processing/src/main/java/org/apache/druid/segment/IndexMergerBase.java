@@ -43,6 +43,8 @@ import org.apache.druid.segment.column.ValueType;
 import org.apache.druid.segment.file.SegmentFileBuilder;
 import org.apache.druid.segment.incremental.IncrementalIndex;
 import org.apache.druid.segment.incremental.IncrementalIndexAdapter;
+import org.apache.druid.segment.nested.GlobalDictionaryEncodedFieldColumnWriter;
+import org.apache.druid.segment.nested.NestedRowWriter;
 import org.apache.druid.segment.projections.AggregateProjectionSchema;
 import org.apache.druid.segment.projections.Projections;
 import org.apache.druid.segment.serde.ColumnPartSerde;
@@ -84,8 +86,6 @@ public abstract class IndexMergerBase implements IndexMerger
 {
   /**
    * Handlers of dimensions that {@link #mergeColumns} can write independently of other columns.
-   * Their mergers must not close a {@link SegmentWriteOutMedium} there, not even a child that they have made,
-   * because the children of all columns can share a directory, which is deleted when the first of them is closed.
    */
   private static final Set<Class<?>> COLUMNWISE_DIMENSION_HANDLERS = ImmutableSet.of(
       StringDimensionHandler.class,
@@ -94,6 +94,12 @@ public abstract class IndexMergerBase implements IndexMerger
       DoubleDimensionHandler.class,
       NestedCommonFormatColumnHandler.class
   );
+
+  /**
+   * Maximum number of rows for which {@link #finishNestedFields} sorts values at the same time.
+   * It needs a few numbers on the heap for each of them.
+   */
+  private static final int MAX_ROWS_TO_FINISH = 10_000_000;
 
   protected final ObjectMapper mapper;
   protected final IndexIO indexIO;
@@ -589,6 +595,10 @@ public abstract class IndexMergerBase implements IndexMerger
           metricFormats,
           taskRunner
       );
+      if (!segmentWriteOutMedium.isInMemory()) {
+        // The medium keeps the finished fields until they are written to the segment.
+        finishNestedFields(mergers, indexMergeResult.rowCount, taskRunner);
+      }
     } else {
       /************* Setup Dim Conversions **************/
       progress.progress();
@@ -703,6 +713,8 @@ public abstract class IndexMergerBase implements IndexMerger
     // The weights are for the order of the tasks. Those that are likely to take the most time come first,
     // so that no thread is left alone with one at the end.
     startTime = System.currentTimeMillis();
+    final int maxThreads = taskRunner.getMaxThreads();
+    final boolean rowBased = adapters.stream().allMatch(adapter -> ((ColumnarIndexableAdapter) adapter).isRowBased());
     final List<Pair<Long, List<ColumnwiseRowMerger.ColumnWriter>>> groups = new ArrayList<>();
     final List<Pair<Long, ColumnwiseRowMerger.ColumnWriter>> columnsToGroup = new ArrayList<>();
     final ColumnwiseRowMerger.TimeWriter time = rowMerger.new TimeWriter(timeSerializer);
@@ -726,18 +738,23 @@ public abstract class IndexMergerBase implements IndexMerger
           rowMerger.new DimensionWriter(mergedDimensions.get(i), merger);
       if (merger instanceof DictionaryEncodedColumnMerger<?> stringMerger) {
         groups.add(Pair.of((long) stringMerger.cardinality, List.of(writer)));
+      } else if (merger instanceof AutoTypeColumnMerger autoMerger && autoMerger.hasNestedFields()) {
+        if (rowBased && maxThreads > 1) {
+          // All parts read the same objects in memory. The data of a segment would have to be decoded for each part.
+          for (NestedRowWriter part : autoMerger.splitNestedRows(maxThreads)) {
+            columnsToGroup.add(Pair.of(Long.MAX_VALUE, rowMerger.new NestedDataWriter(mergedDimensions.get(i), part)));
+          }
+        } else {
+          columnsToGroup.add(Pair.of(Long.MAX_VALUE, writer));
+        }
       } else if (merger instanceof AutoTypeColumnMerger autoMerger) {
         // Has to find the id of each value, unlike string columns.
-        final long weight = autoMerger.hasNestedFields()
-                            ? Long.MAX_VALUE
-                            : (long) Integer.MAX_VALUE + autoMerger.getCardinality();
-        columnsToGroup.add(Pair.of(weight, writer));
+        columnsToGroup.add(Pair.of((long) Integer.MAX_VALUE + autoMerger.getCardinality(), writer));
       } else {
         columnsToGroup.add(Pair.of(0L, writer));
       }
     }
-    final boolean rowBased = adapters.stream().allMatch(adapter -> ((ColumnarIndexableAdapter) adapter).isRowBased());
-    groups.addAll(groupColumns(columnsToGroup, rowBased ? taskRunner.getMaxThreads() : columnsToGroup.size()));
+    groups.addAll(groupColumns(columnsToGroup, rowBased ? maxThreads : columnsToGroup.size()));
     groups.sort(Comparator.comparing(group -> -group.lhs));
     taskRunner.run(
         groups.stream()
@@ -778,6 +795,36 @@ public abstract class IndexMergerBase implements IndexMerger
       groups.get(Math.min(position, 2 * numGroups - 1 - position)).rhs.add(column.rhs);
     }
     return groups;
+  }
+
+  /**
+   * Makes the columns of the nested fields with several threads. If this is not possible,
+   * the calling thread does it later, for one field after the other, when it writes them to the segment.
+   */
+  private static void finishNestedFields(
+      final List<DimensionMergerV9> mergers,
+      final int rowCount,
+      final ColumnTaskRunner taskRunner
+  ) throws IOException
+  {
+    final int maxConcurrentTasks = Math.min(taskRunner.getMaxThreads(), MAX_ROWS_TO_FINISH / Math.max(1, rowCount));
+    if (maxConcurrentTasks < 2) {
+      return;
+    }
+    final List<GlobalDictionaryEncodedFieldColumnWriter<?>> writers = new ArrayList<>();
+    for (DimensionMergerV9 merger : mergers) {
+      if (merger instanceof AutoTypeColumnMerger autoMerger) {
+        writers.addAll(autoMerger.getNestedFieldWriters());
+      }
+    }
+    // Those that take the most time come first.
+    writers.sort(Comparator.comparingInt(writer -> -writer.getCardinality()));
+    taskRunner.run(
+        writers.stream()
+               .map(writer -> (ColumnTaskRunner.ColumnTask) () -> writer.finish(rowCount))
+               .collect(Collectors.toList()),
+        maxConcurrentTasks
+    );
   }
 
   protected Metadata makeProjections(

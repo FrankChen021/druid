@@ -46,6 +46,12 @@ public final class OnHeapMemorySegmentWriteOutMedium implements SegmentWriteOutM
   }
 
   @Override
+  public boolean isInMemory()
+  {
+    return true;
+  }
+
+  @Override
   public Closer getCloser()
   {
     return closer;

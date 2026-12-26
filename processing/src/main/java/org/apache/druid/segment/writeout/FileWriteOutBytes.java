@@ -19,13 +19,14 @@
 
 package org.apache.druid.segment.writeout;
 
-import com.google.common.io.ByteStreams;
+import org.apache.druid.error.DruidException;
 import org.apache.druid.io.Channels;
 import org.apache.druid.java.util.common.ByteBufferUtils;
 import org.apache.druid.java.util.common.IAE;
 import org.apache.druid.java.util.common.IOE;
 import org.apache.druid.java.util.common.io.Closer;
 
+import javax.annotation.Nullable;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -44,21 +45,32 @@ public final class FileWriteOutBytes extends WriteOutBytes
   /**
    * Purposely big-endian, for {@link #writeInt(int)} implementation.
    * Direct because there is a material difference in performance when writing direct buffers
+   * Null after {@link #closeForWrite()}.
    */
-  private final ByteBuffer buffer = ByteBuffer.allocateDirect(32768); // 32K page sized buffer
+  @Nullable
+  private ByteBuffer buffer = ByteBuffer.allocateDirect(32768); // 32K page sized buffer
 
   FileWriteOutBytes(File file, FileChannel ch, Closer closer)
   {
     this.file = file;
     this.ch = ch;
     this.writeOutBytes = 0L;
-    closer.register(
-        () -> ByteBufferUtils.free(buffer)
-    );
+    closer.register(this::freeBuffer);
+  }
+
+  private void freeBuffer()
+  {
+    if (buffer != null) {
+      ByteBufferUtils.free(buffer);
+      buffer = null;
+    }
   }
 
   private void flushIfNeeded(int bytesNeeded) throws IOException
   {
+    if (buffer == null) {
+      throw DruidException.defensive("File[%s] is already closed for writing", file);
+    }
     if (buffer.remaining() < bytesNeeded) {
       flush();
     }
@@ -67,6 +79,9 @@ public final class FileWriteOutBytes extends WriteOutBytes
   @Override
   public void flush() throws IOException
   {
+    if (buffer == null) {
+      return;
+    }
     buffer.flip();
     try {
       Channels.writeFully(ch, buffer);
@@ -75,6 +90,17 @@ public final class FileWriteOutBytes extends WriteOutBytes
       throw new IOE(e, "Failed to write to file: %s. Current size of file: %d", file.getAbsolutePath(), writeOutBytes);
     }
     buffer.clear();
+  }
+
+  @Override
+  public void closeForWrite() throws IOException
+  {
+    if (buffer == null) {
+      return;
+    }
+    flush();
+    ch.close();
+    freeBuffer();
   }
 
   @Override
@@ -139,13 +165,8 @@ public final class FileWriteOutBytes extends WriteOutBytes
   @Override
   public void writeTo(WritableByteChannel channel) throws IOException
   {
-    flush();
-    ch.position(0);
-    try {
-      ByteStreams.copy(ch, channel);
-    }
-    finally {
-      ch.position(ch.size());
+    try (InputStream in = asInputStream()) {
+      Channels.copy(in, channel);
     }
   }
 

@@ -49,25 +49,32 @@ public final class TmpFileSegmentWriteOutMedium implements SegmentWriteOutMedium
   private final AtomicInteger filesCreated;
   private final SortedMap<Long, Integer> sizeDistribution;
   private int numLocallyCreated = 0;
-  private boolean root = false;
+  private final boolean root;
 
   private final File dir;
   private final Closer closer = Closer.create();
 
   TmpFileSegmentWriteOutMedium(File outDir) throws IOException
   {
-    this(outDir, new AtomicInteger(0), new ConcurrentSkipListMap<>());
-    root = true;
-  }
-
-  private TmpFileSegmentWriteOutMedium(File outDir, AtomicInteger filesCreated, SortedMap<Long, Integer> sizeDistribution) throws IOException
-  {
-    this.filesCreated = filesCreated;
-    this.sizeDistribution = sizeDistribution;
+    this.filesCreated = new AtomicInteger(0);
+    this.sizeDistribution = new ConcurrentSkipListMap<>();
+    this.root = true;
     File tmpOutputFilesDir = new File(outDir, "tmpOutputFiles");
     FileUtils.mkdirp(tmpOutputFilesDir);
     closer.register(() -> FileUtils.deleteDirectory(tmpOutputFilesDir));
     this.dir = tmpOutputFilesDir;
+  }
+
+  /**
+   * A child uses the directory of its parent, but only deletes its own files when it is closed.
+   * This way other threads can use other children in the meantime.
+   */
+  private TmpFileSegmentWriteOutMedium(TmpFileSegmentWriteOutMedium parent)
+  {
+    this.filesCreated = parent.filesCreated;
+    this.sizeDistribution = parent.sizeDistribution;
+    this.root = false;
+    this.dir = parent.dir;
   }
 
   @Override
@@ -102,13 +109,9 @@ public final class TmpFileSegmentWriteOutMedium implements SegmentWriteOutMedium
   }
 
   @Override
-  public SegmentWriteOutMedium makeChildWriteOutMedium() throws IOException
+  public SegmentWriteOutMedium makeChildWriteOutMedium()
   {
-    TmpFileSegmentWriteOutMedium tmpFileSegmentWriteOutMedium = new TmpFileSegmentWriteOutMedium(
-        dir,
-        filesCreated,
-        sizeDistribution
-    );
+    TmpFileSegmentWriteOutMedium tmpFileSegmentWriteOutMedium = new TmpFileSegmentWriteOutMedium(this);
     closer.register(tmpFileSegmentWriteOutMedium);
     return tmpFileSegmentWriteOutMedium;
   }
@@ -123,7 +126,7 @@ public final class TmpFileSegmentWriteOutMedium implements SegmentWriteOutMedium
   public void close() throws IOException
   {
     log.debug("Closing, files still open[%,d], filesBeingClosed[%,d], dir[%s]", filesCreated.get(), numLocallyCreated, dir);
-    filesCreated.set(filesCreated.get() - numLocallyCreated);
+    filesCreated.addAndGet(-numLocallyCreated);
     numLocallyCreated = 0;
     closer.close();
 

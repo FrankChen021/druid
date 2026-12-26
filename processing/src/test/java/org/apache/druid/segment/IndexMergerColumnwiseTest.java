@@ -19,6 +19,7 @@
 
 package org.apache.druid.segment;
 
+import com.google.common.base.Throwables;
 import com.google.common.util.concurrent.Uninterruptibles;
 import com.google.errorprone.annotations.MustBeClosed;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
@@ -46,11 +47,15 @@ import org.apache.druid.segment.incremental.IncrementalIndex;
 import org.apache.druid.segment.incremental.IncrementalIndexAdapter;
 import org.apache.druid.segment.incremental.IncrementalIndexSchema;
 import org.apache.druid.segment.incremental.OnheapIncrementalIndex;
+import org.apache.druid.segment.nested.GlobalDictionaryEncodedFieldColumnWriter;
+import org.apache.druid.segment.nested.NestedDataColumnSerializer;
 import org.apache.druid.segment.projections.TableClusterGroupSpec;
 import org.apache.druid.segment.writeout.OffHeapMemorySegmentWriteOutMediumFactory;
 import org.apache.druid.segment.writeout.OnHeapMemorySegmentWriteOutMediumFactory;
+import org.apache.druid.segment.writeout.SegmentWriteOutMedium;
 import org.apache.druid.segment.writeout.SegmentWriteOutMediumFactory;
 import org.apache.druid.segment.writeout.TmpFileSegmentWriteOutMediumFactory;
+import org.apache.druid.segment.writeout.WriteOutBytes;
 import org.apache.druid.testing.InitializedNullHandlingTest;
 import org.apache.druid.testing.TemporaryFolderExtension;
 import org.joda.time.Interval;
@@ -332,6 +337,41 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
     Assertions.assertTrue(lastStart < firstEnd, "last start " + lastStart + ", first end " + firstEnd);
   }
 
+  /**
+   * The parts of a nested column can all read the objects of an in-memory index. Those of a segment must be decoded,
+   * so they are only read once.
+   */
+  @Test
+  public void testNestedColumnIsOnlySplitInMemory() throws IOException
+  {
+    final AtomicInteger numSelectors = new AtomicInteger();
+    final ReadListener listener = (name, position) -> {
+      if ("selector of json".equals(name)) {
+        numSelectors.incrementAndGet();
+      }
+    };
+    final List<IndexableAdapter> inMemory = makeAdapters(listener);
+    final IndexMerger rowByRow =
+        new TestMergerV9(false, NO_HELPER_THREADS, OnHeapMemorySegmentWriteOutMediumFactory.instance());
+    try (QueryableIndex segment = INDEX_IO.loadIndex(merge(rowByRow, inMemory))) {
+      final List<IndexableAdapter> segments = List.of(
+          new ListeningAdapter("segment", new QueryableIndexIndexableAdapter(segment), listener)
+      );
+      // One part for the objects, and one for each of the two fields if there are enough threads.
+      final int[] expectedNumParts = {1, 2, 3};
+      for (int i = 0; i < expectedNumParts.length; i++) {
+        final IndexMerger merger =
+            new TestMergerV9(true, HELPER_THREAD_POOLS.get(i), OnHeapMemorySegmentWriteOutMediumFactory.instance());
+        numSelectors.set(0);
+        merge(merger, inMemory);
+        Assertions.assertEquals(expectedNumParts[i] * inMemory.size(), numSelectors.get());
+        numSelectors.set(0);
+        merge(merger, segments);
+        Assertions.assertEquals(1, numSelectors.get());
+      }
+    }
+  }
+
   @Test
   public void testValuesOfFinishedColumnsAreReleased() throws IOException
   {
@@ -400,6 +440,107 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
     }
   }
 
+  /**
+   * If the data that is written needs memory, only one nested field at a time should need it.
+   */
+  @Test
+  public void testNestedFieldsAreNotFinishedEarlyInMemory() throws IOException
+  {
+    for (HelperThreadPool helperThreadPool : HELPER_THREAD_POOLS) {
+      for (boolean inMemory : new boolean[]{false, true}) {
+        final AtomicInteger numCalls = new AtomicInteger();
+        merge(
+            new TestMergerV9(
+                true,
+                helperThreadPool,
+                directory -> new ListeningMedium(
+                    OnHeapMemorySegmentWriteOutMediumFactory.instance().makeSegmentWriteOutMedium(directory),
+                    inMemory,
+                    numCalls::incrementAndGet
+                )
+            ),
+            makeAdapters((name, position) -> {})
+        );
+        Assertions.assertEquals(!inMemory && helperThreadPool != NO_HELPER_THREADS, numCalls.get() > 0);
+      }
+    }
+  }
+
+  @Test
+  public void testFailureWhileNestedFieldsAreFinished() throws IOException
+  {
+    for (HelperThreadPool helperThreadPool : HELPER_THREAD_POOLS) {
+      if (helperThreadPool == NO_HELPER_THREADS) {
+        continue;
+      }
+      for (int failingCall : new int[]{1, 2, 7, 12}) {
+        final RuntimeException failure = new RuntimeException("call " + failingCall);
+        final AtomicInteger numCalls = new AtomicInteger();
+        final List<IndexableAdapter> adapters = makeAdapters((name, position) -> {});
+        final File outDir = temporaryFolder.newFolder();
+        final RuntimeException e = Assertions.assertThrows(
+            RuntimeException.class,
+            () -> merge(
+                new TestMergerV9(
+                    true,
+                    helperThreadPool,
+                    directory -> new ListeningMedium(
+                        TmpFileSegmentWriteOutMediumFactory.instance().makeSegmentWriteOutMedium(directory),
+                        false,
+                        () -> {
+                          if (numCalls.incrementAndGet() == failingCall) {
+                            throw failure;
+                          }
+                        }
+                    )
+                ),
+                adapters,
+                outDir
+            )
+        );
+        Assertions.assertSame(failure, e);
+        assertNothingLeft(outDir, adapters);
+      }
+    }
+  }
+
+  @Test
+  public void testInterruptWhileNestedFieldsAreFinished() throws IOException
+  {
+    final Thread callingThread = Thread.currentThread();
+    for (SegmentWriteOutMediumFactory mediumFactory : List.of(
+        OnHeapMemorySegmentWriteOutMediumFactory.instance(),
+        TmpFileSegmentWriteOutMediumFactory.instance()
+    )) {
+      for (HelperThreadPool helperThreadPool : HELPER_THREAD_POOLS) {
+        if (helperThreadPool == NO_HELPER_THREADS) {
+          continue;
+        }
+        final List<IndexableAdapter> adapters = makeAdapters((name, position) -> {});
+        final File outDir = temporaryFolder.newFolder();
+        final Exception e = Assertions.assertThrows(
+            Exception.class,
+            () -> merge(
+                new TestMergerV9(
+                    true,
+                    helperThreadPool,
+                    directory -> new ListeningMedium(
+                        mediumFactory.makeSegmentWriteOutMedium(directory),
+                        false,
+                        callingThread::interrupt
+                    )
+                ),
+                adapters,
+                outDir
+            )
+        );
+        Assertions.assertTrue(Thread.interrupted());
+        assertCausedByInterrupt(e);
+        assertNothingLeft(outDir, adapters);
+      }
+    }
+  }
+
   @Test
   public void testInterrupt() throws IOException
   {
@@ -425,17 +566,24 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
           )
       );
       Assertions.assertTrue(Thread.interrupted());
-      // The second one is thrown if the thread was writing a file.
-      Assertions.assertTrue(
-          e.getCause() instanceof InterruptedException || e.getCause() instanceof ClosedByInterruptException,
-          () -> "cause " + e.getCause()
-      );
+      assertCausedByInterrupt(e);
       if (helperThreadPool == NO_HELPER_THREADS) {
         // Only the current block of rows is completed.
         Assertions.assertTrue(numReadsAfterInterrupt.get() < 64, "reads: " + numReadsAfterInterrupt);
       }
       assertNothingLeft(outDir, adapters);
     }
+  }
+
+  private static void assertCausedByInterrupt(Exception e)
+  {
+    // The second one is thrown if the thread was writing a file.
+    Assertions.assertTrue(
+        Throwables.getCausalChain(e)
+                  .stream()
+                  .anyMatch(t -> t instanceof InterruptedException || t instanceof ClosedByInterruptException),
+        () -> Throwables.getStackTraceAsString(e)
+    );
   }
 
   private static void assertNothingLeft(File outDir, List<IndexableAdapter> adapters) throws IOException
@@ -454,6 +602,7 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
                   className -> className.startsWith(ColumnwiseRowMerger.class.getName())
                                || className.startsWith(DictionaryEncodedColumnMerger.class.getName())
                                || className.startsWith(AutoTypeColumnMerger.class.getName())
+                               || className.startsWith(NestedDataColumnSerializer.class.getPackageName())
               )
     );
     // These are the files that the row by row merge leaves too.
@@ -513,7 +662,7 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
                 List.of("dim1", "dim2", "json"),
                 Map.of(
                     "dim1", "a" + row % 10,
-                    "dim2", "b" + row % (100 + i),
+                    "dim2", row == 0 ? List.of("b0", "b1") : "b" + row % (100 + i),
                     "json", Map.of("a", "c" + row, "b", row),
                     "number", row
                 )
@@ -535,13 +684,68 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
     return adapters;
   }
 
+  /**
+   * Calls a listener each time memory or a file is needed to finish a nested field.
+   */
+  private static class ListeningMedium implements SegmentWriteOutMedium
+  {
+    private final SegmentWriteOutMedium delegate;
+    private final boolean inMemory;
+    private final Runnable listener;
+
+    ListeningMedium(SegmentWriteOutMedium delegate, boolean inMemory, Runnable listener)
+    {
+      this.delegate = delegate;
+      this.inMemory = inMemory;
+      this.listener = listener;
+    }
+
+    @Override
+    public boolean isInMemory()
+    {
+      return inMemory;
+    }
+
+    @Override
+    public WriteOutBytes makeWriteOutBytes() throws IOException
+    {
+      for (StackTraceElement element : Thread.currentThread().getStackTrace()) {
+        if (element.getClassName().equals(GlobalDictionaryEncodedFieldColumnWriter.class.getName())
+            && "finish".equals(element.getMethodName())) {
+          listener.run();
+          break;
+        }
+      }
+      return delegate.makeWriteOutBytes();
+    }
+
+    @Override
+    public SegmentWriteOutMedium makeChildWriteOutMedium() throws IOException
+    {
+      return new ListeningMedium(delegate.makeChildWriteOutMedium(), inMemory, listener);
+    }
+
+    @Override
+    public Closer getCloser()
+    {
+      return delegate.getCloser();
+    }
+
+    @Override
+    public void close() throws IOException
+    {
+      delegate.close();
+    }
+  }
+
   interface ReadListener
   {
     void onRead(String name, int position);
   }
 
   /**
-   * Calls a listener each time a row of a column, the rows of an id, a dictionary or the row order is read.
+   * Calls a listener each time a selector is made, or a row of a column, the rows of an id, a dictionary or
+   * the row order is read.
    */
   private static class ListeningAdapter implements ColumnarIndexableAdapter
   {
@@ -582,6 +786,7 @@ public class IndexMergerColumnwiseTest extends InitializedNullHandlingTest
     @Override
     public ColumnValueSelector<?> makeColumnSelector(String columnName, ReadableOffset rowOffset, Closer closer)
     {
+      readListener.onRead("selector of " + columnName, 0);
       numOpenResources.incrementAndGet();
       closer.register(numOpenResources::decrementAndGet);
       final ColumnValueSelector<?> selector = delegate.makeColumnSelector(

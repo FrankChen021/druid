@@ -75,6 +75,16 @@ public abstract class WriteOutBytes extends OutputStream implements WritableByte
   public abstract void readFully(long pos, ByteBuffer buffer) throws IOException;
 
   /**
+   * Can be called after the last byte was written, if the bytes are kept for a while before they are used.
+   * Releases what is not needed for {@link #writeTo(WritableByteChannel)} and {@link #asInputStream()},
+   * like a buffer or an open file. Only these methods and {@link #size()} can be used after that.
+   */
+  public void closeForWrite() throws IOException
+  {
+    // Nothing to release by default.
+  }
+
+  /**
    * @deprecated does nothing.
    */
   @Deprecated

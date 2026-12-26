@@ -86,13 +86,7 @@ public class NestedPathFinder
         if (first) {
           bob.append(JSON_PATH_ROOT);
         }
-        final String id = partFinder.getPartIdentifier();
-        if (id.isEmpty() || id.contains(".") || id.contains("'") || id.contains("\"") || id.contains("[") || id.contains("]")) {
-          bob.append("['").append(id).append("']");
-        } else {
-          bob.append(".");
-          bob.append(id);
-        }
+        bob.append(toNormalizedJsonPathPart(partFinder.getPartIdentifier()));
       } else if (partFinder instanceof NestedPathArrayElement) {
         if (first) {
           bob.append(JSON_PATH_ROOT);
@@ -102,6 +96,33 @@ public class NestedPathFinder
       first = false;
     }
     return bob.toString();
+  }
+
+  /**
+   * Returns the path of a field of the objects at the given path.
+   * Both have the format of {@link #toNormalizedJsonPath}.
+   */
+  static String appendField(String path, String field)
+  {
+    return path + toNormalizedJsonPathPart(field);
+  }
+
+  /**
+   * Returns the path of an element of the arrays at the given path.
+   * Both have the format of {@link #toNormalizedJsonPath}.
+   */
+  static String appendElement(String path, int index)
+  {
+    return path + "[" + index + "]";
+  }
+
+  private static String toNormalizedJsonPathPart(String id)
+  {
+    if (id.isEmpty() || id.contains(".") || id.contains("'") || id.contains("\"") || id.contains("[") || id.contains("]")) {
+      return "['" + id + "']";
+    } else {
+      return "." + id;
+    }
   }
 
   /**

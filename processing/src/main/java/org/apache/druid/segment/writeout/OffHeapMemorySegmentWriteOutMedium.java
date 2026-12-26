@@ -44,6 +44,12 @@ public final class OffHeapMemorySegmentWriteOutMedium implements SegmentWriteOut
   }
 
   @Override
+  public boolean isInMemory()
+  {
+    return true;
+  }
+
+  @Override
   public Closer getCloser()
   {
     return closer;

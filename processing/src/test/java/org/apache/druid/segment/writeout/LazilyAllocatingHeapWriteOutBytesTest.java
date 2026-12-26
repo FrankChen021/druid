@@ -24,8 +24,11 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
+import java.util.concurrent.ThreadLocalRandom;
 
 public class LazilyAllocatingHeapWriteOutBytesTest
 {
@@ -58,6 +61,25 @@ public class LazilyAllocatingHeapWriteOutBytesTest
     Assertions.assertNull(target.getTmpBuffer());
     Assertions.assertNotNull(target.getDelegate());
     Assertions.assertEquals(16385 + 512, target.getDelegate().size());
+  }
+
+  @Test
+  public void testCloseForWriteOnlyKeepsWhatWasWritten() throws IOException
+  {
+    final byte[] expected = new byte[5000];
+    ThreadLocalRandom.current().nextBytes(expected);
+    target.write(expected, 0, 1000);
+    target.write(expected, 1000, 4000);
+    Assertions.assertEquals(16384, target.getTmpBuffer().capacity());
+
+    target.closeForWrite();
+    Assertions.assertNull(target.getDelegate());
+    Assertions.assertEquals(expected.length, target.getTmpBuffer().capacity());
+    Assertions.assertEquals(expected.length, target.size());
+    Assertions.assertArrayEquals(expected, target.asInputStream().readAllBytes());
+    final ByteArrayOutputStream out = new ByteArrayOutputStream();
+    target.writeTo(Channels.newChannel(out));
+    Assertions.assertArrayEquals(expected, out.toByteArray());
   }
 
   @Test

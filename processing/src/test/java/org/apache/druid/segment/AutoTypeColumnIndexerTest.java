@@ -25,6 +25,7 @@ import org.apache.druid.data.input.MapBasedInputRow;
 import org.apache.druid.data.input.impl.DimensionsSpec;
 import org.apache.druid.data.input.impl.TimestampSpec;
 import org.apache.druid.guice.BuiltInTypesModule;
+import org.apache.druid.math.expr.ExprEval;
 import org.apache.druid.query.dimension.DefaultDimensionSpec;
 import org.apache.druid.query.dimension.DimensionSpec;
 import org.apache.druid.segment.column.ColumnType;
@@ -33,15 +34,35 @@ import org.apache.druid.segment.incremental.IncrementalIndexAddResult;
 import org.apache.druid.segment.incremental.IncrementalIndexCursorFactory;
 import org.apache.druid.segment.incremental.IncrementalIndexSchema;
 import org.apache.druid.segment.incremental.OnheapIncrementalIndex;
+import org.apache.druid.segment.nested.FieldTypeInfo;
+import org.apache.druid.segment.nested.NestedPathFinder;
+import org.apache.druid.segment.nested.NestedPathPart;
+import org.apache.druid.segment.nested.RandomNestedData;
+import org.apache.druid.segment.nested.SortedValueDictionary;
 import org.apache.druid.segment.nested.StructuredData;
+import org.apache.druid.segment.nested.StructuredDataProcessor;
+import org.apache.druid.segment.nested.ValueDictionary;
 import org.apache.druid.testing.InitializedNullHandlingTest;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Random;
+import java.util.Set;
+import java.util.SortedMap;
+import java.util.TreeMap;
 
 public class AutoTypeColumnIndexerTest extends InitializedNullHandlingTest
 {
@@ -635,6 +656,126 @@ public class AutoTypeColumnIndexerTest extends InitializedNullHandlingTest
     Assertions.assertTrue(indexer.hasNestedData);
     Assertions.assertTrue(indexer.isConstant());
     Assertions.assertEquals(ColumnType.NESTED_DATA, indexer.getLogicalType());
+  }
+
+  /**
+   * Such an object can't be written as JSON, so the row must be rejected before the persist.
+   */
+  @Test
+  public void testNullFieldName()
+  {
+    final AutoTypeColumnIndexer indexer = new AutoTypeColumnIndexer("test", null, null);
+    for (Object value : Arrays.asList(null, 1L, Map.of("a", 1L))) {
+      final Map<String, Object> row = Map.of("inner", Collections.singletonMap(null, value));
+      Assertions.assertThrows(
+          NullPointerException.class,
+          () -> indexer.processRowValsToUnsortedEncodedKeyComponent(row, false)
+      );
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, 1, 2, 3, 4, 5, 6, 7})
+  public void testSameFieldsAndSizesAsStructuredDataProcessor(int seed)
+  {
+    final ValueDictionary expectedDictionary = new ValueDictionary();
+    final SortedMap<String, AutoTypeColumnIndexer.FieldIndexer> expectedFields = new TreeMap<>();
+    final StructuredDataProcessor processor = new StructuredDataProcessor()
+    {
+      @Override
+      public ProcessedValue<?> processField(ArrayList<NestedPathPart> fieldPath, @Nullable Object fieldValue)
+      {
+        return fieldValue == null
+               ? ProcessedValue.NULL_LITERAL
+               : processValue(fieldPath, ExprEval.bestEffortOf(fieldValue));
+      }
+
+      @Nullable
+      @Override
+      public ProcessedValue<?> processArrayField(ArrayList<NestedPathPart> fieldPath, @Nullable List<?> array)
+      {
+        final ExprEval<?> eval = ExprEval.bestEffortArray(array);
+        return eval.type().isPrimitiveArray() ? processValue(fieldPath, eval) : null;
+      }
+
+      private ProcessedValue<?> processValue(ArrayList<NestedPathPart> fieldPath, ExprEval<?> eval)
+      {
+        final int size = expectedFields
+            .computeIfAbsent(
+                NestedPathFinder.toNormalizedJsonPath(fieldPath),
+                path -> new AutoTypeColumnIndexer.FieldIndexer(expectedDictionary)
+            )
+            .processValue(eval);
+        return new ProcessedValue<>(eval.value(), size);
+      }
+    };
+
+    final AutoTypeColumnIndexer indexer = new AutoTypeColumnIndexer("test", null, null);
+    final RandomNestedData nestedData = new RandomNestedData(new Random(seed), 5);
+    boolean expectedNestedData = false;
+    for (int i = 0; i < 500; i++) {
+      // The first rows have no objects.
+      final Object row = nestedData.makeValue(i < 5 ? 0 : 3);
+      final long oldSize = expectedDictionary.sizeInBytes() + sizeOfNames(expectedFields.keySet());
+      final StructuredDataProcessor.ProcessResults results = processor.processFields(row);
+      final long newSize = expectedDictionary.sizeInBytes() + sizeOfNames(expectedFields.keySet());
+      expectedNestedData |= results.hasObjects();
+
+      Assertions.assertEquals(
+          results.getEstimatedSize() + newSize - oldSize,
+          indexer.processRowValsToUnsortedEncodedKeyComponent(row, false).getEffectiveSizeBytes()
+      );
+      Assertions.assertEquals(expectedNestedData, indexer.hasNestedData);
+    }
+
+    Assertions.assertTrue(expectedFields.size() > 200, () -> "Too few fields: " + expectedFields.keySet());
+    final SortedMap<String, FieldTypeInfo.MutableTypeSet> fieldTypes = indexer.getFieldTypeInfo();
+    Assertions.assertEquals(expectedFields.keySet(), fieldTypes.keySet());
+    expectedFields.forEach(
+        (path, field) -> Assertions.assertEquals(field.getTypes().getByteValue(), fieldTypes.get(path).getByteValue())
+    );
+    final SortedValueDictionary expectedValues = expectedDictionary.getSortedCollector();
+    final SortedValueDictionary values = indexer.getSortedValueLookups();
+    Assertions.assertEquals(
+        ImmutableList.copyOf(expectedValues.getSortedStrings()),
+        ImmutableList.copyOf(values.getSortedStrings())
+    );
+    Assertions.assertEquals(
+        ImmutableList.copyOf(expectedValues.getSortedLongs()),
+        ImmutableList.copyOf(values.getSortedLongs())
+    );
+    Assertions.assertEquals(
+        ImmutableList.copyOf(expectedValues.getSortedDoubles()),
+        ImmutableList.copyOf(values.getSortedDoubles())
+    );
+    Assertions.assertArrayEquals(
+        ImmutableList.copyOf(expectedValues.getSortedArrays()).toArray(),
+        ImmutableList.copyOf(values.getSortedArrays()).toArray()
+    );
+  }
+
+  @Test
+  public void testDifferentKeysInEachRow()
+  {
+    final AutoTypeColumnIndexer indexer = new AutoTypeColumnIndexer("test", null, null);
+    final int numRows = 2 * AutoTypeColumnIndexer.MAX_PATHS;
+    final Set<String> expectedFields = new HashSet<>();
+    long size = 0;
+    for (int i = 0; i < numRows; i++) {
+      final Map<String, Object> user = Map.of("name", "a", "empty", Map.of());
+      final Map<String, Object> row = Map.of("count", 1L, "users", Map.of("id" + i, user));
+      size += indexer.processRowValsToUnsortedEncodedKeyComponent(row, false).getEffectiveSizeBytes();
+      expectedFields.add("$.count");
+      expectedFields.add("$.users.id" + i + ".name");
+      Assertions.assertTrue(indexer.numPaths <= AutoTypeColumnIndexer.MAX_PATHS + 5, () -> "" + indexer.numPaths);
+    }
+    Assertions.assertEquals(expectedFields, indexer.getFieldTypeInfo().keySet());
+    Assertions.assertTrue(size > sizeOfNames(expectedFields), "size of names is included");
+  }
+
+  private static long sizeOfNames(Collection<String> names)
+  {
+    return names.stream().mapToLong(StructuredDataProcessor::estimateStringSize).sum();
   }
 
   @Nonnull

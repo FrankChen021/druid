@@ -65,17 +65,15 @@ public abstract class BitmapIndexType
     ) throws IOException;
 
     /**
-     * Creates mutable bitmaps on the heap.
+     * Adds the rows of the next value. Must be called for all values, in the order of the dictionary.
+     *
+     * @param rows  rows of all values, those from start (inclusive) to end (exclusive) have this value,
+     *              and are in ascending order
      */
-    void init(BitmapFactory bitmapFactory, int dictionarySize);
+    void addValue(BitmapFactory bitmapFactory, boolean isNull, int[] rows, int start, int end) throws IOException;
 
     /**
-     * Update the bitmaps on the heap accordingly.
-     */
-    void add(int row, int sortedId, @Nullable Object o);
-
-    /**
-     * Writes the bitmaps to writer, and free up heap memory for bitmaps.
+     * Must be called after the last value.
      */
     void finalizeWriter(BitmapFactory bitmapFactory) throws IOException;
   }
@@ -84,6 +82,15 @@ public abstract class BitmapIndexType
    * Returns a new {@link Writer} to serialize bitmap index.
    */
   public abstract Writer getWriter();
+
+  private static ImmutableBitmap makeBitmap(BitmapFactory bitmapFactory, int[] rows, int start, int end)
+  {
+    final MutableBitmap bitmap = bitmapFactory.makeEmptyMutableBitmap();
+    for (int i = start; i < end; i++) {
+      bitmap.add(rows[i]);
+    }
+    return bitmapFactory.makeImmutableBitmap(bitmap);
+  }
 
   public static class DictionaryEncodedValueIndex extends BitmapIndexType
   {
@@ -106,9 +113,6 @@ public abstract class BitmapIndexType
         @Nullable
         private GenericIndexedWriter<ImmutableBitmap> writer;
 
-        @Nullable
-        private MutableBitmap[] bitmaps;
-
         @Override
         public void openWriter(
             SegmentWriteOutMedium writeoutMedium,
@@ -125,36 +129,19 @@ public abstract class BitmapIndexType
         }
 
         @Override
-        public void init(BitmapFactory bitmapFactory, int dictionarySize)
-        {
-          if (bitmaps != null) {
-            throw DruidException.defensive("Bitmaps already initiated");
-          }
-          bitmaps = new MutableBitmap[dictionarySize];
-          for (int index = 0; index < dictionarySize; index++) {
-            bitmaps[index] = bitmapFactory.makeEmptyMutableBitmap();
-          }
-        }
-
-        @Override
-        public void add(int row, int sortedId, @Nullable Object o)
-        {
-          bitmaps[sortedId].add(row);
-        }
-
-        @Override
-        public void finalizeWriter(BitmapFactory bitmapFactory) throws IOException
+        public void addValue(BitmapFactory bitmapFactory, boolean isNull, int[] rows, int start, int end)
+            throws IOException
         {
           if (writer == null) {
             throw DruidException.defensive("Writer not initiated yet");
-          } else if (bitmaps == null) {
-            throw DruidException.defensive("Invalid state, missing bitmaps");
           }
-          for (int i = 0; i < bitmaps.length; i++) {
-            writer.write(bitmapFactory.makeImmutableBitmap(bitmaps[i]));
-            bitmaps[i] = null; // Reclaim memory
-          }
-          bitmaps = null;
+          writer.write(makeBitmap(bitmapFactory, rows, start, end));
+        }
+
+        @Override
+        public void finalizeWriter(BitmapFactory bitmapFactory)
+        {
+          // all bitmaps are already written
         }
 
         @Override
@@ -216,8 +203,7 @@ public abstract class BitmapIndexType
         @Nullable
         protected ByteBufferWriter<ImmutableBitmap> writer;
 
-        @Nullable
-        protected MutableBitmap[] bitmaps;
+        private boolean hasNull = false;
 
         @Override
         public void openWriter(
@@ -234,20 +220,15 @@ public abstract class BitmapIndexType
         }
 
         @Override
-        public void init(BitmapFactory bitmapFactory, int unused)
+        public void addValue(BitmapFactory bitmapFactory, boolean isNull, int[] rows, int start, int end)
+            throws IOException
         {
-          if (bitmaps != null) {
-            throw DruidException.defensive("Bitmaps already initiated");
+          if (writer == null) {
+            throw DruidException.defensive("Writer not initiated yet");
           }
-          bitmaps = new MutableBitmap[1];
-          bitmaps[0] = bitmapFactory.makeEmptyMutableBitmap();
-        }
-
-        @Override
-        public void add(int row, int sortedId, @Nullable Object o)
-        {
-          if (o == null) {
-            bitmaps[0].add(row);
+          if (isNull) {
+            writer.write(makeBitmap(bitmapFactory, rows, start, end));
+            hasNull = true;
           }
         }
 
@@ -256,12 +237,10 @@ public abstract class BitmapIndexType
         {
           if (writer == null) {
             throw DruidException.defensive("Writer not initiated yet");
-          } else if (bitmaps == null) {
-            throw DruidException.defensive("Invalid state, missing bitmaps");
           }
-          writer.write(bitmapFactory.makeImmutableBitmap(bitmaps[0]));
-          bitmaps[0] = null; // Reclaim memory
-          bitmaps = null;
+          if (!hasNull) {
+            writer.write(makeBitmap(bitmapFactory, new int[0], 0, 0));
+          }
         }
 
         @Override

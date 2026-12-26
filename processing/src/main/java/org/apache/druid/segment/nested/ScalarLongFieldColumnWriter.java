@@ -26,7 +26,6 @@ import org.apache.druid.segment.data.CompressionFactory;
 import org.apache.druid.segment.file.SegmentFileBuilder;
 import org.apache.druid.segment.writeout.SegmentWriteOutMedium;
 
-import javax.annotation.Nullable;
 import java.io.IOException;
 import java.nio.ByteOrder;
 import java.nio.channels.WritableByteChannel;
@@ -59,8 +58,9 @@ public final class ScalarLongFieldColumnWriter extends GlobalDictionaryEncodedFi
   }
 
   @Override
-  void writeValue(@Nullable Long value) throws IOException
+  void writeValue(int globalId) throws IOException
   {
+    final Long value = (Long) globalDictionaryIdLookup.getDictionaryValue(globalId);
     if (value == null) {
       longsSerializer.add(0L);
     } else {
@@ -79,9 +79,16 @@ public final class ScalarLongFieldColumnWriter extends GlobalDictionaryEncodedFi
         ByteOrder.nativeOrder(),
         columnFormatSpec.getLongColumnEncoding(),
         columnFormatSpec.getLongColumnCompression(),
-        fieldResourceCloser
+        medium.getCloser()
     );
     longsSerializer.open();
+  }
+
+  @Override
+  void releaseColumnSerializer()
+  {
+    super.releaseColumnSerializer();
+    longsSerializer = null;
   }
 
   @Override

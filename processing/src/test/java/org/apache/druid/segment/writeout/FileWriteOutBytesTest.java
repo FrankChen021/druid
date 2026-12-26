@@ -19,17 +19,26 @@
 
 package org.apache.druid.segment.writeout;
 
+import org.apache.druid.error.DruidException;
 import org.apache.druid.java.util.common.IAE;
 import org.apache.druid.java.util.common.io.Closer;
 import org.easymock.EasyMock;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.lang.management.BufferPoolMXBean;
+import java.lang.management.ManagementFactory;
 import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.List;
 
 public class FileWriteOutBytesTest
 {
@@ -199,5 +208,55 @@ public class FileWriteOutBytesTest
     IOException actual = Assertions.assertThrows(IOException.class, () -> fileWriteOutBytes.flush());
     Assertions.assertEquals(cause, actual.getCause(), String.valueOf(actual.getCause()));
     Assertions.assertEquals("Failed to write to file: /tmp/file. Current size of file: 34", actual.getMessage(), actual.getMessage());
+  }
+
+  @Test
+  public void testCloseForWrite(@TempDir File directory) throws IOException
+  {
+    final File file = new File(directory, "file");
+    final FileChannel channel =
+        FileChannel.open(file.toPath(), StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE);
+    final Closer closer = Closer.create();
+    final FileWriteOutBytes bytes = new FileWriteOutBytes(file, channel, closer);
+    bytes.writeInt(1);
+    bytes.closeForWrite();
+    Assertions.assertFalse(channel.isOpen());
+    Assertions.assertThrows(DruidException.class, () -> bytes.writeInt(2));
+    // does nothing
+    bytes.closeForWrite();
+    bytes.flush();
+
+    final ByteArrayOutputStream out = new ByteArrayOutputStream();
+    bytes.writeTo(Channels.newChannel(out));
+    Assertions.assertArrayEquals(new byte[]{0, 0, 0, 1}, out.toByteArray());
+    Assertions.assertArrayEquals(new byte[]{0, 0, 0, 1}, bytes.asInputStream().readAllBytes());
+    Assertions.assertEquals(Integer.BYTES, bytes.size());
+    closer.close();
+  }
+
+  @Test
+  public void testCloseForWriteFreesBuffer(@TempDir File directory) throws IOException
+  {
+    final BufferPoolMXBean directMemory = ManagementFactory.getPlatformMXBeans(BufferPoolMXBean.class)
+                                                           .stream()
+                                                           .filter(pool -> "direct".equals(pool.getName()))
+                                                           .findFirst()
+                                                           .orElseThrow();
+    final int numFiles = 100;
+    try (Closer closer = Closer.create()) {
+      final List<FileWriteOutBytes> files = new ArrayList<>();
+      for (int i = 0; i < numFiles; i++) {
+        final File file = new File(directory, "file" + i);
+        final FileChannel channel =
+            FileChannel.open(file.toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+        files.add(new FileWriteOutBytes(file, closer.register(channel), closer));
+      }
+      final long before = directMemory.getMemoryUsed();
+      for (FileWriteOutBytes file : files) {
+        file.closeForWrite();
+      }
+      // The other half is for buffers that are made by other threads at the same time.
+      Assertions.assertTrue(before - directMemory.getMemoryUsed() > numFiles / 2 * 32768);
+    }
   }
 }
