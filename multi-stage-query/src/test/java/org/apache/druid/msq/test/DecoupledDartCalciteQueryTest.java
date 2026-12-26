@@ -21,6 +21,7 @@ package org.apache.druid.msq.test;
 
 import org.apache.druid.error.DruidException;
 import org.apache.druid.error.DruidExceptionMatcher;
+import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.sql.calcite.CalciteQueryTest;
 import org.apache.druid.sql.calcite.NotYetSupported;
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
@@ -64,7 +65,13 @@ public class DecoupledDartCalciteQueryTest extends CalciteQueryTest
   public void testGroupingSetsAreRejected(final String groupBy)
   {
     testQueryThrows(
-        "SELECT dim2, m1, COUNT(*) FROM foo GROUP BY " + groupBy,
+        StringUtils.format(
+            """
+                SELECT dim2, m1, COUNT(*)
+                FROM foo
+                GROUP BY %s""",
+            groupBy
+        ),
         new DruidExceptionMatcher(DruidException.Persona.USER, DruidException.Category.UNSUPPORTED, "general")
             .expectMessageIs("GROUPING SETS, ROLLUP and CUBE are not supported by engine[msq-dart].")
     );
@@ -77,7 +84,12 @@ public class DecoupledDartCalciteQueryTest extends CalciteQueryTest
   public void testGroupingSetsWithoutEffect()
   {
     testBuilder()
-        .sql("SELECT dim2, m1, COUNT(*) FROM foo GROUP BY GROUPING SETS ((dim2, m1))")
+        .sql(
+            """
+                SELECT dim2, m1, COUNT(*)
+                FROM foo
+                GROUP BY GROUPING SETS ((dim2, m1))"""
+        )
         .expectedResults(
             List.of(
                 new Object[]{null, 2.0f, 1L},
