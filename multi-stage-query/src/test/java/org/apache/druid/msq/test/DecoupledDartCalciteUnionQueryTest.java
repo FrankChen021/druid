@@ -20,18 +20,33 @@
 package org.apache.druid.msq.test;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.Iterables;
+import it.unimi.dsi.fastutil.ints.IntSets;
+import org.apache.druid.indexer.report.TaskReport;
+import org.apache.druid.msq.indexing.report.MSQStagesReport;
+import org.apache.druid.msq.indexing.report.MSQTaskReport;
+import org.apache.druid.msq.indexing.report.MSQTaskReportPayload;
+import org.apache.druid.msq.input.stage.StageInputSpec;
+import org.apache.druid.msq.input.table.TableInputSpec;
+import org.apache.druid.msq.kernel.StageDefinition;
 import org.apache.druid.query.JoinAlgorithm;
 import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.context.QueryContextParameters;
+import org.apache.druid.segment.column.ColumnType;
+import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.sql.calcite.CalciteUnionQueryTest;
 import org.apache.druid.sql.calcite.NotYetSupported;
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
 import org.apache.druid.sql.calcite.QueryTestBuilder;
+import org.apache.druid.sql.calcite.QueryTestRunner.QueryResults;
 import org.apache.druid.sql.calcite.SqlTestFrameworkConfig;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+
+import java.util.List;
 
 /**
  * Runs {@link CalciteUnionQueryTest} with Dart and the decoupled planner.
@@ -200,6 +215,50 @@ public class DecoupledDartCalciteUnionQueryTest extends CalciteUnionQueryTest
             )
         )
         .run();
+  }
+
+  /**
+   * Checks the stages and not only the rows, because a worse plan can still return the right rows.
+   */
+  @Test
+  public void testUnionAllStages()
+  {
+    final List<StageDefinition> stages = getStages("SELECT dim1, m1 FROM foo UNION ALL SELECT dim2, l1 FROM numfoo");
+    Assertions.assertEquals(3, stages.size());
+
+    // One stage per table.
+    Assertions.assertEquals(List.of("foo"), getTables(stages.get(0)));
+    Assertions.assertEquals(List.of("numfoo"), getTables(stages.get(1)));
+
+    // One stage that reads both of them, with the column names and types of the union.
+    final StageDefinition unionStage = stages.get(2);
+    Assertions.assertEquals(List.of(new StageInputSpec(0), new StageInputSpec(1)), unionStage.getInputSpecs());
+    Assertions.assertEquals(IntSets.emptySet(), unionStage.getBroadcastInputNumbers());
+    Assertions.assertEquals(
+        RowSignature.builder().add("dim1", ColumnType.STRING).add("m1", ColumnType.FLOAT).build(),
+        unionStage.getSignature()
+    );
+  }
+
+  /**
+   * Runs a query and returns its stages, sorted by stage number.
+   */
+  private List<StageDefinition> getStages(final String sql)
+  {
+    final QueryResults results = testBuilder()
+        .sql(sql)
+        .queryContext(QueryContext.ofMap(QueryContextParameters.FULL_REPORT, true))
+        .results();
+    Assertions.assertNull(results.exception);
+
+    final TaskReport.ReportMap reportMap = (TaskReport.ReportMap) Iterables.getOnlyElement(results.results)[0];
+    final MSQTaskReportPayload payload = (MSQTaskReportPayload) reportMap.get(MSQTaskReport.REPORT_KEY).getPayload();
+    return payload.getStages().getStages().stream().map(MSQStagesReport.Stage::getStageDefinition).toList();
+  }
+
+  private static List<String> getTables(final StageDefinition stage)
+  {
+    return stage.getInputSpecs().stream().map(spec -> ((TableInputSpec) spec).getDataSource()).toList();
   }
 
   private static ResultsVerifier inAnyOrder(final Object[]... rows)
