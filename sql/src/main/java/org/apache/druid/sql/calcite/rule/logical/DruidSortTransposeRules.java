@@ -19,11 +19,9 @@
 
 package org.apache.druid.sql.calcite.rule.logical;
 
-import org.apache.calcite.plan.RelOptPredicateList;
 import org.apache.calcite.plan.RelOptRuleCall;
 import org.apache.calcite.rel.RelCollation;
 import org.apache.calcite.rel.RelCollations;
-import org.apache.calcite.rel.RelFieldCollation;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.core.Aggregate;
 import org.apache.calcite.rel.core.Filter;
@@ -39,8 +37,6 @@ import org.apache.calcite.rel.metadata.RelMdUtil;
 import org.apache.calcite.rel.metadata.RelMetadataQuery;
 import org.apache.calcite.rel.rules.SortJoinTransposeRule;
 import org.apache.calcite.rel.rules.SortUnionTransposeRule;
-import org.apache.calcite.rex.RexInputRef;
-import org.apache.calcite.util.Util;
 import org.apache.druid.query.UnionDataSource;
 import org.apache.druid.segment.column.ColumnHolder;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
@@ -49,8 +45,6 @@ import org.apache.druid.sql.calcite.rel.DruidRels;
 import org.apache.druid.sql.calcite.run.EngineFeature;
 import org.apache.druid.sql.calcite.run.QueryMaker;
 import org.apache.druid.sql.calcite.table.DruidTable;
-
-import java.util.List;
 
 /**
  * Versions of Calcite's rules that push a sort or a limit below a union or an outer join, for the decoupled planner.
@@ -88,7 +82,7 @@ public class DruidSortTransposeRules
       final Sort sort = call.rel(0);
       final Union union = call.rel(1);
       return super.matches(call)
-             && !union.getInputs().stream().allMatch(input -> isSorted(input, sort, call.getMetadataQuery()))
+             && !union.getInputs().stream().allMatch(input -> isLimited(input, sort, call.getMetadataQuery()))
              && (!usesNativeQueries(plannerContext)
                  || (!readsTables(union)
                      && union.getInputs()
@@ -119,6 +113,10 @@ public class DruidSortTransposeRules
       if (sort.fetch == null || !super.matches(call)) {
         return false;
       }
+      final RelNode sortedInput = join.getJoinType() == JoinRelType.LEFT ? join.getLeft() : join.getRight();
+      if (isLimited(sortedInput, sort, call.getMetadataQuery())) {
+        return false;
+      }
       if (!usesNativeQueries(plannerContext)) {
         return true;
       }
@@ -134,36 +132,17 @@ public class DruidSortTransposeRules
   }
 
   /**
-   * Whether the input already has the order and the limit of the sort, so there is nothing to push.
+   * Whether the input can't have more rows than the sort returns, so a pushed sort would not reduce them.
    * <p>
-   * Columns with the same value in all rows of the input don't matter for its order.
-   * Calcite's rule doesn't take that into account, but another rule removes such columns from a sort.
-   * So for {@code SELECT 1 AS c, dim1 FROM foo UNION ALL SELECT 2 AS c, dim1 FROM bar ORDER BY dim1, c LIMIT 5},
-   * the planner would push the same sort again and again, until it reaches its limit and skips all other rules.
+   * This also makes sure that each sort is pushed only once.
+   * For that, Calcite's rules check whether the input has the order of the sort already.
+   * But this order may be hard to recognize, because other rules simplify the pushed sort:
+   * in {@code SELECT 1 AS a, x AS b, x AS c FROM t}, a sort by {@code a, b, c} becomes a sort by {@code x}.
+   * Then the planner would push the same sort again and again, until it reaches its limit and skips all other rules.
    */
-  private static boolean isSorted(final RelNode input, final Sort sort, final RelMetadataQuery mq)
+  private static boolean isLimited(final RelNode input, final Sort sort, final RelMetadataQuery mq)
   {
-    final List<RelFieldCollation> neededKeys = withoutConstantKeys(sort.getCollation(), input, mq);
-    final List<RelCollation> collations = mq.collations(input);
-    final boolean hasOrder =
-        neededKeys.isEmpty()
-        || (collations != null
-            && collations.stream()
-                         .anyMatch(collation -> Util.startsWith(withoutConstantKeys(collation, input, mq), neededKeys)));
-    return hasOrder && RelMdUtil.checkInputForCollationAndLimit(mq, input, RelCollations.EMPTY, sort.offset, sort.fetch);
-  }
-
-  private static List<RelFieldCollation> withoutConstantKeys(
-      final RelCollation collation,
-      final RelNode input,
-      final RelMetadataQuery mq
-  )
-  {
-    final RelOptPredicateList predicates = mq.getPulledUpPredicates(input);
-    return collation.getFieldCollations()
-                    .stream()
-                    .filter(key -> !predicates.constantMap.containsKey(RexInputRef.of(key.getFieldIndex(), input.getRowType())))
-                    .toList();
+    return RelMdUtil.checkInputForCollationAndLimit(mq, input, RelCollations.EMPTY, sort.offset, sort.fetch);
   }
 
   /**
