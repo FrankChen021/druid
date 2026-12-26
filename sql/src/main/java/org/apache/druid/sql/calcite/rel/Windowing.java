@@ -24,7 +24,6 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Iterables;
 import org.apache.calcite.rel.RelCollation;
-import org.apache.calcite.rel.RelCollationTraitDef;
 import org.apache.calcite.rel.RelCollations;
 import org.apache.calcite.rel.RelFieldCollation;
 import org.apache.calcite.rel.core.AggregateCall;
@@ -68,7 +67,6 @@ import org.apache.druid.sql.calcite.run.EngineFeature;
 import org.apache.druid.sql.calcite.table.RowSignatures;
 
 import javax.annotation.Nonnull;
-import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -211,7 +209,7 @@ public class Windowing
     }
 
     List<OperatorFactory> ops = computeWindowOperations(
-        partialQuery.getScan().getTraitSet().getTrait(RelCollationTraitDef.INSTANCE),
+        partialQuery.computeInputCollation(plannerContext),
         sourceRowSignature,
         windowGroupProcessors
     );
@@ -294,7 +292,7 @@ public class Windowing
    * Computes the list of operators that are to be applied in an optimised order
    */
   private static List<OperatorFactory> computeWindowOperations(
-      @Nullable final RelCollation priorCollation,
+      final RelCollation priorCollation,
       final RowSignature sourceRowSignature,
       List<WindowComputationProcessor> windowGroupProcessors
   )
@@ -303,13 +301,10 @@ public class Windowing
     // Track prior partition columns and sort columns group-to-group, so we only insert sorts and repartitions if
     // we really need to.
     List<String> priorPartitionColumns = null;
-    LinkedHashSet<ColumnWithDirection> priorSortColumns = new LinkedHashSet<>();
-
-    if (priorCollation != null) {
-      // Populate initial priorSortColumns using collation of the input to the window operation. Allows us to skip
-      // the initial sort operator if the rows were already in the desired order.
-      priorSortColumns = computeSortColumnsFromRelCollation(priorCollation, sourceRowSignature);
-    }
+    // Populate initial priorSortColumns using collation of the input to the window operation. Allows us to skip
+    // the initial sort operator if the rows were already in the desired order.
+    LinkedHashSet<ColumnWithDirection> priorSortColumns =
+        computeSortColumnsFromRelCollation(priorCollation, sourceRowSignature);
 
     // sort the processors to optimise the order of window operators
     // currently we are moving the empty groups to the front

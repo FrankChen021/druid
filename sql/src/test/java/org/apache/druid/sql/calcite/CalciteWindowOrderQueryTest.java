@@ -167,6 +167,164 @@ public class CalciteWindowOrderQueryTest extends BaseCalciteQueryTest
   }
 
   /**
+   * The subquery sorts the rows by dim1 first, so they aren't sorted by t.
+   */
+  @Test
+  public void testWindowFunctionOrderedBySecondSortKeyOfSubquery()
+  {
+    assertRows(
+        """
+            SELECT dim1, t, SUM(m1) OVER (ORDER BY t) AS total
+            FROM (SELECT dim1, CAST(__time AS BIGINT) AS t, m1
+                  FROM foo
+                  GROUP BY dim1, __time, m1
+                  ORDER BY dim1, t
+                  LIMIT 5)
+            ORDER BY dim1, t
+            """,
+        new Object[]{"", timestamp("2000-01-01"), 1.0},
+        new Object[]{"1", timestamp("2001-01-01"), 10.0},
+        new Object[]{"10.1", timestamp("2000-01-02"), 3.0},
+        new Object[]{"2", timestamp("2000-01-03"), 6.0},
+        new Object[]{"abc", timestamp("2001-01-03"), 16.0}
+    );
+  }
+
+  /**
+   * The same without GROUP BY. The native engine can't sort the rows of a table by dim1.
+   */
+  @Test
+  public void testWindowFunctionOrderedBySecondSortKeyOfTable()
+  {
+    final String sql = """
+        SELECT dim1, dim2, t, SUM(m1) OVER (ORDER BY t) AS total
+        FROM (SELECT dim1, dim2, m1, m2, t
+              FROM (SELECT dim1, dim2, m1, m2, CAST(__time AS BIGINT) AS t FROM foo WHERE dim1 IS NOT NULL)
+              ORDER BY dim1, t, dim2
+              LIMIT 5)
+        ORDER BY dim1, t, dim2
+        LIMIT 3
+        """;
+
+    if (isRunningMSQ()) {
+      assertRows(
+          sql,
+          new Object[]{"", "a", timestamp("2000-01-01"), 1.0},
+          new Object[]{"1", "a", timestamp("2001-01-01"), 10.0},
+          new Object[]{"10.1", null, timestamp("2000-01-02"), 3.0}
+      );
+    } else {
+      assertQueryIsUnplannable(
+          sql,
+          "SQL query requires ordering a table by non-time column [[dim1, __time, dim2]], which is not supported."
+      );
+    }
+  }
+
+  @Test
+  public void testOrderBySecondSortKeyOfSubquery()
+  {
+    assertRows(
+        """
+            SELECT dim1, x, ROW_NUMBER() OVER () AS rn
+            FROM (SELECT dim1, CAST(m1 AS BIGINT) AS x FROM foo GROUP BY dim1, m1 ORDER BY dim1, m1 LIMIT 5)
+            ORDER BY x
+            """,
+        new Object[]{"", 1L, 1L},
+        new Object[]{"10.1", 2L, 3L},
+        new Object[]{"2", 3L, 4L},
+        new Object[]{"1", 4L, 2L},
+        new Object[]{"abc", 6L, 5L}
+    );
+  }
+
+  /**
+   * The rows are sorted by both __time and its month.
+   */
+  @Test
+  public void testWindowFunctionPartitionedByFloorOfSortKey()
+  {
+    assertRows(
+        """
+            SELECT __time, ROW_NUMBER() OVER (PARTITION BY FLOOR(__time TO MONTH) ORDER BY m1 DESC) AS rn
+            FROM (SELECT __time, m1 FROM foo ORDER BY __time LIMIT 5)
+            ORDER BY __time
+            """,
+        new Object[]{timestamp("2000-01-01"), 3L},
+        new Object[]{timestamp("2000-01-02"), 2L},
+        new Object[]{timestamp("2000-01-03"), 1L},
+        new Object[]{timestamp("2001-01-01"), 2L},
+        new Object[]{timestamp("2001-01-02"), 1L}
+    );
+  }
+
+  /**
+   * The planner can sort the rows of the subquery by dbl1 instead of x.
+   * But dbl1 is 1.7 and 1.0 for the two rows with x = 1, so they aren't sorted by dim1 then.
+   */
+  @Test
+  public void testWindowFunctionWithSortKeysOfSubquery()
+  {
+    assertRows(
+        """
+            SELECT dim1, x, SUM(m1) OVER (ORDER BY x, dim1 DESC) AS total
+            FROM (SELECT dim1, x, m1
+                  FROM (SELECT dim1, CAST(dbl1 AS BIGINT) AS x, m1 FROM numfoo GROUP BY dim1, dbl1, m1)
+                  WHERE x >= 0
+                  ORDER BY x, dim1 DESC
+                  LIMIT 3)
+            WHERE m1 < 7
+            ORDER BY x, dim1 DESC
+            """,
+        new Object[]{"2", 0L, 3.0},
+        new Object[]{"10.1", 1L, 5.0},
+        new Object[]{"", 1L, 6.0}
+    );
+  }
+
+  /**
+   * The native engine sorts the rows of this subquery by month first, although it's the second grouping key.
+   */
+  @Test
+  public void testWindowFunctionAboveGroupByWithTimeFloor()
+  {
+    assertRows(
+        """
+            SELECT dim2, t, m1, SUM(m1) OVER (ORDER BY dim2, t, m1) AS total
+            FROM (SELECT dim2, FLOOR(__time TO MONTH) AS t, m1
+                  FROM foo
+                  GROUP BY dim2, FLOOR(__time TO MONTH), m1
+                  HAVING COUNT(*) > 0)
+            ORDER BY dim2, t, m1
+            """,
+        new Object[]{null, timestamp("2000-01-01"), 2.0f, 2.0},
+        new Object[]{null, timestamp("2001-01-01"), 6.0f, 8.0},
+        new Object[]{"", timestamp("2000-01-01"), 3.0f, 11.0},
+        new Object[]{"a", timestamp("2000-01-01"), 1.0f, 12.0},
+        new Object[]{"a", timestamp("2001-01-01"), 4.0f, 16.0},
+        new Object[]{"abc", timestamp("2001-01-01"), 5.0f, 21.0}
+    );
+  }
+
+  /**
+   * NULL comes first, although it's the last row.
+   */
+  @Test
+  public void testWindowFunctionOfInlineData()
+  {
+    assertRows(
+        """
+            SELECT x, y, SUM(y) OVER (ORDER BY x) AS total
+            FROM (VALUES ('a', 1), ('b', 2), (NULL, 3)) AS t(x, y)
+            ORDER BY x
+            """,
+        new Object[]{null, 3, 3L},
+        new Object[]{"a", 1, 4L},
+        new Object[]{"b", 2, 6L}
+    );
+  }
+
+  /**
    * While the native engine reads segments, it can return the rows in the order of __time.
    * But for the rows of a window function, it needs a sort.
    */
