@@ -167,11 +167,16 @@ public class DruidOuterQueryRel extends DruidRel<DruidOuterQueryRel>
   @Override
   public RelNode copy(final RelTraitSet traitSet, final List<RelNode> inputs)
   {
+    final RelNode newSourceRel = Iterables.getOnlyElement(inputs);
     return new DruidOuterQueryRel(
         getCluster(),
         traitSet,
-        Iterables.getOnlyElement(inputs),
-        getPartialDruidQuery(),
+        newSourceRel,
+        // The planner can choose another source than the one that partialQuery was created for.
+        // Its rows can have another order, and a window function has to know that.
+        newSourceRel instanceof DruidRel<?> druidRel
+        ? partialQuery.withInputQuery(druidRel.getPartialDruidQuery())
+        : partialQuery,
         getPlannerContext()
     );
   }

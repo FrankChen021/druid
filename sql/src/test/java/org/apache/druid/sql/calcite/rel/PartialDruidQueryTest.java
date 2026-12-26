@@ -33,11 +33,13 @@ import org.apache.calcite.rel.core.Project;
 import org.apache.calcite.rel.core.RelFactories;
 import org.apache.calcite.rel.core.Sort;
 import org.apache.calcite.rel.core.Window;
+import org.apache.calcite.rel.logical.LogicalAggregate;
 import org.apache.calcite.rel.logical.LogicalSort;
 import org.apache.calcite.rel.logical.LogicalWindow;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeFactory;
 import org.apache.calcite.rex.RexBuilder;
+import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.rex.RexWindowBounds;
 import org.apache.calcite.rex.RexWindowExclusion;
 import org.apache.calcite.sql.fun.SqlStdOperatorTable;
@@ -85,21 +87,24 @@ public class PartialDruidQueryTest extends InitializedNullHandlingTest
   @Test
   public void test_getTraitSet_windowWithoutSort()
   {
-    final PartialDruidQuery query = window(sort(input, asc(B), desc(A)), group(List.of()));
+    final PartialDruidQuery query = window(outerQuery(sorted(asc(B), desc(A))), group(List.of()));
     assertOrder(query, asc(B), desc(A));
   }
 
   @Test
   public void test_getTraitSet_windowSortsRows()
   {
-    final PartialDruidQuery query = window(sort(input, asc(B), desc(A)), group(List.of(C), desc(B)));
+    final PartialDruidQuery query = window(outerQuery(sorted(asc(B), desc(A))), group(List.of(C), desc(B)));
     assertOrder(query, asc(C), desc(B));
   }
 
   @Test
   public void test_getTraitSet_inputHasOrderOfWindow()
   {
-    final PartialDruidQuery query = window(sort(input, asc(C), desc(B), asc(A)), group(List.of(C), desc(B)));
+    final PartialDruidQuery query = window(
+        outerQuery(sorted(asc(C), desc(B), asc(A))),
+        group(List.of(C), desc(B))
+    );
     assertOrder(query, asc(C), desc(B), asc(A));
   }
 
@@ -107,7 +112,7 @@ public class PartialDruidQueryTest extends InitializedNullHandlingTest
   public void test_getTraitSet_severalWindows()
   {
     final PartialDruidQuery query = window(
-        sort(input, asc(C)),
+        outerQuery(sorted(asc(C))),
         group(List.of(), asc(A)),
         group(List.of(), desc(B)),
         group(List.of())
@@ -122,14 +127,15 @@ public class PartialDruidQueryTest extends InitializedNullHandlingTest
     final RelNode constantRows = builder.values(new String[]{"a", "b", "c"}, 1, 1, 1, 2, 2, 2).build();
     Assertions.assertTrue(constantRows.getTraitSet().getTraits(RelCollationTraitDef.INSTANCE).size() > 1);
 
-    assertOrder(window(constantRows, group(List.of())));
-    assertOrder(window(constantRows, group(List.of(), desc(B))), desc(B));
+    final PartialDruidQuery query = PartialDruidQuery.create(constantRows);
+    assertOrder(window(query, group(List.of())));
+    assertOrder(window(query, group(List.of(), desc(B))), desc(B));
   }
 
   @Test
   public void test_getTraitSet_projectAboveWindow()
   {
-    final PartialDruidQuery query = window(sort(input, asc(C), desc(B), asc(A)), group(List.of()));
+    final PartialDruidQuery query = window(outerQuery(sorted(asc(C), desc(B), asc(A))), group(List.of()));
 
     // The columns have other positions.
     assertOrder(query.withWindowProject(project(query, ROW_NUMBER, A, B, C)), asc(3), desc(2), asc(1));
@@ -142,7 +148,10 @@ public class PartialDruidQueryTest extends InitializedNullHandlingTest
   @Test
   public void test_getTraitSet_outerQueryAboveWindow()
   {
-    final PartialDruidQuery query = window(sort(input, asc(A)), group(List.of(), asc(C), desc(B), asc(A)));
+    final PartialDruidQuery query = window(
+        outerQuery(sorted(asc(A))),
+        group(List.of(), asc(C), desc(B), asc(A))
+    );
 
     for (final boolean windowKeepsOrder : new boolean[]{true, false}) {
       final PlannerContext plannerContext = plannerContext(windowKeepsOrder);
@@ -153,7 +162,7 @@ public class PartialDruidQueryTest extends InitializedNullHandlingTest
                            .project(
                                builder.field(ROW_NUMBER),
                                builder.field(C),
-                               builder.call(SqlStdOperatorTable.PLUS, builder.field(B), builder.literal(1)),
+                               plusOne(B),
                                builder.field(A)
                            )
                            .build()
@@ -179,12 +188,12 @@ public class PartialDruidQueryTest extends InitializedNullHandlingTest
   @Test
   public void test_getTraitSet_sortAboveWindow()
   {
-    final PartialDruidQuery query = window(input, group(List.of(), asc(A)));
+    final PartialDruidQuery query = window(PartialDruidQuery.create(input), group(List.of(), asc(A)));
 
     for (final boolean windowKeepsOrder : new boolean[]{true, false}) {
       final PlannerContext plannerContext = plannerContext(windowKeepsOrder);
       final PartialDruidQuery outerQuery = PartialDruidQuery.createOuterQuery(query, plannerContext);
-      final PartialDruidQuery sorted = outerQuery.withSort((Sort) sort(outerQuery.leafRel(), desc(B)));
+      final PartialDruidQuery sorted = outerQuery.withSort(sort(outerQuery, desc(B)));
 
       Assertions.assertEquals(RelCollations.of(desc(B)), order(sorted, plannerContext));
       Assertions.assertEquals(
@@ -194,9 +203,85 @@ public class PartialDruidQueryTest extends InitializedNullHandlingTest
     }
   }
 
+  @Test
+  public void test_getTraitSet_groups()
+  {
+    final PartialDruidQuery query = PartialDruidQuery.create(input);
+    final PartialDruidQuery groups = groupBy(query, ImmutableBitSet.of(A, B));
+
+    assertOrder(groups, asc(A), asc(B));
+    // The columns have other positions.
+    assertOrder(groups.withAggregateProject(project(groups, B, A)), asc(1), asc(0));
+    // Without a, the rows aren't sorted.
+    assertOrder(groups.withAggregateProject(project(groups, B)));
+
+    // Neither are the rows of GROUPING SETS.
+    assertOrder(groupBy(query, ImmutableBitSet.of(A, B), ImmutableBitSet.of(A)));
+  }
+
+  @Test
+  public void test_computeInputCollation_groups()
+  {
+    final PartialDruidQuery query = PartialDruidQuery.create(input);
+    final PartialDruidQuery groups = groupBy(query, ImmutableBitSet.of(A, B, C));
+    final PartialDruidQuery filtered = groups.withHavingFilter(filter(groups));
+
+    assertInputOrder(outerQuery(groups), asc(A), asc(B), asc(C));
+    assertInputOrder(outerQuery(filtered), asc(A), asc(B), asc(C));
+    assertInputOrder(outerQuery(filtered.withAggregateProject(project(filtered, C, A))), asc(1));
+    assertInputOrder(outerQuery(groupBy(query, ImmutableBitSet.of(A, B), ImmutableBitSet.of(A))));
+  }
+
+  @Test
+  public void test_computeInputCollation_groupsWithExpression()
+  {
+    final PartialDruidQuery query = PartialDruidQuery.create(input);
+    final PartialDruidQuery projected = query.withSelectProject(
+        (Project) builder.push(query.leafRel())
+                         .project(builder.field(A), plusOne(B), builder.field(C))
+                         .build()
+    );
+
+    // The native engine sorts by time first if this expression is a FLOOR of __time.
+    assertInputOrder(outerQuery(groupBy(projected, ImmutableBitSet.of(A, B, C))));
+    // But not if it's the first or the last grouping key.
+    assertInputOrder(outerQuery(groupBy(projected, ImmutableBitSet.of(B, C))), asc(0), asc(1));
+    assertInputOrder(outerQuery(groupBy(projected, ImmutableBitSet.of(A, B))), asc(0), asc(1));
+  }
+
+  @Test
+  public void test_computeInputCollation_castOfSortKey()
+  {
+    final PartialDruidQuery query = sorted(asc(B), desc(A));
+    final PartialDruidQuery projected = query.withSortProject(
+        (Project) builder.push(query.leafRel())
+                         .project(builder.cast(builder.field(A), SqlTypeName.DOUBLE), builder.field(C))
+                         .build()
+    );
+    final PartialDruidQuery outerQuery = outerQuery(projected);
+
+    // Calcite claims that these rows are sorted by a, but b is the first sort key.
+    Assertions.assertEquals(RelCollations.of(desc(0)), order(outerQuery, plannerContext(true)));
+    Assertions.assertEquals(RelCollations.EMPTY, outerQuery.computeInputCollation(plannerContext(true)));
+    // So a window function has to sort the rows.
+    assertOrder(window(outerQuery, group(List.of())));
+    assertOrder(window(outerQuery, group(List.of(), desc(0), asc(1))), desc(0), asc(1));
+  }
+
+  @Test
+  public void test_withInputQuery()
+  {
+    final PartialDruidQuery query = window(outerQuery(sorted(asc(C), desc(B))), group(List.of(C)));
+    assertOrder(query, asc(C), desc(B));
+
+    assertOrder(query.withInputQuery(sorted(asc(C), asc(A))), asc(C), asc(A));
+    // These rows aren't sorted by c, so the window function sorts them.
+    assertOrder(query.withInputQuery(sorted(asc(B))), asc(C));
+    assertOrder(query.withInputQuery(null), asc(C));
+  }
+
   /**
-   * Checks the order of the rows if the engine has {@link EngineFeature#WINDOW_KEEPS_ORDER}.
-   * They must not have any order otherwise.
+   * Checks the order of the rows in the native engine. In MSQ, they must not have any order.
    */
   private static void assertOrder(final PartialDruidQuery query, final RelFieldCollation... expected)
   {
@@ -204,27 +289,43 @@ public class PartialDruidQueryTest extends InitializedNullHandlingTest
     Assertions.assertEquals(RelCollations.EMPTY, order(query, plannerContext(false)));
   }
 
+  /**
+   * Checks the order of the rows that the query reads in the native engine. In MSQ, they must not have any order.
+   */
+  private static void assertInputOrder(final PartialDruidQuery query, final RelFieldCollation... expected)
+  {
+    Assertions.assertEquals(RelCollations.of(expected), query.computeInputCollation(plannerContext(true)));
+    Assertions.assertEquals(RelCollations.EMPTY, query.computeInputCollation(plannerContext(false)));
+  }
+
   private static RelCollation order(final PartialDruidQuery query, final PlannerContext plannerContext)
   {
     return query.getTraitSet(Convention.NONE, plannerContext).getTrait(RelCollationTraitDef.INSTANCE);
   }
 
-  private static PlannerContext plannerContext(final boolean windowKeepsOrder)
+  private static PlannerContext plannerContext(final boolean isNative)
   {
     final PlannerContext plannerContext = Mockito.mock(PlannerContext.class);
-    Mockito.when(plannerContext.featureAvailable(EngineFeature.WINDOW_KEEPS_ORDER)).thenReturn(windowKeepsOrder);
+    Mockito.when(plannerContext.featureAvailable(EngineFeature.GROUPBY_IMPLICITLY_SORTS)).thenReturn(isNative);
+    Mockito.when(plannerContext.featureAvailable(EngineFeature.WINDOW_KEEPS_ORDER)).thenReturn(isNative);
     return plannerContext;
   }
 
-  private static PartialDruidQuery window(final RelNode input, final Window.Group... groups)
+  private static PartialDruidQuery outerQuery(final PartialDruidQuery query)
   {
+    return PartialDruidQuery.createOuterQuery(query, plannerContext(true));
+  }
+
+  private static PartialDruidQuery window(final PartialDruidQuery query, final Window.Group... groups)
+  {
+    final RelNode scan = query.getScan();
     final RelDataTypeFactory.Builder rowType =
-        DruidTypeSystem.TYPE_FACTORY.builder().addAll(input.getRowType().getFieldList());
+        DruidTypeSystem.TYPE_FACTORY.builder().addAll(scan.getRowType().getFieldList());
     for (int i = 0; i < groups.length; i++) {
       rowType.add("w" + i, BIGINT);
     }
-    return PartialDruidQuery.create(input).withWindow(
-        LogicalWindow.create(input.getTraitSet(), input, List.of(), rowType.build(), List.of(groups))
+    return query.withWindow(
+        LogicalWindow.create(scan.getTraitSet(), List.of(), scan, List.of(), rowType.build(), List.of(groups))
     );
   }
 
@@ -253,9 +354,27 @@ public class PartialDruidQueryTest extends InitializedNullHandlingTest
                            .build();
   }
 
-  private static RelNode sort(final RelNode input, final RelFieldCollation... orderBy)
+  private static PartialDruidQuery groupBy(final PartialDruidQuery query, final ImmutableBitSet... groupingSets)
   {
-    return LogicalSort.create(input, RelCollations.of(orderBy), null, null);
+    return query.withAggregate(
+        LogicalAggregate.create(query.leafRel(), List.of(), groupingSets[0], List.of(groupingSets), List.of())
+    );
+  }
+
+  private PartialDruidQuery sorted(final RelFieldCollation... orderBy)
+  {
+    final PartialDruidQuery query = PartialDruidQuery.create(input);
+    return query.withSort(sort(query, orderBy));
+  }
+
+  private static Sort sort(final PartialDruidQuery query, final RelFieldCollation... orderBy)
+  {
+    return LogicalSort.create(query.leafRel(), RelCollations.of(orderBy), null, null);
+  }
+
+  private RexNode plusOne(final int column)
+  {
+    return builder.call(SqlStdOperatorTable.PLUS, builder.field(column), builder.literal(1));
   }
 
   private static RelFieldCollation asc(final int column)
