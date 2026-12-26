@@ -2728,6 +2728,122 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
+  @Test
+  public void testRightJoinWithExpressionsOnLeftTable()
+  {
+    assumeFalse(isRunningMSQ() && !isSortBasedJoin(), "MSQ refuses to do RIGHT join with broadcast.");
+
+    testBuilder()
+        .sql(
+            """
+                SELECT 1, COALESCE(l.dim2, 'none'), r.dim1
+                FROM foo l
+                RIGHT JOIN foo r ON l.dim1 = r.dim2"""
+        )
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{1, "none", ""},
+                    new Object[]{1, "none", "10.1"},
+                    new Object[]{1, "a", "2"},
+                    new Object[]{1, "none", "1"},
+                    new Object[]{1, "none", "def"},
+                    new Object[]{1, "none", "abc"}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testFullJoinWithFilterOnLeftTable()
+  {
+    assumeFalse(isRunningMSQ() && !isSortBasedJoin(), "MSQ refuses to do FULL join with broadcast.");
+
+    testBuilder()
+        .sql(
+            """
+                SELECT l.dim1, l.m1, r.m1
+                FROM foo l
+                FULL JOIN foo r ON l.dim1 = r.dim2
+                WHERE l.m1 < 3"""
+        )
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{"", 1.0f, 3.0f},
+                    new Object[]{"10.1", 2.0f, null}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testFullJoinWithFilterOnMissingValueOfLeftTable()
+  {
+    assumeFalse(isRunningMSQ() && !isSortBasedJoin(), "MSQ refuses to do FULL join with broadcast.");
+
+    // No value of foo2.dim2 is 'a', so only the condition on the right table can be true.
+    testBuilder()
+        .sql(
+            """
+                SELECT l.dim2, r.dim1
+                FROM foo2 l
+                FULL JOIN foo r ON l.dim1 = r.dim1
+                WHERE l.dim2 = 'a' OR r.dim1 = '2'"""
+        )
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{null, "2"}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testRightJoinAfterInnerJoinWithoutFilterPushDown()
+  {
+    assumeFalse(isRunningMSQ() && !isSortBasedJoin(), "MSQ refuses to do RIGHT join with broadcast.");
+
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.ENABLE_JOIN_FILTER_PUSH_DOWN, false))
+        .sql(
+            """
+                SELECT a.dim1, c.dim1
+                FROM foo a
+                INNER JOIN foo b ON a.dim1 = b.dim1 AND b.dim2 = 'a'
+                RIGHT JOIN foo c ON b.dim1 = c.dim2"""
+        )
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{null, ""},
+                    new Object[]{null, "10.1"},
+                    new Object[]{"", "2"},
+                    new Object[]{null, "1"},
+                    new Object[]{null, "def"},
+                    new Object[]{null, "abc"}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
   @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.SLIGHTLY_WORSE_FILTER_PUSHED_TO_JOIN_OPERAND)
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")

@@ -31,6 +31,7 @@ import org.apache.druid.segment.join.JoinableFactory;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -94,12 +95,17 @@ public class JoinableClauses
 
   /**
    * Retrieve subset of virtual columns which require inputs which are only present on the join table, either
-   * directly or through other virtual columns.
+   * directly or through other virtual columns. If there is a RIGHT or FULL JOIN, these are all virtual columns.
    */
   public Set<VirtualColumn> getPostJoinVirtualColumns(
       final VirtualColumns virtualColumns
   )
   {
+    if (hasRightyJoin()) {
+      // Before the join, there are no rows yet for which the base table has no match.
+      return new HashSet<>(Arrays.asList(virtualColumns.getVirtualColumns()));
+    }
+
     final Set<VirtualColumn> postJoinVirtualColumns = new HashSet<>();
     final Map<String, Boolean> postJoinByName = new HashMap<>();
     for (VirtualColumn virtualColumn : virtualColumns.getVirtualColumns()) {
@@ -108,6 +114,14 @@ public class JoinableClauses
       }
     }
     return postJoinVirtualColumns;
+  }
+
+  /**
+   * Whether there is a RIGHT or FULL JOIN. These can return rows that have no match in the base table.
+   */
+  public boolean hasRightyJoin()
+  {
+    return joinableClauses.stream().anyMatch(clause -> clause.getJoinType().isRighty());
   }
 
   public boolean areSomeColumnsFromJoin(

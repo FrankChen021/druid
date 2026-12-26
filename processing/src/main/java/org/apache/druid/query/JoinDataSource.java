@@ -65,7 +65,6 @@ import org.apache.druid.utils.CloseableUtils;
 import javax.annotation.Nullable;
 import java.io.Closeable;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -416,13 +415,14 @@ public class JoinDataSource implements DataSource
     }
 
     // Analyze remaining join clauses to see if filters on them can be pushed down.
+    // The analysis doesn't get the filter on the base table, because that filter must not run again after the join:
+    // it would remove the rows of a RIGHT or FULL JOIN that have no match in the base table.
     final JoinFilterPreAnalysis joinFilterPreAnalysis = JoinFilterAnalyzer.computeJoinFilterPreAnalysis(
         new JoinFilterPreAnalysisKey(
             filterRewriteConfig,
             clausesToUse,
             query.getVirtualColumns(),
-            Filters.maybeAnd(Arrays.asList(baseFilterToUse, Filters.toFilter(query.getFilter())))
-                .orElse(null)
+            Filters.toFilter(query.getFilter())
         )
     );
 

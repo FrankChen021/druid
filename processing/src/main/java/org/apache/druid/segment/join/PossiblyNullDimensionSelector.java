@@ -141,7 +141,9 @@ public class PossiblyNullDimensionSelector extends AbstractDimensionSelector imp
       IdLookup idLookup = baseSelector.idLookup();
       // idLookup is null here because callers are expected to check this condition before calling lookupId
       assert idLookup != null;
-      return idLookup.lookupId(name) + nullAdjustment;
+      final int id = idLookup.lookupId(name);
+      // A negative id means that the value doesn't exist. Adjusting it could turn it into 0, the id of null.
+      return id < 0 ? id : id + nullAdjustment;
     }
   }
 

@@ -137,7 +137,7 @@ public class HashJoinSegmentCursorFactory implements CursorFactory
     if (clauses.isEmpty()) {
       return new JoinCursorPlan(null, null, noClausesBaseSpec(spec, combinedFilter, physicalColumns));
     }
-    return planJoinCursor(spec, combinedFilter, physicalColumns);
+    return planJoinCursor(spec, physicalColumns);
   }
 
   /**
@@ -183,7 +183,6 @@ public class HashJoinSegmentCursorFactory implements CursorFactory
    */
   private JoinCursorPlan planJoinCursor(
       CursorBuildSpec spec,
-      @Nullable Filter combinedFilter,
       @Nullable Set<String> physicalColumns
   )
   {
@@ -196,7 +195,7 @@ public class HashJoinSegmentCursorFactory implements CursorFactory
             joinFilterPreAnalysis.getKey().getRewriteConfig(),
             clauses,
             spec.getVirtualColumns(),
-            combinedFilter
+            spec.getFilter()
         );
 
     final JoinFilterPreAnalysisKey keyCached = joinFilterPreAnalysis.getKey();

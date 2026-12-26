@@ -187,9 +187,15 @@ public class JoinFilterAnalyzer
       leftFilters.add(baseFilter);
     }
 
+    final boolean hasRightyJoin = joinFilterPreAnalysis.getJoinableClauses().hasRightyJoin();
+
     for (Filter baseTableFilter : joinFilterPreAnalysis.getNormalizedBaseTableClauses()) {
       if (!Filters.filterMatchesNull(baseTableFilter)) {
         leftFilters.add(baseTableFilter);
+        if (hasRightyJoin) {
+          // The join adds rows without a match in the base table, so the filter has to run again after the join.
+          rightFilters.add(baseTableFilter);
+        }
       } else {
         rightFilters.add(baseTableFilter);
       }
