@@ -32,7 +32,6 @@ import org.apache.druid.common.utils.SerializerUtils;
 import org.apache.druid.data.input.impl.DimensionsSpec;
 import org.apache.druid.java.util.common.guava.Comparators;
 import org.apache.druid.java.util.common.logger.Logger;
-import org.apache.druid.query.Order;
 import org.apache.druid.query.OrderBy;
 import org.apache.druid.query.aggregation.AggregatorFactory;
 import org.apache.druid.segment.column.ColumnHolder;
@@ -97,21 +96,17 @@ public interface IndexMerger
     if (indexes.isEmpty()) {
       return ImmutableList.of();
     }
-    if (ordering != null && Cursors.getTimeOrdering(ordering) == Order.NONE) {
-      return getMergedDimensionsInSortOrder(indexes, ordering);
-    }
     List<String> commonDimOrder = getLongestSharedDimOrder(indexes, dimensionsSpec);
     if (commonDimOrder == null) {
-      log.warn("Indexes have incompatible dimension orders and there is no valid dimension ordering"
-               + " in the ingestionSpec, using lexicographic order.");
-      return getLexicographicMergedDimensions(indexes);
+      log.info("Indexes have no common dimension order, merging their orders.");
+      return getMergedDimensionsInSortOrder(indexes, ordering == null ? Cursors.ascendingTimeOrder() : ordering);
     } else {
       return commonDimOrder;
     }
   }
 
   /**
-   * Does the same as {@link #getMergedDimensionsWithTime}, for a merged segment that isn't sorted by time first.
+   * Does the same as {@link #getMergedDimensionsWithTime}, for indexes without a common dimension order.
    *
    * The list starts with the columns of {@code ordering}, so the merged rows are always sorted by them.
    * After that, columns stay in the order that they have in each index.
@@ -240,17 +235,6 @@ public interface IndexMerger
       }
     }
     return true;
-  }
-
-  /**
-   * Returns {@link ColumnHolder#TIME_COLUMN_NAME} followed by a merged list of dimensions in lexicographic order.
-   */
-  static List<String> getLexicographicMergedDimensions(List<IndexableAdapter> indexes)
-  {
-    final List<String> retVal = new ArrayList<>();
-    retVal.add(ColumnHolder.TIME_COLUMN_NAME);
-    retVal.addAll(mergeIndexed(Lists.transform(indexes, input -> input.getDimensionNames(false))));
-    return retVal;
   }
 
   static <T extends Comparable<? super T>> ArrayList<T> mergeIndexed(List<Iterable<T>> indexedLists)

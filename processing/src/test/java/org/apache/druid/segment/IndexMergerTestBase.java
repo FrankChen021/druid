@@ -1538,14 +1538,14 @@ public abstract class IndexMergerTestBase extends InitializedNullHandlingTest
     checkBitmapIndex(Collections.singletonList(4), getBitmapIndex(adapter, "dimB", "3"));
 
     Assertions.assertEquals(
-        ImmutableList.of("__time", "dimA", "dimB", "dimC"),
+        ImmutableList.of("__time", "dimB", "dimA", "dimC"),
         ImmutableList.copyOf(adapter2.getDimensionNames(true))
     );
     Assertions.assertEquals(
-        ImmutableList.of("dimA", "dimB", "dimC"),
+        ImmutableList.of("dimB", "dimA", "dimC"),
         ImmutableList.copyOf(adapter2.getDimensionNames(false))
     );
-    Assertions.assertEquals(12, rowList2.size());
+    Assertions.assertEquals(8, rowList2.size());
     Assertions.assertEquals(Arrays.asList(null, null, "1"), rowList2.get(0).dimensionValues());
     Assertions.assertEquals(Collections.singletonList(1L), rowList2.get(0).metricValues());
     Assertions.assertEquals(Arrays.asList(null, null, "2"), rowList2.get(1).dimensionValues());
@@ -1554,38 +1554,28 @@ public abstract class IndexMergerTestBase extends InitializedNullHandlingTest
     Assertions.assertEquals(Arrays.asList(null, null, "3"), rowList2.get(2).dimensionValues());
     Assertions.assertEquals(Collections.singletonList(1L), rowList2.get(2).metricValues());
     Assertions.assertEquals(Arrays.asList(null, "1", null), rowList2.get(3).dimensionValues());
-    Assertions.assertEquals(Collections.singletonList(1L), rowList2.get(3).metricValues());
+    Assertions.assertEquals(Collections.singletonList(3L), rowList2.get(3).metricValues());
 
     Assertions.assertEquals(Arrays.asList(null, "2", null), rowList2.get(4).dimensionValues());
-    Assertions.assertEquals(Collections.singletonList(1L), rowList2.get(4).metricValues());
-    Assertions.assertEquals(Arrays.asList(null, "3", null), rowList2.get(5).dimensionValues());
-    Assertions.assertEquals(Collections.singletonList(1L), rowList2.get(5).metricValues());
+    Assertions.assertEquals(Collections.singletonList(3L), rowList2.get(4).metricValues());
+    Assertions.assertEquals(Arrays.asList("1", null, null), rowList2.get(5).dimensionValues());
+    Assertions.assertEquals(Collections.singletonList(2L), rowList2.get(5).metricValues());
 
-    Assertions.assertEquals(Arrays.asList("1", null, null), rowList2.get(6).dimensionValues());
-    Assertions.assertEquals(Collections.singletonList(3L), rowList2.get(6).metricValues());
-    Assertions.assertEquals(Arrays.asList("2", null, null), rowList2.get(7).dimensionValues());
-    Assertions.assertEquals(Collections.singletonList(1L), rowList2.get(7).metricValues());
+    Assertions.assertEquals(Arrays.asList("2", null, null), rowList2.get(6).dimensionValues());
+    Assertions.assertEquals(Collections.singletonList(2L), rowList2.get(6).metricValues());
+    Assertions.assertEquals(Arrays.asList("3", null, null), rowList2.get(7).dimensionValues());
+    Assertions.assertEquals(Collections.singletonList(2L), rowList2.get(7).metricValues());
 
-    Assertions.assertEquals(Arrays.asList(null, "1", null), rowList2.get(8).dimensionValues());
-    Assertions.assertEquals(Collections.singletonList(1L), rowList2.get(8).metricValues());
-    Assertions.assertEquals(Arrays.asList(null, "2", null), rowList2.get(9).dimensionValues());
-    Assertions.assertEquals(Collections.singletonList(1L), rowList2.get(9).metricValues());
+    checkBitmapIndex(Arrays.asList(0, 1, 2, 5, 6, 7), getBitmapIndex(adapter2, "dimA", null));
+    checkBitmapIndex(Collections.singletonList(3), getBitmapIndex(adapter2, "dimA", "1"));
+    checkBitmapIndex(Collections.singletonList(4), getBitmapIndex(adapter2, "dimA", "2"));
 
-    Assertions.assertEquals(Arrays.asList(null, "3", null), rowList2.get(10).dimensionValues());
-    Assertions.assertEquals(Collections.singletonList(1L), rowList2.get(10).metricValues());
-    Assertions.assertEquals(Arrays.asList("2", null, null), rowList2.get(11).dimensionValues());
-    Assertions.assertEquals(Collections.singletonList(2L), rowList2.get(11).metricValues());
+    checkBitmapIndex(Arrays.asList(0, 1, 2, 3, 4), getBitmapIndex(adapter2, "dimB", null));
+    checkBitmapIndex(Collections.singletonList(5), getBitmapIndex(adapter2, "dimB", "1"));
+    checkBitmapIndex(Collections.singletonList(6), getBitmapIndex(adapter2, "dimB", "2"));
+    checkBitmapIndex(Collections.singletonList(7), getBitmapIndex(adapter2, "dimB", "3"));
 
-    checkBitmapIndex(Arrays.asList(0, 1, 2, 3, 4, 5, 8, 9, 10), getBitmapIndex(adapter2, "dimA", null));
-    checkBitmapIndex(Collections.singletonList(6), getBitmapIndex(adapter2, "dimA", "1"));
-    checkBitmapIndex(Arrays.asList(7, 11), getBitmapIndex(adapter2, "dimA", "2"));
-
-    checkBitmapIndex(Arrays.asList(0, 1, 2, 6, 7, 11), getBitmapIndex(adapter2, "dimB", null));
-    checkBitmapIndex(Arrays.asList(3, 8), getBitmapIndex(adapter2, "dimB", "1"));
-    checkBitmapIndex(Arrays.asList(4, 9), getBitmapIndex(adapter2, "dimB", "2"));
-    checkBitmapIndex(Arrays.asList(5, 10), getBitmapIndex(adapter2, "dimB", "3"));
-
-    checkBitmapIndex(Arrays.asList(3, 4, 5, 6, 7, 8, 9, 10, 11), getBitmapIndex(adapter2, "dimC", null));
+    checkBitmapIndex(Arrays.asList(3, 4, 5, 6, 7), getBitmapIndex(adapter2, "dimC", null));
     checkBitmapIndex(Collections.singletonList(0), getBitmapIndex(adapter2, "dimC", "1"));
     checkBitmapIndex(Collections.singletonList(1), getBitmapIndex(adapter2, "dimC", "2"));
     checkBitmapIndex(Collections.singletonList(2), getBitmapIndex(adapter2, "dimC", "3"));

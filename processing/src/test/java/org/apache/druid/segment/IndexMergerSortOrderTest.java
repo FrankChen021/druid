@@ -47,6 +47,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedClass;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import javax.annotation.Nullable;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -62,7 +63,7 @@ import java.util.TreeMap;
 import java.util.stream.Stream;
 
 /**
- * Tests merging of indexes that have different columns, mostly of indexes that are not sorted by time first.
+ * Tests merging of indexes that have different columns.
  */
 @ParameterizedClass(name = "{0}")
 @MethodSource("mergers")
@@ -246,7 +247,7 @@ public class IndexMergerSortOrderTest extends InitializedNullHandlingTest
   @Test
   public void testSortedByTimeFirst() throws IOException
   {
-    // No index has all columns, so they are sorted by name.
+    // No index has all columns, and they have only the time in common.
     final QueryableIndex merged = merge(
         List.of(
             persist(createIndex(List.of(TIME, "z", "b"), Map.of("z", "1", "b", "1", TIME, 10L))),
@@ -255,15 +256,88 @@ public class IndexMergerSortOrderTest extends InitializedNullHandlingTest
         IndexMerger.UNLIMITED_MAX_COLUMNS_TO_MERGE
     );
     Assertions.assertEquals(orderings(TIME), merged.getOrdering());
-    Assertions.assertEquals(List.of("a", "b", "z"), ImmutableList.copyOf(merged.getAvailableDimensions()));
+    Assertions.assertEquals(List.of("a", "z", "b"), ImmutableList.copyOf(merged.getAvailableDimensions()));
     Assertions.assertEquals(
         List.of(
             Arrays.asList(1L, "2", null, null, 1L),
             Arrays.asList(10L, null, "1", "1", 1L),
             Arrays.asList(10L, "1", null, null, 1L)
         ),
-        readRows(merged, List.of(TIME, "a", "b", "z", "cnt"))
+        readRows(merged, List.of(TIME, "a", "z", "b", "cnt"))
     );
+  }
+
+  @Test
+  public void testSortedByTimeAndCommonColumn() throws IOException
+  {
+    final List<IndexableAdapter> indexes = List.of(
+        persist(
+            createIndex(
+                List.of(TIME, "z", "b"),
+                Map.of(TIME, 10L, "z", "1", "b", "2"),
+                Map.of(TIME, 10L, "z", "2", "b", "1")
+            )
+        ),
+        persist(createIndex(List.of(TIME, "z", "b"), Map.of(TIME, 10L, "z", "2", "b", "1"))),
+        persist(createIndex(List.of(TIME, "z", "a"), Map.of(TIME, 10L, "z", "1", "a", "1")))
+    );
+
+    // Merge all of them at once, and in phases of two indexes.
+    for (final int maxColumnsToMerge : new int[]{IndexMerger.UNLIMITED_MAX_COLUMNS_TO_MERGE, 1}) {
+      final QueryableIndex merged = merge(indexes, maxColumnsToMerge);
+      Assertions.assertEquals(orderings(TIME, "z"), merged.getOrdering());
+      Assertions.assertEquals(List.of("z", "a", "b"), ImmutableList.copyOf(merged.getAvailableDimensions()));
+      Assertions.assertEquals(
+          List.of(
+              Arrays.asList(10L, "1", null, "2", 1L),
+              Arrays.asList(10L, "1", "1", null, 1L),
+              Arrays.asList(10L, "2", null, "1", 2L)
+          ),
+          readRows(merged, List.of(TIME, "z", "a", "b", "cnt"))
+      );
+    }
+  }
+
+  @Test
+  public void testSortedByTimeWithOppositeColumnOrders() throws IOException
+  {
+    final QueryableIndex merged = merge(
+        List.of(
+            persist(createIndex(List.of(TIME, "z", "p", "q"), Map.of(TIME, 10L, "z", "1", "p", "2", "q", "1"))),
+            persist(createIndex(List.of(TIME, "z", "q", "p"), Map.of(TIME, 10L, "z", "2", "p", "1", "q", "1")))
+        ),
+        IndexMerger.UNLIMITED_MAX_COLUMNS_TO_MERGE
+    );
+    Assertions.assertEquals(orderings(TIME, "z"), merged.getOrdering());
+    Assertions.assertEquals(
+        List.of(List.of(10L, "1", "2", "1"), List.of(10L, "2", "1", "1")),
+        readRows(merged, List.of(TIME, "z", "p", "q"))
+    );
+  }
+
+  @Test
+  public void testSortColumnsWithoutValues() throws IOException
+  {
+    // Each index is sorted by all columns, but one of its columns has only nulls. V9 may omit such a column.
+    final List<String> columns = List.of(TIME, "z", "b", "a");
+    final List<IndexableAdapter> indexes = List.of(
+        persist(
+            createIndex(columns, Map.of(TIME, 10L, "z", "1", "b", "2"), Map.of(TIME, 10L, "z", "2", "b", "1"))
+        ),
+        persist(createIndex(columns, Map.of(TIME, 10L, "z", "2", "a", "1")))
+    );
+    for (final DimensionsSpec dimensionsSpec : Arrays.asList(null, createDimensionsSpec(columns))) {
+      final QueryableIndex merged = merge(indexes, true, dimensionsSpec, IndexMerger.UNLIMITED_MAX_COLUMNS_TO_MERGE);
+      Assertions.assertEquals(orderings(TIME, "z", "b", "a"), merged.getOrdering());
+      Assertions.assertEquals(
+          List.of(
+              Arrays.asList(10L, "1", "2", null, 1L),
+              Arrays.asList(10L, "2", null, "1", 1L),
+              Arrays.asList(10L, "2", "1", null, 1L)
+          ),
+          readRows(merged, List.of(TIME, "z", "b", "a", "cnt"))
+      );
+    }
   }
 
   /**
@@ -272,24 +346,26 @@ public class IndexMergerSortOrderTest extends InitializedNullHandlingTest
   @Test
   public void testRandomColumnsAndRows() throws IOException
   {
-    for (int seed = 0; seed < 100; seed++) {
+    for (int seed = 0; seed < 200; seed++) {
       final Random random = new Random(seed);
 
       // All indexes have the first columns, and each has some of the others.
       final List<String> columns = new ArrayList<>(List.of("string1", "string2", "long", "auto1", "auto2"));
       Collections.shuffle(columns, random);
       final int numCommonColumns = 2 + random.nextInt(3);
-      columns.add(1 + random.nextInt(numCommonColumns - 1), TIME);
+      columns.add(random.nextInt(numCommonColumns), TIME);
 
       final List<Map<String, Object>> allRows = new ArrayList<>();
       final List<IndexableAdapter> indexes = new ArrayList<>();
       final int numIndexes = 2 + random.nextInt(4);
       final boolean inMemory = random.nextBoolean();
       final boolean rollup = random.nextBoolean();
+      // Indexes with the same spec are sorted by all columns, also by those that have only nulls.
+      final boolean sameSpec = random.nextBoolean();
       for (int i = 0; i < numIndexes; i++) {
         final List<String> indexColumns = new ArrayList<>(columns);
         indexColumns.subList(numCommonColumns, columns.size()).removeIf(column -> random.nextBoolean());
-        final IncrementalIndex index = createIndex(indexColumns, rollup);
+        final IncrementalIndex index = createIndex(sameSpec ? columns : indexColumns, rollup);
         final int numRows = 1 + random.nextInt(10);
         for (int j = 0; j < numRows; j++) {
           final Map<String, Object> row = randomRow(indexColumns, random);
@@ -299,7 +375,12 @@ public class IndexMergerSortOrderTest extends InitializedNullHandlingTest
         indexes.add(inMemory ? adapt(index) : persist(index));
       }
 
-      final QueryableIndex merged = merge(indexes, rollup, IndexMerger.UNLIMITED_MAX_COLUMNS_TO_MERGE);
+      final QueryableIndex merged = merge(
+          indexes,
+          rollup,
+          sameSpec ? createDimensionsSpec(columns) : null,
+          IndexMerger.UNLIMITED_MAX_COLUMNS_TO_MERGE
+      );
 
       final List<String> ordering = merged.getOrdering().stream().map(OrderBy::getColumnName).toList();
       Assertions.assertEquals(
@@ -370,7 +451,7 @@ public class IndexMergerSortOrderTest extends InitializedNullHandlingTest
     return index;
   }
 
-  private static IncrementalIndex createIndex(List<String> columns, boolean rollup)
+  private static DimensionsSpec createDimensionsSpec(List<String> columns)
   {
     final List<DimensionSchema> dimensions = new ArrayList<>();
     for (final String column : columns) {
@@ -382,15 +463,18 @@ public class IndexMergerSortOrderTest extends InitializedNullHandlingTest
         dimensions.add(new StringDimensionSchema(column));
       }
     }
+    return DimensionsSpec.builder()
+                         .setDimensions(dimensions)
+                         .setForceSegmentSortByTime(TIME.equals(columns.get(0)))
+                         .build();
+  }
+
+  private static IncrementalIndex createIndex(List<String> columns, boolean rollup)
+  {
     return new OnheapIncrementalIndex.Builder()
         .setIndexSchema(
             IncrementalIndexSchema.builder()
-                                  .withDimensionsSpec(
-                                      DimensionsSpec.builder()
-                                                    .setDimensions(dimensions)
-                                                    .setForceSegmentSortByTime(TIME.equals(columns.get(0)))
-                                                    .build()
-                                  )
+                                  .withDimensionsSpec(createDimensionsSpec(columns))
                                   .withMetrics(METRICS)
                                   .withRollup(rollup)
                                   .build()
@@ -420,10 +504,15 @@ public class IndexMergerSortOrderTest extends InitializedNullHandlingTest
 
   private QueryableIndex merge(List<IndexableAdapter> indexes, int maxColumnsToMerge) throws IOException
   {
-    return merge(indexes, true, maxColumnsToMerge);
+    return merge(indexes, true, null, maxColumnsToMerge);
   }
 
-  private QueryableIndex merge(List<IndexableAdapter> indexes, boolean rollup, int maxColumnsToMerge) throws IOException
+  private QueryableIndex merge(
+      List<IndexableAdapter> indexes,
+      boolean rollup,
+      @Nullable DimensionsSpec dimensionsSpec,
+      int maxColumnsToMerge
+  ) throws IOException
   {
     return closer.closeLater(
         INDEX_IO.loadIndex(
@@ -432,7 +521,7 @@ public class IndexMergerSortOrderTest extends InitializedNullHandlingTest
                 rollup,
                 METRICS,
                 temporaryFolder.newFolder(),
-                null,
+                dimensionsSpec,
                 IndexSpec.getDefault(),
                 maxColumnsToMerge
             )
