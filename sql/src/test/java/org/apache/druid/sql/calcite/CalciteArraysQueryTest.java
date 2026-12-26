@@ -3335,7 +3335,9 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     cannotVectorize();
     testQuery(
         PLANNER_CONFIG_NO_HLL,
-        "SELECT ARRAY_CONCAT_AGG(DISTINCT arrayLongNulls) FROM arrays",
+        """
+            SELECT ARRAY_CONCAT_AGG(DISTINCT arrayLongNulls)
+            FROM arrays""",
         CalciteTests.REGULAR_USER_AUTH_RESULT,
         ImmutableList.of(
             Druids.newTimeseriesQueryBuilder()
