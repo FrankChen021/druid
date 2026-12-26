@@ -19,6 +19,12 @@
 
 package org.apache.druid.sql.calcite;
 
+import org.apache.druid.query.QueryDataSource;
+import org.apache.druid.query.TableDataSource;
+import org.apache.druid.segment.column.ColumnType;
+import org.apache.druid.segment.column.RowSignature;
+import org.apache.druid.segment.join.JoinType;
+import org.apache.druid.sql.calcite.filtration.Filtration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
@@ -34,6 +40,63 @@ public class DecoupledPlanningCalciteInsertDmlTest extends CalciteInsertDmlTest
     // The expected plans contain the query context, so select the decoupled planner only in the planner config.
     builder.queryContext = QUERY_CONTEXT_DEFAULT;
     return builder;
+  }
+
+  /**
+   * The join reads its left table without a subquery, so the filter of this table is above the join.
+   */
+  @Override
+  @Test
+  public void testInsertFromViewC()
+  {
+    final RowSignature expectedSignature =
+        RowSignature.builder()
+                    .add("dim1_firstchar", ColumnType.STRING)
+                    .add("dim2", ColumnType.STRING)
+                    .add("l2", ColumnType.LONG)
+                    .build();
+
+    testIngestionQuery()
+        .sql(
+            """
+                INSERT INTO dst
+                SELECT *
+                FROM view.cview
+                PARTITIONED BY ALL TIME"""
+        )
+        .expectTarget("dst", expectedSignature)
+        .expectResources(viewRead("cview"), dataSourceRead("dst"), dataSourceWrite("dst"))
+        .expectQuery(
+            newScanQueryBuilder()
+                .dataSource(
+                    join(
+                        new TableDataSource("foo"),
+                        new QueryDataSource(
+                            newScanQueryBuilder()
+                                .dataSource("numfoo")
+                                .intervals(querySegmentSpec(Filtration.eternity()))
+                                .columns("dim2", "l2")
+                                .columnTypes(ColumnType.STRING, ColumnType.LONG)
+                                .context(PARTITIONED_BY_ALL_TIME_QUERY_CONTEXT)
+                                .build()
+                        ),
+                        "j0.",
+                        "(\"dim2\" == \"j0.dim2\")",
+                        JoinType.INNER
+                    )
+                )
+                .intervals(querySegmentSpec(Filtration.eternity()))
+                .filters(equality("dim2", "a", ColumnType.STRING))
+                .virtualColumns(
+                    expressionVirtualColumn("v0", "substring(\"dim1\", 0, 1)", ColumnType.STRING),
+                    expressionVirtualColumn("v1", "'a'", ColumnType.STRING)
+                )
+                .columns("v0", "v1", "j0.l2")
+                .columnTypes(ColumnType.STRING, ColumnType.STRING, ColumnType.LONG)
+                .context(PARTITIONED_BY_ALL_TIME_QUERY_CONTEXT)
+                .build()
+        )
+        .verify();
   }
 
   /**
