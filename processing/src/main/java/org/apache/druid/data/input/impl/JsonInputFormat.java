@@ -214,12 +214,29 @@ public class JsonInputFormat extends NestedInputFormat
   public InputEntityReader createReader(InputRowSchema inputRowSchema, InputEntity entity, File temporaryDirectory)
   {
     final InputEntity source = schemaRegistryWireFormat ? new SchemaRegistryWireFormatInputEntity(entity) : entity;
+    final boolean schemaDirected = SchemaDirectedJsonParser.isSupported(inputRowSchema, getFlattenSpec());
     if (this.lineSplittable || this.assumeNewlineDelimited) {
-      return new JsonLineReader(inputRowSchema, source, getFlattenSpec(), objectMapper, isKeepNullColumns());
+      return schemaDirected
+             ? new SchemaDirectedJsonLineReader(
+                 inputRowSchema,
+                 source,
+                 getFlattenSpec(),
+                 objectMapper,
+                 isKeepNullColumns()
+             )
+             : new JsonLineReader(inputRowSchema, source, getFlattenSpec(), objectMapper, isKeepNullColumns());
     } else if (this.useJsonNodeReader) {
       return new JsonNodeReader(inputRowSchema, source, getFlattenSpec(), objectMapper, isKeepNullColumns());
     } else {
-      return new JsonReader(inputRowSchema, source, getFlattenSpec(), objectMapper, isKeepNullColumns());
+      return schemaDirected
+             ? new SchemaDirectedJsonReader(
+                 inputRowSchema,
+                 source,
+                 getFlattenSpec(),
+                 objectMapper,
+                 isKeepNullColumns()
+             )
+             : new JsonReader(inputRowSchema, source, getFlattenSpec(), objectMapper, isKeepNullColumns());
     }
   }
 
