@@ -102,7 +102,13 @@ public class DruidBindableTableScanRule extends ConverterRule
                                                     .stream()
                                                     .map(index -> rexBuilder.makeInputRef(projectInput, index))
                                                     .collect(Collectors.toList());
-      current = DruidProject.create(current, projects, bindableScan.getRowType());
+      current = new DruidProject(
+          bindableScan.getCluster(),
+          current.getTraitSet(),
+          current,
+          projects,
+          bindableScan.getRowType()
+      );
     }
 
     return current;

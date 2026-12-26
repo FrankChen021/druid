@@ -481,7 +481,6 @@ public class CalciteUnionQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
-  @NotYetSupported({Modes.NOT_ENOUGH_RULES, Modes.DD_CONSTANT_COLUMN_ORDER})
   @Test
   public void testUnionAllLexicographicTopNOverFilteredRenamedArm()
   {
@@ -777,7 +776,6 @@ public class CalciteUnionQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
-  @NotYetSupported(Modes.DD_RESTRICTED_DATASOURCE_SUPPORT)
   @Test
   public void testUnionAllWithRestrictedArmsExpression()
   {
@@ -830,7 +828,6 @@ public class CalciteUnionQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
-  @NotYetSupported(Modes.DD_RESTRICTED_DATASOURCE_SUPPORT)
   @Test
   public void testUnionAllWithRestrictedArmsFilter()
   {
@@ -885,7 +882,6 @@ public class CalciteUnionQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
-  @NotYetSupported(Modes.DD_RESTRICTED_DATASOURCE_SUPPORT)
   @Test
   public void testUnionAllWithRestrictedArmsJoin()
   {

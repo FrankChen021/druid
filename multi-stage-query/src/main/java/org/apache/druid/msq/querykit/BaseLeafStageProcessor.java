@@ -57,6 +57,7 @@ import org.apache.druid.query.Query;
 import org.apache.druid.query.SegmentDescriptor;
 import org.apache.druid.query.filter.SegmentPruner;
 import org.apache.druid.query.planning.ExecutionVertex;
+import org.apache.druid.query.policy.Policy;
 import org.apache.druid.segment.CursorBuildSpec;
 import org.apache.druid.segment.Segment;
 import org.apache.druid.segment.SegmentMapFunction;
@@ -222,6 +223,19 @@ public abstract class BaseLeafStageProcessor extends BasicStageProcessor
   {
     final ExecutionVertex vertex = baseInputVerticesSupplier.get().get(inputNumber);
     return vertex == null ? null : vertex.getSegmentPruner();
+  }
+
+  /**
+   * Returns the {@link Policy} that this processor applies to an input, or null if it applies none.
+   * It never applies one to a broadcast input.
+   */
+  @Nullable
+  public Policy getPolicy(final int inputNumber)
+  {
+    final ExecutionVertex vertex = baseInputVerticesSupplier.get().get(inputNumber);
+    return vertex != null && vertex.getBaseDataSource() instanceof RestrictedInputNumberDataSource restricted
+           ? restricted.getPolicy()
+           : null;
   }
 
   private ProcessorManager<Object, Long> createBaseLeafProcessorManagerWithHandoff(
