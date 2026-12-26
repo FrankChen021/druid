@@ -51,6 +51,7 @@ import org.apache.druid.query.operator.window.WindowOperatorFactory;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
 
+import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -116,6 +117,28 @@ public class WindowOperatorQueryKit implements QueryKit<WindowOperatorQuery>
   }
 
   /**
+   * Splits the operators of a window query into the stages that run them.
+   * Each stage relies on the rows being partitioned by {@link WindowStage#findShuffleSpec()} before it reads them.
+   */
+  public static List<WindowStage> splitIntoWindowStages(final WindowOperatorQuery query)
+  {
+    final int maxRowsMaterialized = MultiStageQueryContext.getMaxRowsMaterializedInWindow(query.context());
+    final List<WindowStage> stages = new ArrayList<>();
+    WindowStage currentStage = new WindowStage(maxRowsMaterialized);
+    for (final OperatorFactory of : query.getOperators()) {
+      if (!currentStage.canAccept(of)) {
+        stages.add(currentStage);
+        currentStage = new WindowStage(maxRowsMaterialized);
+      }
+      currentStage.addOperatorFactory(of);
+    }
+    if (!currentStage.getOperatorFactories().isEmpty()) {
+      stages.add(currentStage);
+    }
+    return stages;
+  }
+
+  /**
    * Represents the window stages to be added to {@link QueryDefinitionBuilder}.
    * This class is responsible for creating the window stages.
    */
@@ -138,7 +161,7 @@ public class WindowOperatorQueryKit implements QueryKit<WindowOperatorQuery>
         boolean isOperatorTransformationEnabled
     )
     {
-      this.stages = new ArrayList<>();
+      this.stages = splitIntoWindowStages(query);
       this.query = query;
       this.maxNonLeafWorkerCount = maxNonLeafWorkerCount;
       this.isOperatorTransformationEnabled = isOperatorTransformationEnabled;
@@ -159,22 +182,6 @@ public class WindowOperatorQueryKit implements QueryKit<WindowOperatorQuery>
       );
 
       this.rowSignatureBuilder = RowSignature.builder().addAll(signatureFromInput);
-      populateStages();
-    }
-
-    private void populateStages()
-    {
-      WindowStage currentStage = new WindowStage(getMaxRowsMaterialized());
-      for (OperatorFactory of : query.getOperators()) {
-        if (!currentStage.canAccept(of)) {
-          stages.add(currentStage);
-          currentStage = new WindowStage(getMaxRowsMaterialized());
-        }
-        currentStage.addOperatorFactory(of);
-      }
-      if (!currentStage.getOperatorFactories().isEmpty()) {
-        stages.add(currentStage);
-      }
 
       log.info("Created window stages: [%s]", stages);
     }
@@ -190,17 +197,7 @@ public class WindowOperatorQueryKit implements QueryKit<WindowOperatorQuery>
         return finalWindowStageRowSignature;
       }
 
-      final WindowStage stage = stages.get(windowStageIndex);
-      for (WindowOperatorFactory operatorFactory : stage.getWindowOperatorFactories()) {
-        for (String columnName : operatorFactory.getProcessor().getOutputColumnNames()) {
-          int indexInRowSignature = query.getRowSignature().indexOf(columnName);
-          if (indexInRowSignature != -1 && rowSignatureBuilder.build().indexOf(columnName) == -1) {
-            ColumnType columnType = query.getRowSignature().getColumnType(indexInRowSignature).get();
-            rowSignatureBuilder.add(columnName, columnType);
-          }
-        }
-      }
-
+      stages.get(windowStageIndex).addOutputColumns(rowSignatureBuilder, query.getRowSignature());
       final RowSignature intermediateSignature = rowSignatureBuilder.build();
 
       final RowSignature stageRowSignature;
@@ -299,7 +296,7 @@ public class WindowOperatorQueryKit implements QueryKit<WindowOperatorQuery>
    * Represents a window stage in a query execution.
    * Each stage can contain a sort operator, a partition operator, and multiple window operators.
    */
-  private static class WindowStage
+  public static class WindowStage
   {
     private AbstractSortOperatorFactory sortOperatorFactory;
     private AbstractPartitioningOperatorFactory partitioningOperatorFactory;
@@ -349,7 +346,7 @@ public class WindowOperatorQueryKit implements QueryKit<WindowOperatorQuery>
      * This conversion allows us to blindly read N rows from input channel and push them into the operator chain, and repeat until the input channel isn't finished.
      * @return
      */
-    private List<OperatorFactory> getTransformedOperatorFactories()
+    public List<OperatorFactory> getTransformedOperatorFactories()
     {
       List<OperatorFactory> operatorFactories = new ArrayList<>();
       if (partitioningOperatorFactory != null) {
@@ -362,12 +359,29 @@ public class WindowOperatorQueryKit implements QueryKit<WindowOperatorQuery>
       return operatorFactories;
     }
 
-    private List<WindowOperatorFactory> getWindowOperatorFactories()
+    /**
+     * Adds the output columns of this stage to the signature of the rows it reads.
+     * The operators only know the names of their output columns, the types come from the signature of the query.
+     */
+    public void addOutputColumns(final RowSignature.Builder rowSignatureBuilder, final RowSignature querySignature)
     {
-      return windowOperatorFactories;
+      for (final WindowOperatorFactory operatorFactory : windowOperatorFactories) {
+        for (final String columnName : operatorFactory.getProcessor().getOutputColumnNames()) {
+          final int indexInRowSignature = querySignature.indexOf(columnName);
+          if (indexInRowSignature != -1 && rowSignatureBuilder.build().indexOf(columnName) == -1) {
+            final ColumnType columnType = querySignature.getColumnType(indexInRowSignature).get();
+            rowSignatureBuilder.add(columnName, columnType);
+          }
+        }
+      }
     }
 
-    private ShuffleSpec findShuffleSpec()
+    /**
+     * Returns how the rows must be shuffled before this stage reads them.
+     * Null if this stage has no partitioning operator, because the rows are already partitioned correctly then.
+     */
+    @Nullable
+    public ShuffleSpec findShuffleSpec()
     {
       Map<String, ColumnWithDirection.Direction> sortColumnsMap = new HashMap<>();
       if (sortOperatorFactory != null) {
@@ -417,7 +431,7 @@ public class WindowOperatorQueryKit implements QueryKit<WindowOperatorQuery>
       throw new ISE("Encountered unexpected operatorFactory type: [%s]", operatorFactory.getClass().getName());
     }
 
-    private List<String> getPartitionColumns()
+    public List<String> getPartitionColumns()
     {
       return partitioningOperatorFactory == null ? new ArrayList<>() : partitioningOperatorFactory.getPartitionColumns();
     }

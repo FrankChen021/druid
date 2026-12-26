@@ -34,6 +34,10 @@ import org.apache.druid.frame.testutil.FrameTestUtil;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.java.util.common.guava.Sequences;
 import org.apache.druid.segment.ColumnSelectorFactory;
+import org.apache.druid.segment.Cursor;
+import org.apache.druid.segment.CursorBuildSpec;
+import org.apache.druid.segment.CursorFactory;
+import org.apache.druid.segment.CursorHolder;
 import org.apache.druid.segment.RowAdapters;
 import org.apache.druid.segment.RowBasedColumnSelectorFactory;
 import org.apache.druid.segment.column.ColumnType;
@@ -87,6 +91,40 @@ public class RowBasedFrameWriterTest extends InitializedNullHandlingTest
         Sequences.simple(Collections.singletonList(ImmutableList.of(3L, largeString))),
         FrameTestUtil.readRowsFromCursorFactory(FrameReader.create(signature).makeCursorFactory(frame))
     );
+  }
+
+  @Test
+  public void test_addSelection_copyRowsWithoutColumns()
+  {
+    final RowSignature signature = RowSignature.empty();
+    final FrameWriterFactory frameWriterFactory = FrameWriters.makeFrameWriterFactory(
+        FrameType.latestRowBased(),
+        new ArenaMemoryAllocatorFactory(1_000_000),
+        signature,
+        ImmutableList.of(),
+        false
+    );
+
+    final Frame frame;
+    try (final FrameWriter frameWriter = frameWriterFactory.newFrameWriter(
+        RowBasedColumnSelectorFactory.create(RowAdapters.standardRow(), () -> null, signature, false)
+    )) {
+      Assertions.assertTrue(frameWriter.addSelection());
+      Assertions.assertTrue(frameWriter.addSelection());
+      frame = Frame.wrap(frameWriter.toByteArray());
+    }
+
+    // A writer that reads from a frame copies the memory of the rows.
+    final CursorFactory cursorFactory = FrameReader.create(signature).makeCursorFactory(frame);
+    try (final CursorHolder cursorHolder = cursorFactory.makeCursorHolder(CursorBuildSpec.FULL_SCAN)) {
+      final Cursor cursor = cursorHolder.asCursor();
+      try (final FrameWriter frameWriter = frameWriterFactory.newFrameWriter(cursor.getColumnSelectorFactory())) {
+        for (; !cursor.isDone(); cursor.advance()) {
+          Assertions.assertTrue(frameWriter.addSelection());
+        }
+        Assertions.assertEquals(2, Frame.wrap(frameWriter.toByteArray()).numRows());
+      }
+    }
   }
 
   @Test
