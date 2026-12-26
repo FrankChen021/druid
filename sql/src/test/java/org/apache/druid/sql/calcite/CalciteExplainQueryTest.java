@@ -121,6 +121,7 @@ public class CalciteExplainQueryTest extends BaseCalciteQueryTest
     skipVectorize();
 
     final String query = "SET plannerStrategy = 'DECOUPLED';\n"
+            + " SET useNativeQueryExplain = false;\n"
             + " EXPLAIN PLAN FOR SELECT COUNT(*)\n"
             + "FROM (\n"
             + "  SELECT DISTINCT dim2\n"
@@ -156,6 +157,7 @@ public class CalciteExplainQueryTest extends BaseCalciteQueryTest
     skipVectorize();
 
     final String query = "SET plannerStrategy = 'DECOUPLED';\n"
+            + " SET useNativeQueryExplain = false;\n"
             + " SET timeout = 90000;\n"
             + " EXPLAIN PLAN FOR \n"
             + "SELECT COUNT(*)\n"
