@@ -587,7 +587,8 @@ public class PartialDruidQuery
       return RelCollations.EMPTY;
     }
 
-    // Constant rows can have several collations, don't use any of them.
+    // The rows can have several collations, for example if they are sorted by a timestamp and also contain its FLOOR.
+    // Don't use any of them.
     final List<RelCollation> scanCollations = scan.getTraitSet().getTraits(RelCollationTraitDef.INSTANCE);
     RelCollation collation =
         scanCollations != null && scanCollations.size() == 1 ? scanCollations.get(0) : RelCollations.EMPTY;
