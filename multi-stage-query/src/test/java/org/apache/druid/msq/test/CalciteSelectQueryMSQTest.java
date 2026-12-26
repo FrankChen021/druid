@@ -23,6 +23,9 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import org.apache.druid.java.util.common.ISE;
 import org.apache.druid.msq.sql.MSQTaskSqlEngine;
+import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.QueryContexts.PlannerStrategy;
+import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.sql.calcite.CalciteQueryTest;
 import org.apache.druid.sql.calcite.QueryTestBuilder;
 import org.apache.druid.sql.calcite.SqlTestFrameworkConfig;
@@ -30,6 +33,8 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.util.concurrent.TimeUnit;
 
@@ -179,6 +184,55 @@ public class CalciteSelectQueryMSQTest extends CalciteQueryTest
                 + "group by 1 "
                 + "order by 2 desc limit 1001"
         )
+        .run();
+  }
+
+  @Test
+  public void testSeveralWindowsWithConstantsAndExpressions()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  dim1,
+                  SUM(1) OVER (PARTITION BY dim2 ORDER BY m1) AS c1,
+                  SUM(m1 + 1) OVER (PARTITION BY cnt ORDER BY m1) AS c2,
+                  SUM(2) OVER () AS c3
+                FROM foo
+                ORDER BY m1"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", 1L, 2.0, 12L},
+                new Object[]{"10.1", 1L, 5.0, 12L},
+                new Object[]{"2", 1L, 9.0, 12L},
+                new Object[]{"1", 2L, 14.0, 12L},
+                new Object[]{"def", 1L, 20.0, 12L},
+                new Object[]{"abc", 2L, 27.0, 12L}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The subquery has one row for each {@code dim1}, so the planner may replace its {@code COUNT(*)} by 1.
+   */
+  @ParameterizedTest
+  @EnumSource(PlannerStrategy.class)
+  public void testWindowFunctionOfConstantColumnInSubquery(final PlannerStrategy plannerStrategy)
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.PLANNER_STRATEGY, plannerStrategy))
+        .sql(
+            """
+                SELECT c1, c2, MAX(c2) OVER () AS c3
+                FROM (
+                  SELECT UPPER(dim1) AS c1, COUNT(*) AS c2
+                  FROM (SELECT DISTINCT dim1 FROM foo WHERE dim1 = 'abc')
+                  GROUP BY UPPER(dim1)
+                )"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{"ABC", 1L, 1L}))
         .run();
   }
 }

@@ -941,6 +941,91 @@ public class MSQWindowTest extends MSQTestBase
         .verifyResults();
   }
 
+  /**
+   * The stages of window functions can't compute virtual columns, so another scan has to do that.
+   */
+  @Test
+  public void testWindowFunctionOfConstant()
+  {
+    final RowSignature rowSignature = RowSignature.builder()
+                                                  .add("dim1", ColumnType.STRING)
+                                                  .add("running_count", ColumnType.LONG)
+                                                  .build();
+
+    final Query<?> scan = newScanQueryBuilder()
+        .dataSource(CalciteTests.DATASOURCE1)
+        .intervals(querySegmentSpec(Filtration.eternity()))
+        .columns("dim1", "m1")
+        .columnTypes(ColumnType.STRING, ColumnType.FLOAT)
+        .resultFormat(ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST)
+        .context(DEFAULT_MSQ_CONTEXT)
+        .build();
+
+    final Query<?> scanWithConstant = newScanQueryBuilder()
+        .dataSource(new QueryDataSource(scan))
+        .intervals(querySegmentSpec(Filtration.eternity()))
+        .virtualColumns(expressionVirtualColumn("v0", "1", ColumnType.LONG))
+        .columns("dim1", "m1", "v0")
+        .columnTypes(ColumnType.STRING, ColumnType.FLOAT, ColumnType.LONG)
+        .resultFormat(ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST)
+        .context(DEFAULT_MSQ_CONTEXT)
+        .build();
+
+    final WindowFramedAggregateProcessor processor = new WindowFramedAggregateProcessor(
+        WindowFrame.forOrderBy("m1"),
+        new AggregatorFactory[]{new LongSumAggregatorFactory("w0", "v0")}
+    );
+
+    final WindowOperatorQuery query = new WindowOperatorQuery(
+        new QueryDataSource(scanWithConstant),
+        new LegacySegmentSpec(Intervals.ETERNITY),
+        DEFAULT_MSQ_CONTEXT,
+        RowSignature.builder().add("dim1", ColumnType.STRING).add("w0", ColumnType.LONG).build(),
+        ImmutableList.of(
+            new NaiveSortOperatorFactory(ImmutableList.of(ColumnWithDirection.ascending("m1"))),
+            new NaivePartitioningOperatorFactory(ImmutableList.of()),
+            new WindowOperatorFactory(processor)
+        ),
+        ImmutableList.of()
+    );
+
+    testSelectQuery()
+        .setSql(
+            """
+                SELECT
+                  dim1,
+                  SUM(1) OVER (ORDER BY m1) AS running_count
+                FROM foo"""
+        )
+        .setExpectedMSQSpec(
+            LegacyMSQSpec.builder()
+                         .query(query)
+                         .columnMappings(
+                             new ColumnMappings(
+                                 ImmutableList.of(
+                                     new ColumnMapping("dim1", "dim1"),
+                                     new ColumnMapping("w0", "running_count")
+                                 )
+                             )
+                         )
+                         .tuningConfig(MSQTuningConfig.defaultConfig())
+                         .build()
+        )
+        .setExpectedRowSignature(rowSignature)
+        .setExpectedResultRows(
+            ImmutableList.of(
+                new Object[]{"", 1L},
+                new Object[]{"10.1", 2L},
+                new Object[]{"2", 3L},
+                new Object[]{"1", 4L},
+                new Object[]{"def", 5L},
+                new Object[]{"abc", 6L}
+            )
+        )
+        .setQueryContext(DEFAULT_MSQ_CONTEXT)
+        .verifyResults();
+  }
+
   @Test
   public void testWindowOnFooWithPartitionByOrderBYWithJoin()
   {

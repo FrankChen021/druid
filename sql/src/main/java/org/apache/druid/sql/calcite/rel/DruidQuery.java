@@ -1522,9 +1522,12 @@ public class DruidQuery
 
     // all virtual cols are needed - these columns are only referenced from the aggregates
     VirtualColumns virtualColumns = virtualColumnRegistry.build(Collections.emptySet());
+    // MSQ can only run the operators of the window functions, so a subquery has to compute the virtual columns.
+    final boolean scanVirtualColumns =
+        !virtualColumns.isEmpty() && plannerContext.featureAvailable(EngineFeature.WINDOW_LEAF_OPERATOR);
     final List<OperatorFactory> operators;
 
-    if (virtualColumns.isEmpty()) {
+    if (virtualColumns.isEmpty() || scanVirtualColumns) {
       operators = windowing.getOperators();
     } else {
       operators = ImmutableList.<OperatorFactory>builder()
@@ -1554,6 +1557,19 @@ public class DruidQuery
         plannerContext.getJoinableFactoryWrapper()
     );
 
+    if (scanVirtualColumns) {
+      return new WindowOperatorQuery(
+          new QueryDataSource(
+              makeScanOfVirtualColumns(dataSourceFiltrationPair.lhs, dataSourceFiltrationPair.rhs, virtualColumns)
+          ),
+          new LegacySegmentSpec(Intervals.ETERNITY),
+          plannerContext.queryContext().asMap(),
+          windowing.getSignature(),
+          operators,
+          ImmutableList.of()
+      );
+    }
+
     return new WindowOperatorQuery(
         dataSourceFiltrationPair.lhs,
         new LegacySegmentSpec(dataSourceFiltrationPair.rhs.getIntervals()),
@@ -1561,6 +1577,38 @@ public class DruidQuery
         windowing.getSignature(),
         operators,
         pushLeafOperator ? null : ImmutableList.of()
+    );
+  }
+
+  /**
+   * Creates a scan that returns the columns of the source of this query, and the given virtual columns.
+   */
+  private ScanQuery makeScanOfVirtualColumns(
+      final DataSource scanDataSource,
+      final Filtration filtration,
+      final VirtualColumns virtualColumns
+  )
+  {
+    final RowSignature scanSignature = virtualColumns.wrappedSignature(sourceRowSignature, sourceRowSignature);
+    final List<ColumnType> scanColumnTypes = new ArrayList<>(scanSignature.size());
+    for (int i = 0; i < scanSignature.size(); i++) {
+      scanColumnTypes.add(scanSignature.getColumnType(i).orElse(ColumnType.STRING));
+    }
+
+    return new ScanQuery(
+        scanDataSource,
+        filtration.getQuerySegmentSpec(),
+        virtualColumns,
+        ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST,
+        0,
+        0,
+        0,
+        null,
+        Collections.emptyList(),
+        filtration.getDimFilter(),
+        scanSignature.getColumnNames(),
+        plannerContext.queryContext().asMap(),
+        scanColumnTypes
     );
   }
 
