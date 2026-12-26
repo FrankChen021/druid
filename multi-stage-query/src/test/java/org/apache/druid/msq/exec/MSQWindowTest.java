@@ -64,6 +64,7 @@ import org.apache.druid.sql.calcite.planner.ColumnMapping;
 import org.apache.druid.sql.calcite.planner.ColumnMappings;
 import org.apache.druid.sql.calcite.util.CalciteTests;
 import org.apache.druid.timeline.SegmentId;
+import org.apache.druid.timeline.partition.DimensionRangeShardSpec;
 import org.junit.jupiter.api.Test;
 
 import java.util.Collections;
@@ -2220,6 +2221,47 @@ public class MSQWindowTest extends MSQTestBase
                          0
                      )))
                      .verifyResults();
+  }
+
+  /**
+   * The subquery sorts the rows by dim1, but the window function changes their order.
+   */
+  @Test
+  public void testReplaceWithClusteredByColumnOfSortedSubquery()
+  {
+    final RowSignature rowSignature = RowSignature.builder()
+                                                  .add("__time", ColumnType.LONG)
+                                                  .add("dim1", ColumnType.STRING)
+                                                  .add("m1", ColumnType.FLOAT)
+                                                  .add("rn", ColumnType.LONG)
+                                                  .build();
+
+    testIngestQuery()
+        .setSql(
+            """
+                REPLACE INTO foo1 OVERWRITE ALL
+                SELECT TIMESTAMP '2000-01-01' AS __time, dim1, m1, ROW_NUMBER() OVER (ORDER BY m1 DESC) AS rn
+                FROM (SELECT dim1, m1 FROM foo GROUP BY dim1, m1 ORDER BY dim1 LIMIT 5)
+                PARTITIONED BY ALL
+                CLUSTERED BY dim1
+                """
+        )
+        .setExpectedDataSource("foo1")
+        .setExpectedRowSignature(rowSignature)
+        .setQueryContext(DEFAULT_MSQ_CONTEXT)
+        .setExpectedDestinationIntervals(Intervals.ONLY_ETERNITY)
+        .setExpectedShardSpec(DimensionRangeShardSpec.class)
+        .setExpectedSegments(ImmutableSet.of(SegmentId.of("foo1", Intervals.ETERNITY, "test", 0)))
+        .setExpectedResultRows(
+            ImmutableList.of(
+                new Object[]{946684800000L, "", 1.0f, 5L},
+                new Object[]{946684800000L, "1", 4.0f, 2L},
+                new Object[]{946684800000L, "10.1", 2.0f, 4L},
+                new Object[]{946684800000L, "2", 3.0f, 3L},
+                new Object[]{946684800000L, "abc", 6.0f, 1L}
+            )
+        )
+        .verifyResults();
   }
 
   @Test

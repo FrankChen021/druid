@@ -25,6 +25,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Iterables;
 import org.apache.calcite.rel.RelCollation;
 import org.apache.calcite.rel.RelCollationTraitDef;
+import org.apache.calcite.rel.RelCollations;
 import org.apache.calcite.rel.RelFieldCollation;
 import org.apache.calcite.rel.core.AggregateCall;
 import org.apache.calcite.rel.core.Project;
@@ -63,9 +64,11 @@ import org.apache.druid.sql.calcite.expression.Expressions;
 import org.apache.druid.sql.calcite.planner.Calcites;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.rule.GroupByRules;
+import org.apache.druid.sql.calcite.run.EngineFeature;
 import org.apache.druid.sql.calcite.table.RowSignatures;
 
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -207,7 +210,11 @@ public class Windowing
       )));
     }
 
-    List<OperatorFactory> ops = computeWindowOperations(partialQuery, sourceRowSignature, windowGroupProcessors);
+    List<OperatorFactory> ops = computeWindowOperations(
+        partialQuery.getScan().getTraitSet().getTrait(RelCollationTraitDef.INSTANCE),
+        sourceRowSignature,
+        windowGroupProcessors
+    );
 
     // Apply windowProject, if present.
     if (partialQuery.getWindowProject() != null) {
@@ -242,10 +249,52 @@ public class Windowing
   }
 
   /**
+   * Returns the order in which the operators of a window return its rows.
+   * The operators sort the rows whenever a group of the window needs another order, so this is the order of the last sort.
+   * If no group needs a sort, the rows stay in the order of the input.
+   *
+   * This is only the order of the result if the engine has {@link EngineFeature#WINDOW_KEEPS_ORDER}.
+   */
+  public static RelCollation computeOutputCollation(final Window window, final RelCollation inputCollation)
+  {
+    // The operators need column names. Use the positions of the columns, because the result refers to these.
+    final RowSignature.Builder signatureBuilder = RowSignature.builder();
+    for (int i = 0; i < window.getInput().getRowType().getFieldCount(); i++) {
+      signatureBuilder.add(String.valueOf(i), null);
+    }
+    final RowSignature signature = signatureBuilder.build();
+
+    // What the window computes doesn't matter for the order.
+    final List<WindowComputationProcessor> windowGroupProcessors = new ArrayList<>();
+    for (final Window.Group group : window.groups) {
+      windowGroupProcessors.add(new WindowComputationProcessor(new WindowGroup(window, group, signature), null));
+    }
+
+    RelCollation outputCollation = inputCollation;
+    for (final OperatorFactory op : computeWindowOperations(inputCollation, signature, windowGroupProcessors)) {
+      if (op instanceof NaiveSortOperatorFactory) {
+        final List<RelFieldCollation> fieldCollations = new ArrayList<>();
+        for (final ColumnWithDirection column : ((NaiveSortOperatorFactory) op).getSortColumns()) {
+          fieldCollations.add(
+              new RelFieldCollation(
+                  signature.indexOf(column.getColumn()),
+                  column.getDirection() == ColumnWithDirection.Direction.ASC
+                  ? RelFieldCollation.Direction.ASCENDING
+                  : RelFieldCollation.Direction.DESCENDING
+              )
+          );
+        }
+        outputCollation = RelCollations.of(fieldCollations);
+      }
+    }
+    return outputCollation;
+  }
+
+  /**
    * Computes the list of operators that are to be applied in an optimised order
    */
   private static List<OperatorFactory> computeWindowOperations(
-      final PartialDruidQuery partialQuery,
+      @Nullable final RelCollation priorCollation,
       final RowSignature sourceRowSignature,
       List<WindowComputationProcessor> windowGroupProcessors
   )
@@ -256,7 +305,6 @@ public class Windowing
     List<String> priorPartitionColumns = null;
     LinkedHashSet<ColumnWithDirection> priorSortColumns = new LinkedHashSet<>();
 
-    final RelCollation priorCollation = partialQuery.getScan().getTraitSet().getTrait(RelCollationTraitDef.INSTANCE);
     if (priorCollation != null) {
       // Populate initial priorSortColumns using collation of the input to the window operation. Allows us to skip
       // the initial sort operator if the rows were already in the desired order.

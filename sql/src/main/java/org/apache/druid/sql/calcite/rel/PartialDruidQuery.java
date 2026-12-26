@@ -20,6 +20,7 @@
 package org.apache.druid.sql.calcite.rel;
 
 import com.google.common.base.Preconditions;
+import com.google.common.collect.Iterables;
 import it.unimi.dsi.fastutil.ints.Int2IntMap;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import org.apache.calcite.plan.Convention;
@@ -71,6 +72,11 @@ public class PartialDruidQuery
   private final Project sortProject;
   private final Window window;
   private final Project windowProject;
+
+  /**
+   * Whether the rows of {@link #scan} come from a window function, see {@link #isWindowOutput()}.
+   */
+  private final boolean scanIsWindowOutput;
 
   public enum Stage
   {
@@ -148,7 +154,8 @@ public class PartialDruidQuery
       final Sort sort,
       final Project sortProject,
       final Window window,
-      final Project windowProject
+      final Project windowProject,
+      final boolean scanIsWindowOutput
   )
   {
     this.builderSupplier = Preconditions.checkNotNull(builderSupplier, "builderSupplier");
@@ -162,15 +169,34 @@ public class PartialDruidQuery
     this.sortProject = sortProject;
     this.window = window;
     this.windowProject = windowProject;
+    this.scanIsWindowOutput = scanIsWindowOutput;
   }
 
   public static PartialDruidQuery create(final RelNode inputRel)
+  {
+    return create(inputRel, false);
+  }
+
+  private static PartialDruidQuery create(final RelNode inputRel, final boolean scanIsWindowOutput)
   {
     final Supplier<RelBuilder> builderSupplier = () -> RelFactories.LOGICAL_BUILDER.create(
         inputRel.getCluster(),
         inputRel.getTable() != null ? inputRel.getTable().getRelOptSchema() : null
     );
-    return new PartialDruidQuery(builderSupplier, inputRel, null, null, null, null, null, null, null, null, null);
+    return new PartialDruidQuery(
+        builderSupplier,
+        inputRel,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        scanIsWindowOutput
+    );
   }
 
   public static PartialDruidQuery createOuterQuery(final PartialDruidQuery inputQuery, PlannerContext plannerContext)
@@ -180,7 +206,8 @@ public class PartialDruidQuery
         inputRel.copy(
             inputQuery.getTraitSet(inputRel.getConvention(), plannerContext),
             inputRel.getInputs()
-        )
+        ),
+        inputQuery.isWindowOutput()
     );
   }
 
@@ -248,7 +275,8 @@ public class PartialDruidQuery
         sort,
         sortProject,
         window,
-        windowProject
+        windowProject,
+        scanIsWindowOutput
     );
   }
 
@@ -275,7 +303,8 @@ public class PartialDruidQuery
         sort,
         sortProject,
         window,
-        windowProject
+        windowProject,
+        scanIsWindowOutput
     );
   }
 
@@ -314,7 +343,8 @@ public class PartialDruidQuery
         sort,
         sortProject,
         window,
-        windowProject
+        windowProject,
+        scanIsWindowOutput
     );
   }
 
@@ -332,7 +362,8 @@ public class PartialDruidQuery
         sort,
         sortProject,
         window,
-        windowProject
+        windowProject,
+        scanIsWindowOutput
     );
   }
 
@@ -350,7 +381,8 @@ public class PartialDruidQuery
         sort,
         sortProject,
         window,
-        windowProject
+        windowProject,
+        scanIsWindowOutput
     );
   }
 
@@ -368,7 +400,8 @@ public class PartialDruidQuery
         sort,
         sortProject,
         window,
-        windowProject
+        windowProject,
+        scanIsWindowOutput
     );
   }
 
@@ -386,7 +419,8 @@ public class PartialDruidQuery
         newSort,
         sortProject,
         window,
-        windowProject
+        windowProject,
+        scanIsWindowOutput
     );
   }
 
@@ -404,7 +438,8 @@ public class PartialDruidQuery
         sort,
         newSortProject,
         window,
-        windowProject
+        windowProject,
+        scanIsWindowOutput
     );
   }
 
@@ -422,7 +457,8 @@ public class PartialDruidQuery
         sort,
         sortProject,
         newWindow,
-        windowProject
+        windowProject,
+        scanIsWindowOutput
     );
   }
 
@@ -440,7 +476,8 @@ public class PartialDruidQuery
         sort,
         sortProject,
         window,
-        newWindowProject
+        newWindowProject,
+        scanIsWindowOutput
     );
   }
 
@@ -456,11 +493,17 @@ public class PartialDruidQuery
    * {@link Stage#AGGREGATE} or {@link Stage#AGGREGATE_PROJECT} (to represent the fact that Druid sorts by grouping
    * keys when grouping).
    *
+   * If the rows come from a window function, the collation is the one from {@link #computeWindowOutputCollation}.
+   *
    * @param convention convention to include in the returned array
    */
   public RelTraitSet getTraitSet(final Convention convention, final PlannerContext plannerContext)
   {
     final RelTraitSet leafRelTraits = leafRel().getTraitSet();
+
+    if (isWindowOutput()) {
+      return leafRelTraits.plus(convention).plus(computeWindowOutputCollation(plannerContext));
+    }
 
     final Stage currentStage = stage();
 
@@ -512,6 +555,65 @@ public class PartialDruidQuery
       default:
         return leafRelTraits.plus(convention);
     }
+  }
+
+  /**
+   * Whether the rows come from a window function, possibly through filters and projections.
+   */
+  private boolean isWindowOutput()
+  {
+    switch (stage()) {
+      case WINDOW:
+      case WINDOW_PROJECT:
+        return true;
+      case SCAN:
+      case WHERE_FILTER:
+      case SELECT_PROJECT:
+        return scanIsWindowOutput;
+      default:
+        return false;
+    }
+  }
+
+  /**
+   * Returns the order that the rows really have if {@link #isWindowOutput()}.
+   *
+   * The traits of {@link #leafRel()} can't tell it: Calcite assumes that a window function keeps the order of its input.
+   * But Druid sorts the rows again if the window function needs another order, and MSQ shuffles them.
+   */
+  private RelCollation computeWindowOutputCollation(final PlannerContext plannerContext)
+  {
+    if (!plannerContext.featureAvailable(EngineFeature.WINDOW_KEEPS_ORDER)) {
+      return RelCollations.EMPTY;
+    }
+
+    // Constant rows can have several collations, don't use any of them.
+    final List<RelCollation> scanCollations = scan.getTraitSet().getTraits(RelCollationTraitDef.INSTANCE);
+    RelCollation collation = scanCollations.size() == 1 ? scanCollations.get(0) : RelCollations.EMPTY;
+
+    if (window != null) {
+      collation = Windowing.computeOutputCollation(window, collation);
+    }
+
+    // A filter keeps the order.
+    // After a projection, the rows are only sorted by the columns before the first one that it doesn't return.
+    final Project project = window == null ? selectProject : windowProject;
+    if (project != null) {
+      final List<RelFieldCollation> fieldCollations = new ArrayList<>();
+      for (final RelFieldCollation fieldCollation : collation.getFieldCollations()) {
+        final int position = Iterables.indexOf(
+            project.getProjects(),
+            expr -> expr instanceof RexInputRef && ((RexInputRef) expr).getIndex() == fieldCollation.getFieldIndex()
+        );
+        if (position < 0) {
+          break;
+        }
+        fieldCollations.add(fieldCollation.withFieldIndex(position));
+      }
+      collation = RelCollations.of(fieldCollations);
+    }
+
+    return collation;
   }
 
   public DruidQuery build(
@@ -716,7 +818,8 @@ public class PartialDruidQuery
            && Objects.equals(sort, that.sort)
            && Objects.equals(sortProject, that.sortProject)
            && Objects.equals(window, that.window)
-           && Objects.equals(windowProject, that.windowProject);
+           && Objects.equals(windowProject, that.windowProject)
+           && scanIsWindowOutput == that.scanIsWindowOutput;
   }
 
   @Override
@@ -733,7 +836,8 @@ public class PartialDruidQuery
         sort,
         sortProject,
         window,
-        windowProject
+        windowProject,
+        scanIsWindowOutput
     );
   }
 
@@ -751,6 +855,7 @@ public class PartialDruidQuery
            ", sortProject=" + sortProject +
            ", window=" + window +
            ", windowProject=" + windowProject +
+           ", scanIsWindowOutput=" + scanIsWindowOutput +
            '}';
   }
 }
