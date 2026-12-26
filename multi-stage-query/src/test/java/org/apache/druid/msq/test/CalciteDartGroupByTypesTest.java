@@ -72,7 +72,10 @@ public class CalciteDartGroupByTypesTest extends BaseCalciteQueryTest
   {
     testQuery(
         plannerStrategy,
-        "SELECT dim2, ARRAY_AGG(f1 / 3), ARRAY_AGG(DISTINCT f1) FROM numfoo GROUP BY dim2",
+        """
+            SELECT dim2, ARRAY_AGG(f1 / 3), ARRAY_AGG(DISTINCT f1)
+            FROM numfoo
+            GROUP BY dim2""",
         List.of(
             new Object[]{null, "[0.033333333830038704,null]", "[null,0.10000000149011612]"},
             new Object[]{"", "[0.0]", "[0.0]"},
@@ -88,7 +91,13 @@ public class CalciteDartGroupByTypesTest extends BaseCalciteQueryTest
   {
     testQuery(
         plannerStrategy,
-        "SELECT ARRAY_AGG(f1 / 3), dim2 || 'x' FROM numfoo GROUP BY dim2 HAVING COUNT(*) > 1 ORDER BY dim2 DESC LIMIT 2",
+        """
+            SELECT ARRAY_AGG(f1 / 3), dim2 || 'x'
+            FROM numfoo
+            GROUP BY dim2
+            HAVING COUNT(*) > 1
+            ORDER BY dim2 DESC
+            LIMIT 2""",
         List.of(
             new Object[]{"[0.3333333333333333,null]", "ax"},
             new Object[]{"[0.033333333830038704,null]", null}
@@ -105,8 +114,11 @@ public class CalciteDartGroupByTypesTest extends BaseCalciteQueryTest
   {
     testQuery(
         plannerStrategy,
-        "SELECT dim2, COUNT(*) FROM numfoo GROUP BY dim2\n"
-        + "HAVING ARRAY_OFFSET(ARRAY_AGG(f1 / 3), 0) = CAST(1 AS DOUBLE) / 3",
+        """
+            SELECT dim2, COUNT(*)
+            FROM numfoo
+            GROUP BY dim2
+            HAVING ARRAY_OFFSET(ARRAY_AGG(f1 / 3), 0) = CAST(1 AS DOUBLE) / 3""",
         List.<Object[]>of(new Object[]{"a", 2L})
     );
   }
@@ -117,7 +129,9 @@ public class CalciteDartGroupByTypesTest extends BaseCalciteQueryTest
   {
     testQuery(
         plannerStrategy,
-        "SELECT ARRAY_CONCAT_AGG(a) FROM (SELECT dim2, ARRAY_AGG(f1 / 3) AS a FROM numfoo GROUP BY dim2)",
+        """
+            SELECT ARRAY_CONCAT_AGG(a)
+            FROM (SELECT dim2, ARRAY_AGG(f1 / 3) AS a FROM numfoo GROUP BY dim2)""",
         List.<Object[]>of(new Object[]{"[0.033333333830038704,null,0.0,0.3333333333333333,null,null]"})
     );
   }
@@ -131,7 +145,10 @@ public class CalciteDartGroupByTypesTest extends BaseCalciteQueryTest
   {
     testQuery(
         plannerStrategy,
-        "SELECT a, COUNT(*) FROM (SELECT dim2, ARRAY_AGG(DISTINCT f1 / 3) AS a FROM numfoo GROUP BY dim2) GROUP BY a",
+        """
+            SELECT a, COUNT(*)
+            FROM (SELECT dim2, ARRAY_AGG(DISTINCT f1 / 3) AS a FROM numfoo GROUP BY dim2)
+            GROUP BY a""",
         List.of(
             new Object[]{"[null]", 1L},
             new Object[]{"[null,0.033333335]", 1L},
@@ -151,10 +168,19 @@ public class CalciteDartGroupByTypesTest extends BaseCalciteQueryTest
   {
     testQuery(
         PlannerStrategy.DECOUPLED,
-        "SELECT x.dim2, y.dim1 FROM (\n"
-        + "  SELECT dim2, ARRAY_AGG(DISTINCT f1 / 3) AS a FROM numfoo WHERE f1 IS NOT NULL GROUP BY dim2\n"
-        + "  HAVING ARRAY_OFFSET(ARRAY_AGG(DISTINCT f1 / 3), 0) = CAST(1 AS DOUBLE) / 3\n"
-        + ") x JOIN (SELECT dim1, ARRAY[f1 / 3] AS a FROM numfoo) y ON x.a = y.a",
+        """
+            SELECT x.dim2, y.dim1
+            FROM (
+              SELECT
+                dim2,
+                ARRAY_AGG(DISTINCT f1 / 3) AS a
+              FROM numfoo
+              WHERE f1 IS NOT NULL
+              GROUP BY dim2
+              HAVING ARRAY_OFFSET(ARRAY_AGG(DISTINCT f1 / 3), 0) = CAST(1 AS DOUBLE) / 3
+            ) x
+            JOIN (SELECT dim1, ARRAY[f1 / 3] AS a FROM numfoo) y
+            ON x.a = y.a""",
         List.<Object[]>of(new Object[]{"a", ""})
     );
   }
@@ -165,7 +191,10 @@ public class CalciteDartGroupByTypesTest extends BaseCalciteQueryTest
   {
     testQuery(
         plannerStrategy,
-        "SELECT dim2, DS_TUPLE_DOUBLES(dim1, m1), DS_HLL(dim1) FROM numfoo GROUP BY dim2",
+        """
+            SELECT dim2, DS_TUPLE_DOUBLES(dim1, m1), DS_HLL(dim1)
+            FROM numfoo
+            GROUP BY dim2""",
         List.of(
             new Object[]{null, "2.0", "2"},
             new Object[]{"", "1.0", "1"},
@@ -181,7 +210,13 @@ public class CalciteDartGroupByTypesTest extends BaseCalciteQueryTest
   {
     testQuery(
         plannerStrategy,
-        "SELECT DS_HLL(dim1), dim2 || 'x' FROM numfoo GROUP BY dim2 HAVING COUNT(*) > 1 ORDER BY dim2 DESC LIMIT 2",
+        """
+            SELECT DS_HLL(dim1), dim2 || 'x'
+            FROM numfoo
+            GROUP BY dim2
+            HAVING COUNT(*) > 1
+            ORDER BY dim2 DESC
+            LIMIT 2""",
         List.of(
             new Object[]{"1", "ax"},
             new Object[]{"2", null}

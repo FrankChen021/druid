@@ -2716,7 +2716,15 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   {
     cannotVectorize();
     testQuery(
-        "SELECT ARRAY_AGG(l1), ARRAY_AGG(DISTINCT l1), ARRAY_AGG(dbl1), ARRAY_AGG(DISTINCT dbl1), ARRAY_AGG(f1), ARRAY_AGG(DISTINCT f1) FROM numfoo",
+        """
+            SELECT
+              ARRAY_AGG(l1),
+              ARRAY_AGG(DISTINCT l1),
+              ARRAY_AGG(dbl1),
+              ARRAY_AGG(DISTINCT dbl1),
+              ARRAY_AGG(f1),
+              ARRAY_AGG(DISTINCT f1)
+            FROM numfoo""",
         ImmutableList.of(
             Druids.newTimeseriesQueryBuilder()
                   .dataSource(CalciteTests.DATASOURCE3)
