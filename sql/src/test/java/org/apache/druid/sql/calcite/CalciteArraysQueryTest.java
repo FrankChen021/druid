@@ -4086,7 +4086,6 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported(Modes.DD_UNNEST_RESULT_MISMATCH)
   @Test
   public void testUnnest()
   {
@@ -4468,7 +4467,6 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported(Modes.DD_UNNEST_RESULT_MISMATCH)
   @Test
   public void testUnnestTwice()
   {
@@ -5025,7 +5023,6 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported(Modes.DD_UNNEST_RESULT_MISMATCH)
   @Test
   public void testUnnestWithGroupBy()
   {
@@ -5088,7 +5085,6 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported(Modes.DD_UNNEST_RESULT_MISMATCH)
   @Test
   public void testUnnestWithGroupByOrderBy()
   {
@@ -5132,7 +5128,6 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported(Modes.DD_UNNEST_RESULT_MISMATCH)
   @Test
   public void testUnnestWithGroupByOrderByWithLimit()
   {
@@ -5226,7 +5221,6 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported(Modes.DD_UNNEST_RESULT_MISMATCH)
   @Test
   public void testUnnestFirstQueryOnSelect()
   {
@@ -5624,7 +5618,6 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported(Modes.DD_UNNEST_RESULT_MISMATCH)
   @Test
   public void testUnnestWithInFilters()
   {
@@ -5742,7 +5735,6 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported(Modes.DD_UNNEST_RESULT_MISMATCH)
   @DecoupledTestConfig(ignoreExpectedQueriesReason = IgnoreQueriesReason.UNNEST_EXTRA_SCANQUERY)
   @Test
   public void testUnnestWithJoinOnTheLeft()
@@ -5851,7 +5843,6 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported(Modes.DD_UNNEST_RESULT_MISMATCH)
   @Test
   public void testUnnestWithSQLFunctionOnUnnestedColumn()
   {
@@ -6381,7 +6372,6 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported(Modes.DD_UNNEST_RESULT_MISMATCH)
   @Test
   public void testUnnestWithCountOnColumn()
   {
@@ -7621,7 +7611,84 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
-  @NotYetSupported(Modes.DD_UNNEST_RESULT_MISMATCH)
+  @Test
+  public void testUnnestMultiValueColumnProjectedAsArray()
+  {
+    skipVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, u
+                FROM (
+                  SELECT
+                    dim1,
+                    MV_TO_ARRAY(dim3) AS a
+                  FROM foo
+                )
+                CROSS JOIN UNNEST(a) AS t(u)"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", "a"},
+                new Object[]{"", "b"},
+                new Object[]{"10.1", "b"},
+                new Object[]{"10.1", "c"},
+                new Object[]{"2", "d"},
+                new Object[]{"1", ""},
+                new Object[]{"def", null},
+                new Object[]{"abc", null}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testUnnestMultiValueColumnFilteredOnNull()
+  {
+    skipVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, u
+                FROM foo
+                CROSS JOIN UNNEST(MV_TO_ARRAY(dim3)) AS t(u)
+                WHERE u IS NULL"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"def", null},
+                new Object[]{"abc", null}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testUnnestMultiValueColumnAggregatedAsNumber()
+  {
+    skipVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT u
+                FROM foo
+                CROSS JOIN UNNEST(MV_TO_ARRAY(dim3)) AS t(u)
+                GROUP BY u
+                ORDER BY EARLIEST(CAST(u AS BIGINT)), u"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null},
+                new Object[]{""},
+                new Object[]{"a"},
+                new Object[]{"b"},
+                new Object[]{"c"},
+                new Object[]{"d"}
+            )
+        )
+        .run();
+  }
+
   @Test
   public void testMvToArrayUnnest()
   {
@@ -7636,6 +7703,28 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                 new Object[]{"[]", "[]", null, null},
                 new Object[]{"[null]", "[null]", null, null},
                 new Object[]{"null", null, null, null}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testMvToArrayUnnestPreservesNullWithoutDictionaryEncoding()
+  {
+    // The first UNNEST creates inline STRING rows without a dictionary. The second UNNEST
+    // uses the value-selector cursor, which previously dropped the middle NULL.
+    skipVectorize();
+    testBuilder()
+        .sql("""
+            SELECT val
+            FROM UNNEST(ARRAY['a', NULL, 'b']) AS t(mv)
+            CROSS JOIN UNNEST(MV_TO_ARRAY(t.mv)) AS u(val)
+            """)
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"a"},
+                new Object[]{null},
+                new Object[]{"b"}
             )
         )
         .run();

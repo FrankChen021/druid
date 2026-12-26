@@ -33,56 +33,6 @@ public class DecoupledPlanningCalciteArraysQueryTest extends CalciteArraysQueryT
   @RegisterExtension
   DecoupledExtension decoupledExtension = new DecoupledExtension(this);
 
-  @Test
-  public void testUnnestMultiValueColumnProjectedAsArray()
-  {
-    testBuilder()
-        .sql(
-            """
-                SELECT dim1, u
-                FROM (
-                  SELECT
-                    dim1,
-                    MV_TO_ARRAY(dim3) AS a
-                  FROM foo
-                )
-                CROSS JOIN UNNEST(a) AS t(u)"""
-        )
-        .expectedResults(
-            ImmutableList.of(
-                new Object[]{"", "a"},
-                new Object[]{"", "b"},
-                new Object[]{"10.1", "b"},
-                new Object[]{"10.1", "c"},
-                new Object[]{"2", "d"},
-                new Object[]{"1", ""},
-                new Object[]{"def", null},
-                new Object[]{"abc", null}
-            )
-        )
-        .run();
-  }
-
-  @Test
-  public void testUnnestMultiValueColumnFilteredOnNull()
-  {
-    testBuilder()
-        .sql(
-            """
-                SELECT dim1, u
-                FROM foo
-                CROSS JOIN UNNEST(MV_TO_ARRAY(dim3)) AS t(u)
-                WHERE u IS NULL"""
-        )
-        .expectedResults(
-            ImmutableList.of(
-                new Object[]{"def", null},
-                new Object[]{"abc", null}
-            )
-        )
-        .run();
-  }
-
   @Override
   protected QueryTestBuilder testBuilder()
   {
