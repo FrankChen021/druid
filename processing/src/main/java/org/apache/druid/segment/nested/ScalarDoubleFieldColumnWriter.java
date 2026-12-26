@@ -26,7 +26,6 @@ import org.apache.druid.segment.data.CompressionFactory;
 import org.apache.druid.segment.file.SegmentFileBuilder;
 import org.apache.druid.segment.writeout.SegmentWriteOutMedium;
 
-import javax.annotation.Nullable;
 import java.io.IOException;
 import java.nio.ByteOrder;
 import java.nio.channels.WritableByteChannel;
@@ -59,8 +58,9 @@ public final class ScalarDoubleFieldColumnWriter extends GlobalDictionaryEncoded
   }
 
   @Override
-  void writeValue(@Nullable Double value) throws IOException
+  void writeValue(int globalId) throws IOException
   {
+    final Double value = (Double) globalDictionaryIdLookup.getDictionaryValue(globalId);
     if (value == null) {
       doublesSerializer.add(0.0);
     } else {
@@ -78,9 +78,16 @@ public final class ScalarDoubleFieldColumnWriter extends GlobalDictionaryEncoded
         StringUtils.format("%s.double_column", fieldName),
         ByteOrder.nativeOrder(),
         columnFormatSpec.getDoubleColumnCompression(),
-        fieldResourceCloser
+        medium.getCloser()
     );
     doublesSerializer.open();
+  }
+
+  @Override
+  void releaseColumnSerializer()
+  {
+    super.releaseColumnSerializer();
+    doublesSerializer = null;
   }
 
   @Override

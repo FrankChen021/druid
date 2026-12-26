@@ -24,6 +24,8 @@ import org.apache.druid.java.util.common.io.Closer;
 import org.apache.druid.query.aggregation.AggregateCombiner;
 import org.apache.druid.query.aggregation.AggregatorFactory;
 import org.apache.druid.segment.column.ColumnHolder;
+import org.apache.druid.segment.nested.NestedRowWriter;
+import org.apache.druid.segment.nested.StructuredData;
 
 import javax.annotation.Nullable;
 import java.io.IOException;
@@ -281,6 +283,37 @@ class ColumnwiseRowMerger
     {
       super.finish();
       merger.writeIndexes(rowNumConversions);
+    }
+  }
+
+  /**
+   * Writes a part of a column with nested data, see {@link AutoTypeColumnMerger#splitNestedRows}.
+   */
+  class NestedDataWriter extends ColumnWriter
+  {
+    private final String dimension;
+    private final NestedRowWriter rowWriter;
+
+    NestedDataWriter(String dimension, NestedRowWriter rowWriter)
+    {
+      this.dimension = dimension;
+      this.rowWriter = rowWriter;
+    }
+
+    @Override
+    void open(Closer closer)
+    {
+      reader = new ColumnReader(dimension, dimensionNames, closer);
+    }
+
+    @Override
+    void writeBlock() throws IOException
+    {
+      for (int i = 0; i < ROWS_PER_BLOCK && reader.moveToNext(); i++) {
+        if (!reader.isRolledUp()) {
+          rowWriter.addRow(StructuredData.wrap(reader.getSelector().getObject()));
+        }
+      }
     }
   }
 

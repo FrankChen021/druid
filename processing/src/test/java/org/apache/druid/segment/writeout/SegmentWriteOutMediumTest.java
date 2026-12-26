@@ -29,12 +29,17 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedClass;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.io.BufferedInputStream;
+import java.io.DataInputStream;
+import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.ClosedByInterruptException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.WritableByteChannel;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 @ParameterizedClass
@@ -56,6 +61,7 @@ public class SegmentWriteOutMediumTest
   public TemporaryFolderExtension temporaryFolder = TemporaryFolderExtension.testCaseScoped();
 
   private SegmentWriteOutMediumFactory factory;
+  private File directory;
   private SegmentWriteOutMedium medium;
 
   public SegmentWriteOutMediumTest(SegmentWriteOutMediumFactory factory)
@@ -66,7 +72,8 @@ public class SegmentWriteOutMediumTest
   @BeforeEach
   public void setup() throws IOException
   {
-    this.medium = factory.makeSegmentWriteOutMedium(temporaryFolder.newFolder());
+    this.directory = temporaryFolder.newFolder();
+    this.medium = factory.makeSegmentWriteOutMedium(directory);
   }
 
   @Test
@@ -120,6 +127,65 @@ public class SegmentWriteOutMediumTest
   }
 
   @Test
+  public void testChildrenAreIndependent() throws IOException
+  {
+    final SegmentWriteOutMedium child1 = medium.makeChildWriteOutMedium();
+    final SegmentWriteOutMedium child2 = medium.makeChildWriteOutMedium();
+    final SegmentWriteOutMedium grandchild = child2.makeChildWriteOutMedium();
+    final List<WriteOutBytes> closed = List.of(writeData(child1, 1), writeData(child1, 2));
+    final List<WriteOutBytes> open = new ArrayList<>(List.of(writeData(child2, 1), writeData(grandchild, 2)));
+
+    child1.close();
+    closed.forEach(bytes -> Assertions.assertFalse(bytes.isOpen()));
+
+    // The others can still be read and written, and new ones can be made.
+    open.add(writeData(child2, 3));
+    open.add(writeData(grandchild, 4));
+    open.add(writeData(medium, 5));
+    open.add(writeData(medium.makeChildWriteOutMedium(), 6));
+    for (int i = 0; i < open.size(); i++) {
+      assertData(open.get(i), i + 1);
+    }
+
+    grandchild.close();
+    assertData(open.get(0), 1);
+    assertData(open.get(2), 3);
+
+    medium.close();
+    open.forEach(bytes -> Assertions.assertFalse(bytes.isOpen()));
+    Assertions.assertArrayEquals(new String[0], directory.list());
+  }
+
+  @Test
+  public void testCloseForWrite() throws IOException
+  {
+    final List<WriteOutBytes> finished = new ArrayList<>();
+    for (int i = 0; i < 3; i++) {
+      final WriteOutBytes bytes = writeData(medium, i);
+      bytes.closeForWrite();
+      finished.add(bytes);
+    }
+    final WriteOutBytes small = medium.makeWriteOutBytes();
+    small.writeInt(5);
+    small.closeForWrite();
+    final WriteOutBytes empty = medium.makeWriteOutBytes();
+    empty.closeForWrite();
+
+    for (int i = 0; i < 3; i++) {
+      assertData(finished.get(i), i);
+      final WriteOutBytes copy = medium.makeWriteOutBytes();
+      finished.get(i).writeTo(copy);
+      assertData(copy, i);
+    }
+    Assertions.assertEquals(Integer.BYTES, small.size());
+    Assertions.assertArrayEquals(new byte[]{0, 0, 0, 5}, small.asInputStream().readAllBytes());
+    Assertions.assertEquals(0, empty.size());
+
+    medium.close();
+    Assertions.assertArrayEquals(new String[0], directory.list());
+  }
+
+  @Test
   public void testFailureOfWriteTo() throws IOException
   {
     final WriteOutBytes bytes = writeData(medium, 1);
@@ -153,6 +219,14 @@ public class SegmentWriteOutMediumTest
     finally {
       Thread.interrupted();
     }
+  }
+
+  @Test
+  public void testIsInMemory() throws IOException
+  {
+    writeData(medium, 1);
+    Assertions.assertEquals(directory.list().length == 0, medium.isInMemory());
+    Assertions.assertEquals(medium.isInMemory(), medium.makeChildWriteOutMedium().isInMemory());
   }
 
   private interface Writer
@@ -193,6 +267,17 @@ public class SegmentWriteOutMediumTest
       bytes.writeInt(value + i);
     }
     return bytes;
+  }
+
+  private static void assertData(WriteOutBytes bytes, int value) throws IOException
+  {
+    Assertions.assertTrue(bytes.isOpen());
+    Assertions.assertEquals(50_000 * Integer.BYTES, bytes.size());
+    try (DataInputStream in = new DataInputStream(new BufferedInputStream(bytes.asInputStream()))) {
+      for (int i = 0; i < 50_000; i++) {
+        Assertions.assertEquals(value + i, in.readInt());
+      }
+    }
   }
 
   @Test

@@ -40,6 +40,15 @@ public final class LegacyTmpFileSegmentWriteOutMedium implements SegmentWriteOut
     this.dir = tmpOutputFilesDir;
   }
 
+  /**
+   * A child uses the directory of its parent, but only deletes its own files when it is closed.
+   * This way other threads can use other children in the meantime.
+   */
+  private LegacyTmpFileSegmentWriteOutMedium(LegacyTmpFileSegmentWriteOutMedium parent)
+  {
+    this.dir = parent.dir;
+  }
+
   @Override
   public WriteOutBytes makeWriteOutBytes() throws IOException
   {
@@ -55,9 +64,9 @@ public final class LegacyTmpFileSegmentWriteOutMedium implements SegmentWriteOut
   }
 
   @Override
-  public SegmentWriteOutMedium makeChildWriteOutMedium() throws IOException
+  public SegmentWriteOutMedium makeChildWriteOutMedium()
   {
-    LegacyTmpFileSegmentWriteOutMedium tmpFileSegmentWriteOutMedium = new LegacyTmpFileSegmentWriteOutMedium(dir);
+    LegacyTmpFileSegmentWriteOutMedium tmpFileSegmentWriteOutMedium = new LegacyTmpFileSegmentWriteOutMedium(this);
     closer.register(tmpFileSegmentWriteOutMedium);
     return tmpFileSegmentWriteOutMedium;
   }

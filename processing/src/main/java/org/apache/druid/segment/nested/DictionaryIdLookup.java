@@ -19,6 +19,7 @@
 
 package org.apache.druid.segment.nested;
 
+import com.google.common.base.Supplier;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.java.util.common.FileUtils;
 import org.apache.druid.java.util.common.StringUtils;
@@ -54,6 +55,7 @@ public final class DictionaryIdLookup implements Closeable
   private final DictionaryWriter<String> stringDictionaryWriter;
   private File stringDictionaryFile = null;
   private SegmentFileMapper stringBufferMapper = null;
+  private Supplier<? extends Indexed<ByteBuffer>> stringDictionarySupplier = null;
   private Indexed<ByteBuffer> stringDictionary = null;
 
   @Nullable
@@ -72,6 +74,7 @@ public final class DictionaryIdLookup implements Closeable
   private final DictionaryWriter<int[]> arrayDictionaryWriter;
   private File arrayDictionaryFile = null;
   private SegmentFileMapper arrayBufferMapper = null;
+  private Supplier<FrontCodedIntArrayIndexed> arrayDictionarySupplier = null;
   private FrontCodedIntArrayIndexed arrayDictionary = null;
   private final Closer closer = Closer.create();
 
@@ -90,6 +93,35 @@ public final class DictionaryIdLookup implements Closeable
     this.longDictionaryWriter = longDictionaryWriter;
     this.doubleDictionaryWriter = doubleDictionaryWriter;
     this.arrayDictionaryWriter = arrayDictionaryWriter;
+  }
+
+  private DictionaryIdLookup(DictionaryIdLookup other)
+  {
+    this.name = other.name;
+    this.tempBasePath = other.tempBasePath;
+    this.stringDictionaryWriter = other.stringDictionaryWriter;
+    this.longDictionaryWriter = other.longDictionaryWriter;
+    this.doubleDictionaryWriter = other.doubleDictionaryWriter;
+    this.arrayDictionaryWriter = other.arrayDictionaryWriter;
+    // the dictionaries of longs and doubles are thread-safe, the others are not
+    this.stringDictionary = other.stringDictionarySupplier.get();
+    this.longDictionary = other.longDictionary;
+    this.doubleDictionary = other.doubleDictionary;
+    this.arrayDictionary = other.arrayDictionarySupplier == null ? null : other.arrayDictionarySupplier.get();
+  }
+
+  /**
+   * Returns another lookup for the same dictionaries, which can be used by a different thread at the same time.
+   * All dictionaries must be complete. Their files are still closed by {@link #close()} of this lookup,
+   * so the other one can't be used after that, and doesn't need to be closed.
+   */
+  public DictionaryIdLookup makeView()
+  {
+    ensureStringDictionaryLoaded();
+    ensureLongDictionaryLoaded();
+    ensureDoubleDictionaryLoaded();
+    ensureArrayDictionaryLoaded();
+    return new DictionaryIdLookup(this);
   }
 
   public int[] getArrayValue(int id)
@@ -216,11 +248,12 @@ public final class DictionaryIdLookup implements Closeable
 
       try {
         final ByteBuffer stringBuffer = stringBufferMapper.mapFile(fileName);
-        stringDictionary = StringEncodingStrategies.getStringDictionarySupplier(
+        stringDictionarySupplier = StringEncodingStrategies.getStringDictionarySupplier(
             stringBufferMapper,
             stringBuffer,
             ByteOrder.nativeOrder()
-        ).get();
+        );
+        stringDictionary = stringDictionarySupplier.get();
       }
       catch (IOException e) {
         throw new RuntimeException(e);
@@ -283,7 +316,8 @@ public final class DictionaryIdLookup implements Closeable
       );
       try {
         final ByteBuffer buffer = arrayBufferMapper.mapFile(fileName);
-        arrayDictionary = FrontCodedIntArrayIndexed.read(buffer, ByteOrder.nativeOrder()).get();
+        arrayDictionarySupplier = FrontCodedIntArrayIndexed.read(buffer, ByteOrder.nativeOrder());
+        arrayDictionary = arrayDictionarySupplier.get();
       }
       catch (IOException e) {
         throw new RuntimeException(e);

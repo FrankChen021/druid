@@ -34,11 +34,13 @@ import org.apache.druid.segment.data.FrontCodedIntArrayIndexedWriter;
 import org.apache.druid.segment.data.Indexed;
 import org.apache.druid.segment.nested.DictionaryIdLookup;
 import org.apache.druid.segment.nested.FieldTypeInfo;
+import org.apache.druid.segment.nested.GlobalDictionaryEncodedFieldColumnWriter;
 import org.apache.druid.segment.nested.NestedCommonFormatColumn;
 import org.apache.druid.segment.nested.NestedCommonFormatColumnFormatSpec;
 import org.apache.druid.segment.nested.NestedCommonFormatColumnSerializer;
 import org.apache.druid.segment.nested.NestedDataColumnSerializer;
 import org.apache.druid.segment.nested.NestedPathFinder;
+import org.apache.druid.segment.nested.NestedRowWriter;
 import org.apache.druid.segment.nested.ScalarDoubleColumnSerializer;
 import org.apache.druid.segment.nested.ScalarLongColumnSerializer;
 import org.apache.druid.segment.nested.ScalarStringColumnSerializer;
@@ -53,6 +55,8 @@ import java.io.IOException;
 import java.nio.ByteOrder;
 import java.nio.IntBuffer;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.Iterator;
 import java.util.List;
@@ -427,6 +431,24 @@ public class AutoTypeColumnMerger implements DimensionMergerV9
     return ColumnType.NESTED_DATA.equals(logicalType);
   }
 
+  /**
+   * Splits what {@link #processMergedRow} does for a column with nested fields into at most the given number of parts,
+   * but at least one for the data itself and one for the fields.
+   * Different threads can use different parts at the same time. Every part needs all rows.
+   */
+  List<NestedRowWriter> splitNestedRows(int maxParts)
+  {
+    return ((NestedDataColumnSerializer) serializer).split(Math.max(1, maxParts - 1));
+  }
+
+  /**
+   * The writers of the nested fields. After the last row, different threads can finish them at the same time.
+   */
+  Collection<GlobalDictionaryEncodedFieldColumnWriter<?>> getNestedFieldWriters()
+  {
+    return hasNestedFields() ? ((NestedDataColumnSerializer) serializer).getFieldWriters() : Collections.emptyList();
+  }
+
   protected DictionaryIdLookup getIdLookup()
   {
     return serializer.getDictionaryIdLookup();
@@ -491,9 +513,7 @@ public class AutoTypeColumnMerger implements DimensionMergerV9
           segmentWriteOutMedium,
           closer
       );
-      // need to set dictionaries before can open field writers, it is harmless that it is set again later
-      nestedSerializer.setDictionaryIdLookup(autoParent.getIdLookup());
-      nestedSerializer.setFieldsAndOpenWriters((NestedDataColumnSerializer) autoParent.serializer);
+      nestedSerializer.setFields((NestedDataColumnSerializer) autoParent.serializer);
       serializer = nestedSerializer;
     }
 

@@ -19,6 +19,7 @@
 
 package org.apache.druid.segment.nested;
 
+import org.apache.druid.java.util.common.concurrent.Execs;
 import org.apache.druid.segment.AutoTypeColumnMerger;
 import org.apache.druid.segment.column.StringEncodingStrategies;
 import org.apache.druid.segment.column.StringEncodingStrategy;
@@ -26,6 +27,7 @@ import org.apache.druid.segment.column.TypeStrategies;
 import org.apache.druid.segment.data.DictionaryWriter;
 import org.apache.druid.segment.data.FixedIndexedWriter;
 import org.apache.druid.segment.data.FrontCodedIntArrayIndexedWriter;
+import org.apache.druid.segment.writeout.OnHeapMemorySegmentWriteOutMedium;
 import org.apache.druid.segment.writeout.SegmentWriteOutMedium;
 import org.apache.druid.segment.writeout.TmpFileSegmentWriteOutMediumFactory;
 import org.apache.druid.testing.InitializedNullHandlingTest;
@@ -33,13 +35,22 @@ import org.apache.druid.testing.TemporaryFolderExtension;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.File;
 import java.io.IOException;
 import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
 
 public class DictionaryIdLookupTest extends InitializedNullHandlingTest
 {
+  private static final int NUM_VALUES = 1000;
+
   @RegisterExtension
   public final TemporaryFolderExtension temporaryFolder = TemporaryFolderExtension.testCaseScoped();
 
@@ -157,5 +168,91 @@ public class DictionaryIdLookupTest extends InitializedNullHandlingTest
     // close it removes all the temp files
     idLookup.close();
     Assertions.assertEquals(0, tempDir.listFiles().length);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testViewsOnDifferentThreads(boolean frontCoded) throws Exception
+  {
+    final ValueDictionary dictionary = new ValueDictionary();
+    dictionary.addStringValue(null);
+    for (int i = 0; i < NUM_VALUES; i++) {
+      dictionary.addStringValue("value" + i);
+      dictionary.addLongValue((long) i);
+      dictionary.addDoubleValue(i + 0.5);
+      dictionary.addLongArray(new Object[]{(long) i, (long) i / 2});
+    }
+    final SortedValueDictionary sortedDictionary = dictionary.getSortedCollector();
+    final File tempDir = temporaryFolder.newFolder("dict");
+    final ExecutorService executor = Execs.multiThreaded(4, "DictionaryIdLookupTest-%d");
+    try (SegmentWriteOutMedium medium = new OnHeapMemorySegmentWriteOutMedium()) {
+      final DictionaryWriter<String> stringWriter = StringEncodingStrategies.getStringDictionaryWriter(
+          frontCoded ? new StringEncodingStrategy.FrontCoded(4, (byte) 1) : new StringEncodingStrategy.Utf8(),
+          medium,
+          "test"
+      );
+      final FixedIndexedWriter<Long> longWriter =
+          new FixedIndexedWriter<>(medium, TypeStrategies.LONG, ByteOrder.nativeOrder(), Long.BYTES, true);
+      final FixedIndexedWriter<Double> doubleWriter =
+          new FixedIndexedWriter<>(medium, TypeStrategies.DOUBLE, ByteOrder.nativeOrder(), Double.BYTES, true);
+      final FrontCodedIntArrayIndexedWriter arrayWriter =
+          new FrontCodedIntArrayIndexedWriter(medium, ByteOrder.nativeOrder(), 4);
+      final DictionaryIdLookup idLookup =
+          new DictionaryIdLookup("test", tempDir, stringWriter, longWriter, doubleWriter, arrayWriter);
+      stringWriter.open();
+      longWriter.open();
+      doubleWriter.open();
+      arrayWriter.open();
+      for (String value : sortedDictionary.getSortedStrings()) {
+        stringWriter.write(value);
+      }
+      for (Long value : sortedDictionary.getSortedLongs()) {
+        longWriter.write(value);
+      }
+      for (Double value : sortedDictionary.getSortedDoubles()) {
+        doubleWriter.write(value);
+      }
+      final Iterable<int[]> sortedArrays = () -> new AutoTypeColumnMerger.ArrayDictionaryMergingIterator(
+          new Iterable[]{sortedDictionary.getSortedArrays()},
+          idLookup
+      );
+      for (int[] value : sortedArrays) {
+        arrayWriter.write(value);
+      }
+
+      final List<Future<?>> futures = new ArrayList<>();
+      for (int i = 0; i < 4; i++) {
+        final DictionaryIdLookup view = idLookup.makeView();
+        final Random random = new Random(i);
+        futures.add(executor.submit(() -> {
+          for (int j = 0; j < 100_000; j++) {
+            assertValuesFound(view, random.nextInt(NUM_VALUES));
+          }
+        }));
+      }
+      for (Future<?> future : futures) {
+        future.get();
+      }
+      // The original can still be used, too.
+      assertValuesFound(idLookup, 7);
+      Assertions.assertEquals(4, tempDir.listFiles().length);
+      idLookup.close();
+      Assertions.assertEquals(0, tempDir.listFiles().length);
+    }
+    finally {
+      executor.shutdownNow();
+    }
+  }
+
+  private static void assertValuesFound(DictionaryIdLookup idLookup, int value)
+  {
+    Assertions.assertEquals("value" + value, idLookup.getDictionaryValue(idLookup.lookupString("value" + value)));
+    final int longId = idLookup.lookupLong((long) value);
+    Assertions.assertEquals((long) value, idLookup.getDictionaryValue(longId));
+    Assertions.assertEquals(value + 0.5, idLookup.getDictionaryValue(idLookup.lookupDouble(value + 0.5)));
+    final int[] array = {longId, idLookup.lookupLong((long) value / 2)};
+    Assertions.assertArrayEquals(array, idLookup.getArrayValue(idLookup.lookupArray(array)));
+    Assertions.assertEquals(0, idLookup.lookupString(null));
+    Assertions.assertNull(idLookup.getDictionaryValue(0));
   }
 }

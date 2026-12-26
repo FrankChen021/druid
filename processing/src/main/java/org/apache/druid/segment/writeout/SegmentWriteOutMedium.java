@@ -45,12 +45,21 @@ public interface SegmentWriteOutMedium extends Closeable
    * independent of this {@link SegmentWriteOutMedium} but otherwise shares the same configuration. This allows callers
    * using a shared {@link SegmentWriteOutMedium} but which control the complete lifecycle of the {@link WriteOutBytes}
    * which they require to free the backing resources when they are finished, rather than waiting until
-   * {@link #close()} is called for this medium.
+   * {@link #close()} is called for this medium. Different threads can use different 'child' mediums at the same time.
    * <p>
    * The 'child' medium will be closed when {@link #close()} is called, if not called explicitly prior to closing this
    * medium.
    */
   SegmentWriteOutMedium makeChildWriteOutMedium() throws IOException;
+
+  /**
+   * Whether everything that is written needs memory until this medium is closed. Then, parts of a segment that are only
+   * copied into it later should not be made earlier than necessary.
+   */
+  default boolean isInMemory()
+  {
+    return false;
+  }
 
   /**
    * Returns a closer of this SegmentWriteOutMedium, which is closed in this SegmentWriteOutMedium's close() method.

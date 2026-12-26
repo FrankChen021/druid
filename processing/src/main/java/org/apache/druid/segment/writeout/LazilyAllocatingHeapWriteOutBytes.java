@@ -140,6 +140,18 @@ public class LazilyAllocatingHeapWriteOutBytes extends WriteOutBytes
   }
 
   @Override
+  public void closeForWrite() throws IOException
+  {
+    checkOpen();
+    if (delegate != null) {
+      delegate.closeForWrite();
+    } else if (tmpBuffer != null) {
+      // only keep what was written
+      tmpBuffer = ByteBuffer.allocate(tmpBuffer.position()).put(tmpBuffer.flip());
+    }
+  }
+
+  @Override
   public void write(int b) throws IOException
   {
     checkOpen();

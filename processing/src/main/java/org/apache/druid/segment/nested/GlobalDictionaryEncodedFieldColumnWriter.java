@@ -19,6 +19,7 @@
 
 package org.apache.druid.segment.nested;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.primitives.Ints;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
@@ -26,10 +27,10 @@ import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectRBTreeMap;
 import it.unimi.dsi.fastutil.ints.IntArrays;
 import it.unimi.dsi.fastutil.ints.IntIterator;
+import org.apache.druid.collections.bitmap.BitmapFactory;
 import org.apache.druid.collections.bitmap.ImmutableBitmap;
 import org.apache.druid.collections.bitmap.MutableBitmap;
 import org.apache.druid.io.Channels;
-import org.apache.druid.java.util.common.io.Closer;
 import org.apache.druid.java.util.common.logger.Logger;
 import org.apache.druid.segment.column.BitmapIndexType;
 import org.apache.druid.segment.data.CompressedVSizeColumnarIntsSerializer;
@@ -44,6 +45,7 @@ import org.apache.druid.segment.serde.ColumnSerializerUtils;
 import org.apache.druid.segment.serde.DictionaryEncodedColumnPartSerde;
 import org.apache.druid.segment.serde.Serializer;
 import org.apache.druid.segment.writeout.SegmentWriteOutMedium;
+import org.apache.druid.segment.writeout.WriteOutBytes;
 
 import javax.annotation.Nullable;
 import java.io.IOException;
@@ -54,15 +56,20 @@ import java.nio.channels.WritableByteChannel;
 /**
  * Base class for writer of global dictionary encoded nested field columns for {@link NestedDataColumnSerializer}.
  * Nested columns are written in multiple passes. The first pass processes the 'raw' nested data with a
- * {@link StructuredDataProcessor} which will call {@link #addValue(int, Object)} for writers of each field which is
+ * {@link NestedFieldsWriter} which will call {@link #addValue(int, Object)} for writers of each field which is
  * present. For this type of writer, this entails building a local dictionary ({@link #localDictionary}) to map into
  * the global dictionary ({@link #globalDictionaryIdLookup}) and writes this unsorted localId to an intermediate
  * integer column, {@link #intermediateValueWriter}.
  * <p>
- * When processing the 'raw' value column is complete, the {@link #writeTo(int, SegmentFileBuilder)} method will sort
- * the local ids and write them out to a local sorted dictionary, iterate over {@link #intermediateValueWriter} swapping
- * the unsorted local ids with the sorted ids and writing to the compressed id column writer
- * {@link #encodedValueSerializer}, building the bitmap indexes along the way.
+ * When processing the 'raw' value column is complete, the {@link #finish(int)} method will sort the local ids and
+ * write them out to a local sorted dictionary, iterate over {@link #intermediateValueWriter} swapping the unsorted
+ * local ids with the sorted ids and writing to the compressed id column writer {@link #encodedValueSerializer},
+ * and then build the bitmap indexes. {@link #writeTo(int, SegmentFileBuilder)} does this itself for fields that are
+ * not finished, before it writes the field to the segment.
+ * <p>
+ * A writer shares nothing with those of other fields: the {@link SegmentWriteOutMedium} and the
+ * {@link DictionaryIdLookup} are its own. So different threads can use the writers of different fields at the same time,
+ * until {@link #writeTo(int, SegmentFileBuilder)}, which must be called for one field after the other.
  *
  * @see ScalarDoubleFieldColumnWriter   - single type double columns
  * @see ScalarLongFieldColumnWriter     - single type long columns
@@ -74,6 +81,13 @@ public abstract class GlobalDictionaryEncodedFieldColumnWriter<T>
 {
   private static final Logger log = new Logger(GlobalDictionaryEncodedFieldColumnWriter.class);
 
+  /**
+   * Maximum number of rows in all bitmaps of a field that {@link #finish(int)} supports. A row takes less than 32 bytes,
+   * even if it is the only one of its bitmap, so all of them fit into one file, and no {@link SegmentFileBuilder} is
+   * needed to make more.
+   */
+  private static final long MAX_BITMAP_ROWS_TO_FINISH = 1 << 26;
+
   protected final SegmentWriteOutMedium segmentWriteOutMedium;
   protected final String columnName;
   protected final String fieldName;
@@ -84,8 +98,7 @@ public abstract class GlobalDictionaryEncodedFieldColumnWriter<T>
   public BitmapIndexType bitmapIndexType = BitmapIndexType.DictionaryEncodedValueIndex.INSTANCE;
   protected final Int2ObjectRBTreeMap<MutableBitmap> arrayElements = new Int2ObjectRBTreeMap<>();
 
-  protected final Closer fieldResourceCloser = Closer.create();
-
+  private SegmentWriteOutMedium intermediateValueMedium;
   protected FixedIndexedIntWriter intermediateValueWriter;
   // maybe someday we allow no bitmap indexes or multi-value columns
   protected int flags = DictionaryEncodedColumnPartSerde.NO_FLAGS;
@@ -94,6 +107,16 @@ public abstract class GlobalDictionaryEncodedFieldColumnWriter<T>
 
   protected int cursorPosition;
 
+  /**
+   * The complete column, if {@link #finish(int)} has made it.
+   */
+  @Nullable
+  private WriteOutBytes finishedColumn = null;
+
+  /**
+   * @param segmentWriteOutMedium    only used by this writer, which closes it
+   * @param globalDictionaryIdLookup only used by this writer
+   */
   protected GlobalDictionaryEncodedFieldColumnWriter(
       String columnName,
       String fieldName,
@@ -119,10 +142,10 @@ public abstract class GlobalDictionaryEncodedFieldColumnWriter<T>
   }
 
   /**
-   * Hook to allow implementors the chance to do additional operations during {@link #writeTo(int, SegmentFileBuilder)},
+   * Hook to allow implementors the chance to do additional operations for each row when the column is made,
    * such as writing an additional value column
    */
-  void writeValue(@Nullable T value) throws IOException
+  void writeValue(int globalId) throws IOException
   {
     // do nothing, if a value column is present this method should be overridden to write the value to the serializer
   }
@@ -137,7 +160,8 @@ public abstract class GlobalDictionaryEncodedFieldColumnWriter<T>
    */
   public void open() throws IOException
   {
-    intermediateValueWriter = new FixedIndexedIntWriter(segmentWriteOutMedium, false);
+    intermediateValueMedium = segmentWriteOutMedium.makeChildWriteOutMedium();
+    intermediateValueWriter = new FixedIndexedIntWriter(intermediateValueMedium, false);
     intermediateValueWriter.open();
     cursorPosition = 0;
   }
@@ -195,22 +219,90 @@ public abstract class GlobalDictionaryEncodedFieldColumnWriter<T>
     encodedValueSerializer.writeTo(channel, fileBuilder);
   }
 
+  /**
+   * Number of distinct values, including null.
+   */
+  public int getCardinality()
+  {
+    return localDictionary.size();
+  }
+
+  /**
+   * Makes the complete column after the last value was added, so that {@link #writeTo(int, SegmentFileBuilder)} only has
+   * to copy it. Does nothing if the bitmaps could be too large for one file.
+   */
+  public void finish(int finalRowCount) throws IOException
+  {
+    finish(finalRowCount, MAX_BITMAP_ROWS_TO_FINISH);
+  }
+
+  @VisibleForTesting
+  void finish(int finalRowCount, long maxBitmapRows) throws IOException
+  {
+    long bitmapRows = finalRowCount;
+    for (MutableBitmap rows : arrayElements.values()) {
+      bitmapRows += rows.size();
+    }
+    if (bitmapRows > maxBitmapRows) {
+      return;
+    }
+    // use a child writeout medium so that we can close them when we are finished and don't leave temporary files
+    // hanging out until the entire segment is done
+    try (SegmentWriteOutMedium tmpWriteoutMedium = segmentWriteOutMedium.makeChildWriteOutMedium()) {
+      final WriteOutBytes column = segmentWriteOutMedium.makeWriteOutBytes();
+      makeSerializer(finalRowCount, tmpWriteoutMedium).writeTo(column, null);
+      // All fields can be finished before the first one is written to the segment, so only keep what is needed for that.
+      column.closeForWrite();
+      finishedColumn = column;
+    }
+    releaseColumnSerializer();
+    intermediateValueMedium.close();
+  }
+
+  @VisibleForTesting
+  boolean isFinished()
+  {
+    return finishedColumn != null;
+  }
+
   public void writeTo(int finalRowCount, SegmentFileBuilder fileBuilder) throws IOException
+  {
+    final String fieldFileName = ColumnSerializerUtils.getInternalFileName(columnName, fieldName);
+    if (finishedColumn != null) {
+      try (SegmentFileChannel channel = fileBuilder.addWithChannel(fieldFileName, finishedColumn.size())) {
+        finishedColumn.writeTo(channel);
+      }
+    } else {
+      try (SegmentWriteOutMedium tmpWriteoutMedium = segmentWriteOutMedium.makeChildWriteOutMedium()) {
+        final Serializer fieldSerializer = makeSerializer(finalRowCount, tmpWriteoutMedium);
+        final long size = fieldSerializer.getSerializedSize();
+        log.debug("Column [%s] serializing [%s] field of size [%d].", columnName, fieldName, size);
+        try (SegmentFileChannel channel = fileBuilder.addWithChannel(fieldFileName, size)) {
+          fieldSerializer.writeTo(channel, fileBuilder);
+        }
+      }
+    }
+    segmentWriteOutMedium.close();
+  }
+
+  /**
+   * Makes all parts of the column, and returns a serializer that only has to put them together.
+   *
+   * @param medium for the parts of the column, must not be closed before the serializer was used
+   */
+  private FieldSerializer makeSerializer(int finalRowCount, SegmentWriteOutMedium medium) throws IOException
   {
     if (finalRowCount > cursorPosition) {
       fillNull(finalRowCount);
     }
-    // use a child writeout medium so that we can close them when we are finished and don't leave temporary files
-    // hanging out until the entire segment is done
-    final SegmentWriteOutMedium tmpWriteoutMedium = segmentWriteOutMedium.makeChildWriteOutMedium();
-    final FixedIndexedIntWriter sortedDictionaryWriter = new FixedIndexedIntWriter(tmpWriteoutMedium, true);
+    final FixedIndexedIntWriter sortedDictionaryWriter = new FixedIndexedIntWriter(medium, true);
     sortedDictionaryWriter.open();
-    final FixedIndexedIntWriter arrayElementDictionaryWriter = new FixedIndexedIntWriter(tmpWriteoutMedium, true);
+    final FixedIndexedIntWriter arrayElementDictionaryWriter = new FixedIndexedIntWriter(medium, true);
     arrayElementDictionaryWriter.open();
     BitmapIndexType.Writer bitmapIndexWriter = bitmapIndexType.getWriter();
-    bitmapIndexWriter.openWriter(tmpWriteoutMedium, columnName, columnFormatSpec.getBitmapEncoding().getObjectStrategy());
+    bitmapIndexWriter.openWriter(medium, columnName, columnFormatSpec.getBitmapEncoding().getObjectStrategy());
     GenericIndexedWriter<ImmutableBitmap> arrayElementIndexWriter = new GenericIndexedWriter<>(
-        tmpWriteoutMedium,
+        medium,
         columnName,
         columnFormatSpec.getBitmapEncoding().getObjectStrategy()
     );
@@ -241,22 +333,19 @@ public abstract class GlobalDictionaryEncodedFieldColumnWriter<T>
       );
     }
 
-    openColumnSerializer(tmpWriteoutMedium, sortedGlobal[sortedGlobal.length - 1]);
-    bitmapIndexWriter.init(columnFormatSpec.getBitmapEncoding().getBitmapFactory(), sortedGlobal.length);
+    openColumnSerializer(medium, sortedGlobal[sortedGlobal.length - 1]);
+    final int[] rowCounts = new int[sortedGlobal.length];
     final IntIterator rows = intermediateValueWriter.getIterator();
-    int rowCount = 0;
     while (rows.hasNext()) {
       final int unsortedLocalId = rows.nextInt();
       final int sortedLocalId = unsortedToSorted[unsortedLocalId];
       encodedValueSerializer.addValue(sortedLocalId);
-      T value = (T) globalDictionaryIdLookup.getDictionaryValue(unsortedToGlobal[unsortedLocalId]);
-      writeValue(value);
-      bitmapIndexWriter.add(rowCount, sortedLocalId, value);
-      rowCount++;
+      writeValue(unsortedToGlobal[unsortedLocalId]);
+      rowCounts[sortedLocalId]++;
     }
-    bitmapIndexWriter.finalizeWriter(columnFormatSpec.getBitmapEncoding().getBitmapFactory());
+    writeBitmapIndex(bitmapIndexWriter, sortedGlobal, unsortedToSorted, rowCounts);
 
-    final Serializer fieldSerializer = new Serializer()
+    return new FieldSerializer()
     {
       @Override
       public long getSerializedSize() throws IOException
@@ -275,7 +364,7 @@ public abstract class GlobalDictionaryEncodedFieldColumnWriter<T>
       }
 
       @Override
-      public void writeTo(WritableByteChannel channel, SegmentFileBuilder fileBuilder) throws IOException
+      public void writeTo(WritableByteChannel channel, @Nullable SegmentFileBuilder fileBuilder) throws IOException
       {
         Channels.writeFully(channel, ByteBuffer.wrap(new byte[]{version.asByte()}));
         Channels.writeFully(channel, ByteBuffer.wrap(Ints.toByteArray(flags)));
@@ -288,16 +377,47 @@ public abstract class GlobalDictionaryEncodedFieldColumnWriter<T>
         }
       }
     };
-    final String fieldFileName = ColumnSerializerUtils.getInternalFileName(columnName, fieldName);
-    final long size = fieldSerializer.getSerializedSize();
-    log.debug("Column [%s] serializing [%s] field of size [%d].", columnName, fieldName, size);
-    try (SegmentFileChannel channel = fileBuilder.addWithChannel(fieldFileName, size)) {
-      fieldSerializer.writeTo(channel, fileBuilder);
+  }
+
+  /**
+   * Sorts the rows by their id, and writes the bitmap of one id after the other.
+   * This needs much less memory than the bitmaps of all ids at the same time.
+   *
+   * @param rowCounts number of rows of each sorted id
+   */
+  private void writeBitmapIndex(
+      BitmapIndexType.Writer bitmapIndexWriter,
+      int[] sortedGlobal,
+      int[] unsortedToSorted,
+      int[] rowCounts
+  ) throws IOException
+  {
+    // For each id, the position of its next row in rowsById.
+    final int[] nextPositions = new int[rowCounts.length];
+    for (int id = 1; id < rowCounts.length; id++) {
+      nextPositions[id] = nextPositions[id - 1] + rowCounts[id - 1];
     }
-    finally {
-      tmpWriteoutMedium.close();
-      fieldResourceCloser.close();
+    final int[] rowsById = new int[cursorPosition];
+    final IntIterator localIds = intermediateValueWriter.getIterator();
+    for (int row = 0; localIds.hasNext(); row++) {
+      rowsById[nextPositions[unsortedToSorted[localIds.nextInt()]]++] = row;
     }
+
+    final BitmapFactory bitmapFactory = columnFormatSpec.getBitmapEncoding().getBitmapFactory();
+    for (int id = 0; id < rowCounts.length; id++) {
+      final int end = nextPositions[id];
+      // the global id of null is always 0
+      bitmapIndexWriter.addValue(bitmapFactory, sortedGlobal[id] == 0, rowsById, end - rowCounts[id], end);
+    }
+    bitmapIndexWriter.finalizeWriter(bitmapFactory);
+  }
+
+  /**
+   * Drops what {@link #openColumnSerializer} has made, which can have large buffers.
+   */
+  void releaseColumnSerializer()
+  {
+    encodedValueSerializer = null;
   }
 
   public void openColumnSerializer(SegmentWriteOutMedium medium, int maxId) throws IOException
@@ -310,7 +430,7 @@ public abstract class GlobalDictionaryEncodedFieldColumnWriter<T>
           columnName,
           maxId,
           columnFormatSpec.getDictionaryEncodedColumnCompression(),
-          fieldResourceCloser
+          medium.getCloser()
       );
     } else {
       encodedValueSerializer = new VSizeColumnarIntsSerializer(medium, maxId);
@@ -332,5 +452,17 @@ public abstract class GlobalDictionaryEncodedFieldColumnWriter<T>
     intBuffer.putInt(doubleLength);
     intBuffer.flip();
     Channels.writeFully(channel, intBuffer);
+  }
+
+  /**
+   * Puts the parts of a column together.
+   */
+  private interface FieldSerializer extends Serializer
+  {
+    /**
+     * @param fileBuilder can be null if the column fits into one file
+     */
+    @Override
+    void writeTo(WritableByteChannel channel, @Nullable SegmentFileBuilder fileBuilder) throws IOException;
   }
 }

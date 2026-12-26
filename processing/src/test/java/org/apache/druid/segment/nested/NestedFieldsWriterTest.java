@@ -64,21 +64,52 @@ public class NestedFieldsWriterTest
 
   private static void testValues(List<Object> rows, Set<String> fields) throws IOException
   {
-    final NavigableMap<String, GlobalDictionaryEncodedFieldColumnWriter<?>> writers = new TreeMap<>();
-    fields.forEach(field -> writers.put(field, new RecordingWriter(field)));
     final Map<String, List<String>> expected = new TreeMap<>();
     fields.forEach(field -> expected.put(field, new ArrayList<>()));
-
-    final NestedFieldsWriter fieldsWriter = new NestedFieldsWriter(writers);
     for (int i = 0; i < rows.size(); i++) {
       final int row = i;
       findValues(rows.get(row), fields).forEach((path, value) -> expected.get(path).add(row + ": " + toString(value)));
-      fieldsWriter.addRow(StructuredData.wrap(rows.get(row)));
     }
 
-    final Map<String, List<String>> actual = new TreeMap<>();
-    writers.forEach((field, writer) -> actual.put(field, ((RecordingWriter) writer).values));
-    Assertions.assertEquals(expected, actual);
+    final NavigableMap<String, GlobalDictionaryEncodedFieldColumnWriter<?>> writers = makeWriters(fields);
+    addRows(rows, new NestedFieldsWriter(writers.navigableKeySet(), writers));
+    Assertions.assertEquals(expected, getValues(writers));
+
+    for (int maxParts : new int[]{1, 2, 3, 7, Integer.MAX_VALUE}) {
+      final NavigableMap<String, GlobalDictionaryEncodedFieldColumnWriter<?>> splitWriters = makeWriters(fields);
+      final List<NestedFieldsWriter> parts = NestedFieldsWriter.split(splitWriters, maxParts);
+      Assertions.assertEquals(Math.min(maxParts, fields.size()), parts.size());
+      int numValues = 0;
+      for (NestedFieldsWriter part : parts) {
+        addRows(rows, part);
+        // Every field has at least one value, so no part does nothing.
+        final int newNumValues = getValues(splitWriters).values().stream().mapToInt(List::size).sum();
+        Assertions.assertTrue(newNumValues > numValues);
+        numValues = newNumValues;
+      }
+      Assertions.assertEquals(expected, getValues(splitWriters), () -> "parts: " + maxParts);
+    }
+  }
+
+  private static NavigableMap<String, GlobalDictionaryEncodedFieldColumnWriter<?>> makeWriters(Set<String> fields)
+  {
+    final NavigableMap<String, GlobalDictionaryEncodedFieldColumnWriter<?>> writers = new TreeMap<>();
+    fields.forEach(field -> writers.put(field, new RecordingWriter(field)));
+    return writers;
+  }
+
+  private static void addRows(List<Object> rows, NestedFieldsWriter fieldsWriter) throws IOException
+  {
+    for (Object row : rows) {
+      fieldsWriter.addRow(StructuredData.wrap(row));
+    }
+  }
+
+  private static Map<String, List<String>> getValues(Map<String, GlobalDictionaryEncodedFieldColumnWriter<?>> writers)
+  {
+    final Map<String, List<String>> values = new TreeMap<>();
+    writers.forEach((field, writer) -> values.put(field, ((RecordingWriter) writer).values));
+    return values;
   }
 
   /**
