@@ -618,8 +618,9 @@ public class PlannerContext
    * be very different from SQL that user has written. So again, the error should be phrased to indicate this gap
    * clearly.
    * <p>
-   * This method only records the error, planning goes on. A caller that can't go on must return null or throw an
-   * exception afterwards, so that the query isn't run without the part that can't be translated.
+   * This method only records the error, planning goes on.
+   * A caller that can't go on must return null or throw an exception afterwards,
+   * so that the query isn't run without the part that can't be translated.
    */
   public void setPlanningError(String formatText, Object... arguments)
   {

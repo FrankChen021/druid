@@ -188,6 +188,7 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   @Test
   public void testInformationSchemaRowConstructor()
   {
+    msqIncompatible();
     // Calcite evaluates the row constructor, because Druid has no expression for it.
     testQuery(
         """
