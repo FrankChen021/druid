@@ -205,7 +205,7 @@ public class SystemTableQueryClient
               )
           );
         }
-        return new QueryDataSource(new UnionQuery(resolvedArms, childOwningQuery.getContext()));
+        return new QueryDataSource(((UnionQuery) childOwningQuery).withQueries(resolvedArms));
       }
       resolvedParent = new QueryDataSource(childOwningQuery);
     } else {

@@ -31,6 +31,8 @@ import org.apache.druid.sql.calcite.util.CalciteTests;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.util.Map;
+
 public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTest
 {
   @RegisterExtension
@@ -226,6 +228,248 @@ public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTes
                 new Object[]{"abc"},
                 new Object[]{null},
                 new Object[]{""}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The native queries return more columns than the inputs of the union, and in another order.
+   */
+  @Test
+  public void testGroupByOverUnionAllOfDifferentQueryTypes()
+  {
+    skipVectorize();
+    testGroupByOverUnionAllOfDifferentQueryTypes(Map.of());
+  }
+
+  /**
+   * With this limit, the Broker keeps the rows of the union as frames.
+   */
+  @Test
+  public void testGroupByOverUnionAllOfDifferentQueryTypesWithMaxSubqueryBytes()
+  {
+    testGroupByOverUnionAllOfDifferentQueryTypes(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_BYTES, "100000"));
+  }
+
+  private void testGroupByOverUnionAllOfDifferentQueryTypes(final Map<String, Object> queryContext)
+  {
+    testBuilder()
+        .queryContext(queryContext)
+        .sql(
+            """
+                SELECT
+                  dim2,
+                  SUM(cnt)
+                FROM (
+                  SELECT
+                    dim2,
+                    SUM(cnt) * 10 AS cnt
+                  FROM foo
+                  GROUP BY dim2
+                  UNION ALL
+                  SELECT
+                    'a',
+                    COUNT(*)
+                  FROM numfoo
+                )
+                GROUP BY dim2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, 20L},
+                new Object[]{"", 10L},
+                new Object[]{"a", 26L},
+                new Object[]{"abc", 10L}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testGroupByOverUnionAllOfDifferentTypes()
+  {
+    skipVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  x,
+                  COUNT(*)
+                FROM (
+                  SELECT cnt AS x
+                  FROM foo
+                  GROUP BY cnt
+                  UNION ALL
+                  SELECT SUM(m1) / 2
+                  FROM foo
+                  GROUP BY dim2
+                )
+                GROUP BY x"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{1.0, 1L},
+                new Object[]{1.5, 1L},
+                new Object[]{2.5, 2L},
+                new Object[]{4.0, 1L}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The intermediate values of STRING_AGG are arrays, but the queries return the final values.
+   */
+  @Test
+  public void testOrderByOverUnionAllWithStringAgg()
+  {
+    testOrderByOverUnionAllWithStringAgg(Map.of());
+  }
+
+  @Test
+  public void testOrderByOverUnionAllWithStringAggAndMaxSubqueryBytes()
+  {
+    testOrderByOverUnionAllWithStringAgg(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_BYTES, "100000"));
+  }
+
+  private void testOrderByOverUnionAllWithStringAgg(final Map<String, Object> queryContext)
+  {
+    skipVectorize();
+    testBuilder()
+        .queryContext(queryContext)
+        .sql(
+            """
+                SELECT
+                  a,
+                  b
+                FROM (
+                  SELECT
+                    dim2 AS a,
+                    STRING_AGG(dim1, '|') AS b
+                  FROM foo
+                  WHERE dim2 <> ''
+                  GROUP BY dim2
+                  UNION ALL
+                  SELECT
+                    'b',
+                    STRING_AGG(dim2, '|')
+                  FROM foo
+                )
+                ORDER BY a"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"a", "|1"},
+                new Object[]{"abc", "def"},
+                new Object[]{"b", "a||a|abc"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The first input uses the same column twice, the second one doesn't.
+   */
+  @Test
+  public void testGroupByOverUnionAllWithRepeatedColumn()
+  {
+    skipVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  a,
+                  b,
+                  COUNT(*)
+                FROM (
+                  SELECT
+                    dim2 AS a,
+                    dim2 AS b
+                  FROM foo
+                  GROUP BY dim2
+                  UNION ALL
+                  SELECT
+                    dim2,
+                    dim1
+                  FROM foo
+                  WHERE m1 > 4
+                  GROUP BY dim1, dim2
+                )
+                GROUP BY a, b"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, null, 1L},
+                new Object[]{null, "abc", 1L},
+                new Object[]{"", "", 1L},
+                new Object[]{"a", "a", 1L},
+                new Object[]{"abc", "abc", 1L},
+                new Object[]{"abc", "def", 1L}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The timestamps of the union aren't sorted, and one of them is null.
+   */
+  @Test
+  public void testGroupByMonthOverUnionAll()
+  {
+    skipVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  FLOOR(t TO MONTH),
+                  COUNT(*)
+                FROM (
+                  SELECT __time AS t
+                  FROM foo
+                  WHERE m1 > 2
+                  UNION ALL
+                  SELECT MIN(__time)
+                  FROM foo
+                  UNION ALL
+                  SELECT MIN(__time)
+                  FROM foo
+                  WHERE m1 > 6
+                )
+                GROUP BY 1"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, 1L},
+                new Object[]{timestamp("2000-01-01"), 2L},
+                new Object[]{timestamp("2001-01-01"), 3L}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testOrderByTimeOverUnionAll()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT t
+                FROM (
+                  SELECT __time AS t
+                  FROM foo
+                  WHERE m1 > 4
+                  UNION ALL
+                  SELECT MIN(__time)
+                  FROM foo
+                )
+                ORDER BY t"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{timestamp("2000-01-01")},
+                new Object[]{timestamp("2001-01-02")},
+                new Object[]{timestamp("2001-01-03")}
             )
         )
         .run();

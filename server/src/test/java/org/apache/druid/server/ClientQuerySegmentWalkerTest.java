@@ -101,6 +101,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import javax.annotation.Nullable;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -1595,6 +1596,92 @@ public class ClientQuerySegmentWalkerTest
     Assertions.assertEquals(3, scheduler.getTotalReleased().get());
   }
 
+  @Test
+  public void testUnionQueryWithColumns()
+  {
+    testUnionQueryWithColumns(ColumnType.LONG, "disabled");
+    Assertions.assertTrue(emitter.getMetricEvents(ClientQuerySegmentWalker.BYTES_COUNT_METRIC).isEmpty());
+  }
+
+  @Test
+  public void testUnionQueryWithColumnsAndMaxSubqueryBytes()
+  {
+    testUnionQueryWithColumns(ColumnType.LONG, "100000");
+    // The Broker only knows the size if it keeps the rows as frames.
+    Assertions.assertFalse(emitter.getMetricEvents(ClientQuerySegmentWalker.BYTES_COUNT_METRIC).isEmpty());
+  }
+
+  /**
+   * Frames need the types of all columns, so the Broker has to keep the rows as they are.
+   */
+  @Test
+  public void testUnionQueryWithUnknownColumnTypeAndMaxSubqueryBytes()
+  {
+    testUnionQueryWithColumns(null, "100000");
+    Assertions.assertTrue(emitter.getMetricEvents(ClientQuerySegmentWalker.BYTES_COUNT_METRIC).isEmpty());
+  }
+
+  /**
+   * Runs a union of two queries that return different columns.
+   */
+  private void testUnionQueryWithColumns(@Nullable final ColumnType typeOfSecondColumn, final String maxSubqueryBytes)
+  {
+    final GroupByQuery subQuery1 =
+        (GroupByQuery) GroupByQuery.builder()
+                                   .setDataSource(BAR)
+                                   .setGranularity(Granularities.ALL)
+                                   .setInterval(Collections.singletonList(INTERVAL))
+                                   .setDimensions(DefaultDimensionSpec.of("s"))
+                                   .setAggregatorSpecs(new CountAggregatorFactory("cnt"), new LongSumAggregatorFactory("sum", "n"))
+                                   .build()
+                                   .withId(DUMMY_QUERY_ID);
+    final ScanQuery subQuery2 = (ScanQuery) Druids
+        .newScanQueryBuilder()
+        .dataSource(FOO)
+        .intervals(new MultipleIntervalSegmentSpec(Collections.singletonList(INTERVAL)))
+        .columns("n", "s")
+        .columnTypes(ColumnType.LONG, ColumnType.STRING)
+        .resultFormat(ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST)
+        .limit(2)
+        .context(QueryContext.ofMap(QueryContextParameters.SCAN_OUTERMOST, false))
+        .build()
+        .withId(DUMMY_QUERY_ID);
+    final RowSignature signature = RowSignature.builder()
+                                               .add("u0", ColumnType.STRING)
+                                               .add("u1", typeOfSecondColumn)
+                                               .build();
+    final Query query = Druids
+        .newScanQueryBuilder()
+        .columns("u0", "u1")
+        .intervals(new MultipleIntervalSegmentSpec(Collections.singletonList(Intervals.ETERNITY)))
+        .dataSource(
+            new UnionQuery(
+                ImmutableList.of(subQuery1, subQuery2),
+                List.of(List.of("s", "sum"), List.of("s", "n")),
+                signature
+            )
+        )
+        .context(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_BYTES, maxSubqueryBytes))
+        .build();
+
+    final List<Object[]> expectedRows = ImmutableList.of(
+        new Object[]{"a", 3L},
+        new Object[]{"b", 3L},
+        new Object[]{"c", 4L},
+        new Object[]{"x", 1L},
+        new Object[]{"x", 2L}
+    );
+    testQuery(
+        query,
+        ImmutableList.of(
+            ExpectedQuery.cluster(subQuery1.withSubQueryId("1.1")),
+            ExpectedQuery.cluster(subQuery2.withSubQueryId("1.1")),
+            ExpectedQuery.local(query.withDataSource(InlineDataSource.fromIterable(expectedRows, signature)))
+        ),
+        expectedRows
+    );
+  }
+
   /**
    * Initialize (or reinitialize) our {@link #walker} and {@link #closer} with default scheduler.
    */
@@ -1779,9 +1866,11 @@ public class ClientQuerySegmentWalkerTest
 
       modifiedQuery = query.withOverriddenContext(contextBuilder.toMap());
 
-      if (modifiedQuery.getDataSource() instanceof FrameBasedInlineDataSource) {
+      if (modifiedQuery.getDataSource() instanceof FrameBasedInlineDataSource
+          || modifiedQuery.getDataSource() instanceof InlineDataSource) {
         // Do round-trip serialization in order to replace FrameBasedInlineDataSource with InlineDataSource, so
         // comparisons work independently of whether we are using frames or regular inline datasets.
+        // Do the same with InlineDataSource, because this changes the class of some values, for example from Long to Integer.
         try {
           modifiedQuery = modifiedQuery.withDataSource(
               TestHelper.JSON_MAPPER.readValue(

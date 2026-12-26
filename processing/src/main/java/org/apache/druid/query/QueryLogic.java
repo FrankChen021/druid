@@ -29,7 +29,7 @@ public interface QueryLogic
   /**
    * Builds a {@link QueryRunner} for the given query and walker.
    *
-   * The returned runner must respect {@link ResultSerializationMode}.
+   * The returned runner returns rows as arrays, whose values are in the order of {@link Query#getResultRowSignature()}.
    */
   <T> QueryRunner<Object> entryPoint(
       Query<T> query,
