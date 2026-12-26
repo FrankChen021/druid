@@ -241,7 +241,7 @@ public class MSQDrillWindowQueryTest extends DrillWindowQueryTest
   Queries having window functions can give multiple correct results because of using MixShuffleSpec in the previous stage.
   So we want to use a single worker to get the same result everytime for such test cases.
    */
-  private void useSingleWorker()
+  protected void useSingleWorker()
   {
     queryContextBuilder.put(QueryContextParameters.MAX_NUM_TASKS, 2);
   }

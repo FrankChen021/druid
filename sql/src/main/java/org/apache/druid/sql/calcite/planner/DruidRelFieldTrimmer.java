@@ -22,6 +22,7 @@ package org.apache.druid.sql.calcite.planner;
 import com.google.common.collect.ImmutableList;
 import org.apache.calcite.plan.RelOptUtil;
 import org.apache.calcite.rel.RelNode;
+import org.apache.calcite.rel.logical.LogicalValues;
 import org.apache.calcite.rel.type.RelDataTypeField;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.rex.RexPermuteInputsShuttle;
@@ -88,6 +89,24 @@ public class DruidRelFieldTrimmer extends RelFieldTrimmer
   {
     Mapping mapping = Mappings.createIdentity(input.getRowType().getFieldCount());
     return result(input, mapping);
+  }
+
+  /**
+   * Values without columns are a single empty row.
+   * Calcite creates them for an aggregate without grouping keys, if nothing reads its result.
+   * {@link RelFieldTrimmer} fails for them, because it wants to keep the last column.
+   */
+  @Override
+  public TrimResult trimFields(
+      LogicalValues values,
+      ImmutableBitSet fieldsUsed,
+      Set<RelDataTypeField> extraFields
+  )
+  {
+    if (values.getRowType().getFieldCount() == 0) {
+      return makeIdentityMapping(values);
+    }
+    return super.trimFields(values, fieldsUsed, extraFields);
   }
 
   public TrimResult trimFields(LogicalUnnest correlate,

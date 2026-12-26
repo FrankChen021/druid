@@ -17727,7 +17727,6 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
-  @NotYetSupported(Modes.WINDOW_ON_TABLE)
   @Test
   public void testWindowWithNoInputColumnsAndVirtualColumn()
   {
@@ -17791,7 +17790,7 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
-  @NotYetSupported({Modes.WINDOW_ON_TABLE, Modes.DD_WINDOW})
+  @NotYetSupported(Modes.DD_WINDOW)
   @Test
   public void testWindowPartitionByConstant()
   {

@@ -23,6 +23,9 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import org.apache.druid.msq.sql.MSQTaskSqlEngine;
 import org.apache.druid.query.JoinAlgorithm;
+import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.QueryContexts.PlannerStrategy;
+import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.sql.calcite.CalciteTimeConditionQueryTest;
 import org.apache.druid.sql.calcite.QueryTestBuilder;
 import org.apache.druid.sql.calcite.SqlTestFrameworkConfig;
@@ -74,6 +77,35 @@ public class CalciteTimeConditionQueryMSQTest extends CalciteTimeConditionQueryT
                 ),
                 ResultMatchMode.EQUALS,
                 null
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testWindowOverJoinWithDecoupledPlanner()
+  {
+    final Map<String, Object> context =
+        QueryContext.builder()
+                    .putAll(makeContext("2000-01-01/2000-01-02"))
+                    .put(QueryContextParameters.PLANNER_STRATEGY, PlannerStrategy.DECOUPLED)
+                    .toMap();
+
+    testBuilder()
+        .sql(
+            """
+                SELECT f.__time, f.dim2, COUNT(*) OVER () AS c
+                FROM foo f
+                INNER JOIN (
+                  SELECT k
+                  FROM lookup.lookyloo
+                  GROUP BY k
+                ) l ON f.dim2 = l.k"""
+        )
+        .queryContext(context)
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{timestamp("2000-01-01"), "a", 1L}
             )
         )
         .run();

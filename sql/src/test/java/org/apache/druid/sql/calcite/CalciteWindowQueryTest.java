@@ -330,6 +330,95 @@ public class CalciteWindowQueryTest extends BaseCalciteQueryTest
     );
   }
 
+  @Test
+  public void testExpressionAboveWindow()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT m1, SUM(m1) OVER () + 1
+                FROM foo
+                WHERE m1 < 4"""
+        )
+        .queryContext(DEFAULT_QUERY_CONTEXT)
+        .skipVectorize()
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{1.0f, 7.0},
+                new Object[]{2.0f, 7.0},
+                new Object[]{3.0f, 7.0}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testJoinAboveWindow()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT w.dim1, w.rn, l.v
+                FROM (
+                  SELECT
+                    dim1,
+                    ROW_NUMBER() OVER (ORDER BY m1 DESC) AS rn
+                  FROM foo
+                ) w
+                LEFT JOIN lookup.lookyloo l ON w.dim1 = l.k
+                WHERE w.rn < 3"""
+        )
+        .queryContext(DEFAULT_QUERY_CONTEXT)
+        .skipVectorize()
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"abc", 1L, "xabc"},
+                new Object[]{"def", 2L, null}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testWindowOverAllColumnsOfLookup()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT k, v, ROW_NUMBER() OVER (ORDER BY k DESC)
+                FROM lookup.lookyloo"""
+        )
+        .queryContext(DEFAULT_QUERY_CONTEXT)
+        .skipVectorize()
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"nosuchkey", "mysteryvalue", 1L},
+                new Object[]{"abc", "xabc", 2L},
+                new Object[]{"a", "xa", 3L},
+                new Object[]{"6", "x6", 4L}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testWindowWithoutColumnsOverSingleRow()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT COUNT(*) OVER ()
+                FROM (
+                  SELECT MAX(dim1), COUNT(*)
+                  FROM foo
+                )"""
+        )
+        .queryContext(DEFAULT_QUERY_CONTEXT)
+        .skipVectorize()
+        .expectedResults(ImmutableList.of(new Object[]{1L}))
+        .run();
+  }
+
   private WindowOperatorQuery getWindowOperatorQuery(List<Query<?>> queries)
   {
     assertEquals(1, queries.size());
