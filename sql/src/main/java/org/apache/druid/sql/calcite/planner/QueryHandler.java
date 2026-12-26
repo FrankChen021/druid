@@ -340,7 +340,7 @@ public abstract class QueryHandler extends SqlStatementHandler.BaseStatementHand
     handlerContext.hook().captureBindableRel(bindableRel);
     PlannerContext plannerContext = handlerContext.plannerContext();
     if (explain != null) {
-      return planExplanation(rootQueryRel, bindableRel, false);
+      return planExplanation(rootQueryRel, bindableRel, null);
     } else {
       final BindableRel theRel = bindableRel;
       final DataContext dataContext = plannerContext.createDataContext(
@@ -391,23 +391,24 @@ public abstract class QueryHandler extends SqlStatementHandler.BaseStatementHand
 
   /**
    * Construct a {@link PlannerResult} for an 'explain' query from a {@link RelNode} and root {@link RelRoot}
+   *
+   * @param nativeQueries builds the native queries that {@code rel} runs, null if it runs without native queries
    */
   protected PlannerResult planExplanation(
       final RelRoot relRoot,
       final RelNode rel,
-      final boolean isDruidConventionExplanation
+      @Nullable final Supplier<List<DruidQuery>> nativeQueries
   )
   {
     PlannerContext plannerContext = handlerContext.plannerContext();
     String explanation = RelOptUtil.dumpPlan("", rel, explain.getFormat(), explain.getDetailLevel());
     String resourcesString;
     try {
-      if (isDruidConventionExplanation && rel instanceof DruidRel) {
+      if (nativeQueries != null) {
         // Show the native queries instead of Calcite's explain if the legacy flag is turned off
         if (plannerContext.getPlannerConfig().isUseNativeQueryExplain()) {
-          DruidRel<?> druidRel = (DruidRel<?>) rel;
           try {
-            explanation = explainSqlPlanAsNativeQueries(plannerContext, relRoot, druidRel);
+            explanation = explainSqlPlanAsNativeQueries(plannerContext, relRoot, nativeQueries.get());
           }
           catch (Exception ex) {
             log.warn(ex, "Unable to translate to a native Druid query. Resorting to legacy Druid explain plan.");
@@ -448,22 +449,15 @@ public abstract class QueryHandler extends SqlStatementHandler.BaseStatementHand
   /**
    * This method doesn't utilize the Calcite's internal {@link RelOptUtil#dumpPlan} since that tends to be verbose
    * and not indicative of the native Druid Queries which will get executed.
-   * This method assumes that the Planner has converted the RelNodes to DruidRels, and thereby we can implicitly cast it
    *
-   * @param relRoot  The rel root.
-   * @param rel Instance of the root {@link DruidRel} which is formed by running the planner transformations on it
+   * @param relRoot        The rel root.
+   * @param druidQueryList The native queries which correspond to the given SQL query
    * @return A string representing an array of native queries that correspond to the given SQL query, in JSON format
    * @throws JsonProcessingException
    */
-  private String explainSqlPlanAsNativeQueries(PlannerContext plannerContext, final RelRoot relRoot, DruidRel<?> rel) throws JsonProcessingException
+  private String explainSqlPlanAsNativeQueries(PlannerContext plannerContext, final RelRoot relRoot, final List<DruidQuery> druidQueryList) throws JsonProcessingException
   {
     ObjectMapper jsonMapper = handlerContext.jsonMapper();
-    List<DruidQuery> druidQueryList;
-    druidQueryList = flattenOutermostRel(rel)
-        .stream()
-        .map(druidRel -> druidRel.toDruidQuery(false))
-        .collect(Collectors.toList());
-
 
     // Putting the queries as object node in an ArrayNode, since directly returning a list causes issues when
     // serializing the "queryType". Another method would be to create a POJO containing query and signature, and then
@@ -573,8 +567,12 @@ public abstract class QueryHandler extends SqlStatementHandler.BaseStatementHand
 
       if (queryMaker instanceof QueryMaker.FromDruidLogical) {
         QueryMaker.FromDruidLogical logicalQueryMaker = (QueryMaker.FromDruidLogical) queryMaker;
-        QueryResponse<Object[]> response = logicalQueryMaker.runQuery((DruidLogicalNode) newRoot);
-        return new PlannerResult(() -> response, rowType);
+        // Plan the query for EXPLAIN too, so that EXPLAIN fails if the query can't be planned.
+        final Supplier<QueryResponse<Object[]>> resultsSupplier = logicalQueryMaker.planQuery((DruidLogicalNode) newRoot);
+        if (explain != null) {
+          return planExplanation(modifiedRootQueryRel, newRoot, null);
+        }
+        return new PlannerResult(resultsSupplier, rowType);
       }
 
       DruidQueryGenerator generator = new DruidQueryGenerator(plannerContext, (DruidLogicalNode) newRoot, rexBuilder);
@@ -592,8 +590,7 @@ public abstract class QueryHandler extends SqlStatementHandler.BaseStatementHand
       final Supplier<QueryResponse<Object[]>> resultsSupplier = () -> plannerContext.getQueryMaker().runQuery(finalBaseQuery);
 
       if (explain != null) {
-        plannerContext.dispatchHook(DruidHook.NATIVE_PLAN, finalBaseQuery.getQuery());
-        return planExplanation(modifiedRootQueryRel, newRoot, true);
+        return planExplanation(modifiedRootQueryRel, newRoot, () -> ImmutableList.of(finalBaseQuery));
       }
 
       return new PlannerResult(resultsSupplier, rowType);
@@ -613,7 +610,11 @@ public abstract class QueryHandler extends SqlStatementHandler.BaseStatementHand
       plannerContext.dispatchHook(DruidHook.DRUID_PLAN, druidRel);
 
       if (explain != null) {
-        return planExplanation(modifiedRootQueryRel, druidRel, true);
+        return planExplanation(
+            modifiedRootQueryRel,
+            druidRel,
+            () -> flattenOutermostRel(druidRel).stream().map(rel -> rel.toDruidQuery(false)).collect(Collectors.toList())
+        );
       } else {
         // sanity check
         final Set<ResourceAction> readResourceActions =

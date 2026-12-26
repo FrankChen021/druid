@@ -19,6 +19,7 @@
 
 package org.apache.druid.sql.calcite.run;
 
+import com.google.common.base.Supplier;
 import org.apache.druid.server.QueryResponse;
 import org.apache.druid.sql.calcite.planner.QueryHandler;
 import org.apache.druid.sql.calcite.rel.DruidQuery;
@@ -48,8 +49,8 @@ public interface QueryMaker
   interface FromDruidLogical
   {
     /**
-     * Runs the query represented by {@link DruidLogicalNode}.
+     * Plans the query represented by {@link DruidLogicalNode} without running it. The returned supplier runs it.
      */
-    QueryResponse<Object[]> runQuery(DruidLogicalNode newRoot);
+    Supplier<QueryResponse<Object[]>> planQuery(DruidLogicalNode newRoot);
   }
 }
