@@ -24,7 +24,6 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Iterables;
 import org.apache.calcite.rel.RelCollation;
-import org.apache.calcite.rel.RelCollationTraitDef;
 import org.apache.calcite.rel.RelCollations;
 import org.apache.calcite.rel.RelFieldCollation;
 import org.apache.calcite.rel.core.AggregateCall;
@@ -129,7 +128,7 @@ public class Windowing
         Preconditions.checkNotNull(partialQuery.getWindow(), "window"),
         partialQuery.getSelectProject(),
         partialQuery.getWindowProject(),
-        partialQuery.getScan().getTraitSet().getTrait(RelCollationTraitDef.INSTANCE),
+        partialQuery.computeInputCollation(plannerContext),
         false,
         plannerContext,
         sourceRowSignature,
@@ -154,7 +153,7 @@ public class Windowing
         window,
         null,
         null,
-        null,
+        RelCollations.EMPTY,
         true,
         plannerContext,
         sourceRowSignature,
@@ -167,7 +166,7 @@ public class Windowing
       final Window window,
       @Nullable final Project selectProject,
       @Nullable final Project windowProject,
-      @Nullable final RelCollation inputCollation,
+      final RelCollation inputCollation,
       final boolean partitioningLosesOrder,
       final PlannerContext plannerContext,
       final RowSignature sourceRowSignature,
@@ -342,11 +341,11 @@ public class Windowing
   /**
    * Computes the list of operators that are to be applied in an optimised order
    *
-   * @param priorCollation         the order of the input rows, if there is one the operators may rely on
+   * @param priorCollation         the order of the input rows, as far as the operators may rely on it
    * @param partitioningLosesOrder whether partitioning the rows by other columns loses the order they had before
    */
   private static List<OperatorFactory> computeWindowOperations(
-      @Nullable final RelCollation priorCollation,
+      final RelCollation priorCollation,
       final boolean partitioningLosesOrder,
       final RowSignature sourceRowSignature,
       List<WindowComputationProcessor> windowGroupProcessors
@@ -356,13 +355,10 @@ public class Windowing
     // Track prior partition columns and sort columns group-to-group, so we only insert sorts and repartitions if
     // we really need to.
     List<String> priorPartitionColumns = null;
-    LinkedHashSet<ColumnWithDirection> priorSortColumns = new LinkedHashSet<>();
-
-    if (priorCollation != null) {
-      // Populate initial priorSortColumns using collation of the input to the window operation. Allows us to skip
-      // the initial sort operator if the rows were already in the desired order.
-      priorSortColumns = computeSortColumnsFromRelCollation(priorCollation, sourceRowSignature);
-    }
+    // Populate initial priorSortColumns using collation of the input to the window operation. Allows us to skip
+    // the initial sort operator if the rows were already in the desired order.
+    LinkedHashSet<ColumnWithDirection> priorSortColumns =
+        computeSortColumnsFromRelCollation(priorCollation, sourceRowSignature);
 
     // sort the processors to optimise the order of window operators
     // currently we are moving the empty groups to the front

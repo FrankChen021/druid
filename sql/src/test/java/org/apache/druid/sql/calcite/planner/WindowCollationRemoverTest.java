@@ -95,7 +95,7 @@ public class WindowCollationRemoverTest extends InitializedNullHandlingTest
     // The planner rule that creates a window also uses the builder for projections above it.
     final RelNode input = pushSortedRows(builder).build();
     final RelTraitSet noCollation = projectWithWindow.getTraitSet();
-    builder.push(LogicalWindow.create(noCollation, input, List.of(), input.getRowType(), List.of()))
+    builder.push(LogicalWindow.create(noCollation, List.of(), input, List.of(), input.getRowType(), List.of()))
            .project(builder.field("a"))
            .project(builder.call(SqlStdOperatorTable.UNARY_MINUS, builder.field("a")), builder.field("a"));
     Assertions.assertEquals(
