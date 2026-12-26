@@ -214,10 +214,15 @@ public class OnHeapAggregateProjection implements IncrementalIndexRowSelector
                                      + OnheapIncrementalIndex.ROUGH_OVERHEAD_PER_MAP_ENTRY;
       totalSizeInBytes.addAndGet(projectionRowSize);
       numEntries.incrementAndGet();
+      final int rowIndex = rowCounter.getAndIncrement();
+      aggregators.put(rowIndex, aggs);
+      if (IncrementalIndexRow.EMPTY_ROW_INDEX != factsHolder.putIfAbsent(subKey, rowIndex)) {
+        throw DruidException.defensive(
+            "Encountered existing fact entry for new key in projection[%s]",
+            projectionSchema.getName()
+        );
+      }
     }
-    final int rowIndex = rowCounter.getAndIncrement();
-    aggregators.put(rowIndex, aggs);
-    factsHolder.putIfAbsent(subKey, rowIndex);
   }
 
   @Override
@@ -272,7 +277,8 @@ public class OnHeapAggregateProjection implements IncrementalIndexRowSelector
   @Override
   public int getLastRowIndex()
   {
-    return rowCounter.get();
+    // rowCounter is the number of rows, and the row that is added next gets this number as its index.
+    return rowCounter.get() - 1;
   }
 
   @Override

@@ -278,7 +278,17 @@ public class StringDimensionIndexer extends DictionaryEncodedColumnIndexer<int[]
   @Override
   public int getUnsortedEncodedKeyComponentHashCode(int[] key)
   {
+    // [] and [null] are equivalent, see compareUnsortedEncodedKeyComponents
+    if (key != null && key.length == 1 && key[0] == dimLookup.getIdForNull()) {
+      return Arrays.hashCode(IntArrays.EMPTY_ARRAY);
+    }
     return Arrays.hashCode(key);
+  }
+
+  @Override
+  public boolean isHashCodeConsistentWithCompare(int[] key)
+  {
+    return true;
   }
 
   @Override
