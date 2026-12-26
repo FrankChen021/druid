@@ -34,6 +34,7 @@ import org.apache.druid.query.Druids;
 import org.apache.druid.query.OrderBy;
 import org.apache.druid.query.Query;
 import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.QueryContexts;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.TableDataSource;
 import org.apache.druid.query.UnnestDataSource;
@@ -65,6 +66,8 @@ import org.apache.druid.sql.calcite.planner.ColumnMappings;
 import org.apache.druid.sql.calcite.util.CalciteTests;
 import org.apache.druid.timeline.SegmentId;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.util.Collections;
 import java.util.HashMap;
@@ -2181,6 +2184,77 @@ public class MSQWindowTest extends MSQTestBase
         .setExpectedCountersForStageWorkerChannel(
             CounterSnapshotMatcher.with().rows(4).bytes(439).frames(1),
             4, 3, "shuffle"
+        )
+        .verifyResults();
+  }
+
+  /**
+   * MSQ may return the groups of a GROUP BY in any order, so they must be sorted before the window function runs.
+   */
+  @EnumSource(QueryContexts.PlannerStrategy.class)
+  @ParameterizedTest
+  public void testWindowOrderedByGroupingKey(final QueryContexts.PlannerStrategy plannerStrategy)
+  {
+    final Map<String, Object> context =
+        QueryContext.builder()
+                    .putAll(DEFAULT_MSQ_CONTEXT)
+                    .put(QueryContextParameters.MAX_NUM_TASKS, 5)
+                    .put(QueryContextParameters.PLANNER_STRATEGY, plannerStrategy)
+                    .toMap();
+
+    final GroupByQuery groupByQuery =
+        GroupByQuery.builder()
+                    .setDataSource(CalciteTests.DATASOURCE1)
+                    .setInterval(querySegmentSpec(Filtration.eternity()))
+                    .setGranularity(Granularities.ALL)
+                    .setDimensions(dimensions(new DefaultDimensionSpec("m1", "d0", ColumnType.FLOAT)))
+                    .setContext(context)
+                    .build();
+
+    final AggregatorFactory[] aggs = {new DoubleSumAggregatorFactory("w0", "d0")};
+
+    final WindowOperatorQuery windowQuery = new WindowOperatorQuery(
+        new QueryDataSource(groupByQuery),
+        new LegacySegmentSpec(Intervals.ETERNITY),
+        context,
+        RowSignature.builder().add("d0", ColumnType.FLOAT).add("w0", ColumnType.DOUBLE).build(),
+        ImmutableList.of(
+            new NaiveSortOperatorFactory(ImmutableList.of(ColumnWithDirection.ascending("d0"))),
+            new NaivePartitioningOperatorFactory(ImmutableList.of()),
+            new WindowOperatorFactory(new WindowFramedAggregateProcessor(WindowFrame.forOrderBy("d0"), aggs))
+        ),
+        null
+    );
+
+    testSelectQuery()
+        .setSql("SELECT m1, SUM(m1) OVER (ORDER BY m1) AS running_total FROM foo GROUP BY m1")
+        .setQueryContext(context)
+        .setExpectedMSQSpec(
+            LegacyMSQSpec.builder()
+                         .query(windowQuery)
+                         .columnMappings(
+                             new ColumnMappings(
+                                 ImmutableList.of(
+                                     new ColumnMapping("d0", "m1"),
+                                     new ColumnMapping("w0", "running_total")
+                                 )
+                             )
+                         )
+                         .tuningConfig(MSQTuningConfig.defaultConfig())
+                         .build()
+        )
+        .setExpectedRowSignature(
+            RowSignature.builder().add("m1", ColumnType.FLOAT).add("running_total", ColumnType.DOUBLE).build()
+        )
+        .setExpectedResultRows(
+            ImmutableList.of(
+                new Object[]{1.0f, 1.0},
+                new Object[]{2.0f, 3.0},
+                new Object[]{3.0f, 6.0},
+                new Object[]{4.0f, 10.0},
+                new Object[]{5.0f, 15.0},
+                new Object[]{6.0f, 21.0}
+            )
         )
         .verifyResults();
   }

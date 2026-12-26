@@ -1785,6 +1785,66 @@ public class MSQReplaceTest extends MSQTestBase
                      .verifyResults();
   }
 
+  /**
+   * CLUSTERED BY becomes an ORDER BY. The planner must keep it, even if the GROUP BY has the same column first,
+   * because only the columns in CLUSTERED BY belong into the shard spec.
+   */
+  @EnumSource(QueryContexts.PlannerStrategy.class)
+  @ParameterizedTest
+  public void testReplaceClusteredByFirstGroupingKey(final QueryContexts.PlannerStrategy plannerStrategy)
+  {
+    final Map<String, Object> context =
+        QueryContext.builder()
+                    .putAll(QUERY_CONTEXT_WITH_REPLACE_LOCK_AND_COMPACTION_STATE)
+                    .put(QueryContextParameters.PLANNER_STRATEGY, plannerStrategy)
+                    .toMap();
+    final RowSignature rowSignature = RowSignature.builder()
+                                                  .add("__time", ColumnType.LONG)
+                                                  .add("dim1", ColumnType.STRING)
+                                                  .add("dim2", ColumnType.STRING)
+                                                  .add("cnt", ColumnType.LONG)
+                                                  .build();
+
+    testIngestQuery().setSql(
+                         "REPLACE INTO foo1\n"
+                         + "OVERWRITE ALL\n"
+                         + "SELECT dim1, dim2, COUNT(*) AS cnt\n"
+                         + "FROM foo\n"
+                         + "GROUP BY dim1, dim2\n"
+                         + "PARTITIONED BY ALL\n"
+                         + "CLUSTERED BY dim1"
+                     )
+                     .setExpectedDataSource("foo1")
+                     .setExpectedShardSpec(DimensionRangeShardSpec.class)
+                     .setExpectedRowSignature(rowSignature)
+                     .setQueryContext(context)
+                     .setExpectedSegments(ImmutableSet.of(SegmentId.of("foo1", Intervals.ETERNITY, "test", 0)))
+                     .setExpectedResultRows(
+                         ImmutableList.of(
+                             new Object[]{0L, "", "a", 1L},
+                             new Object[]{0L, "1", "a", 1L},
+                             new Object[]{0L, "10.1", null, 1L},
+                             new Object[]{0L, "2", "", 1L},
+                             new Object[]{0L, "abc", null, 1L},
+                             new Object[]{0L, "def", "abc", 1L}
+                         )
+                     )
+                     .setExpectedLastCompactionState(
+                         expectedCompactionState(
+                             context,
+                             Collections.singletonList("dim1"),
+                             Arrays.asList(
+                                 new StringDimensionSchema("dim1"),
+                                 new StringDimensionSchema("dim2"),
+                                 new LongDimensionSchema("cnt")
+                             ),
+                             GranularityType.ALL,
+                             Intervals.ETERNITY
+                         )
+                     )
+                     .verifyResults();
+  }
+
   @MethodSource("data")
   @ParameterizedTest(name = "{index}:with context {0}")
   public void testReplaceSegmentsInsertIntoNewTable(String contextName, Map<String, Object> context)

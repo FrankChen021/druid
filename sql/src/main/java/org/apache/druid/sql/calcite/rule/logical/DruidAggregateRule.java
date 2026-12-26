@@ -32,6 +32,7 @@ import org.apache.calcite.rel.logical.LogicalAggregate;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.rel.logical.DruidAggregate;
 import org.apache.druid.sql.calcite.rel.logical.DruidLogicalConvention;
+import org.apache.druid.sql.calcite.run.EngineFeature;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -74,7 +75,9 @@ public class DruidAggregateRule extends ConverterRule
   private RelTraitSet deriveTraits(Aggregate aggregate, RelTraitSet traits)
   {
     final RelCollation collation = traits.getTrait(RelCollationTraitDef.INSTANCE);
-    if ((collation == null || collation.getFieldCollations().isEmpty()) && aggregate.getGroupSets().size() == 1) {
+    if (plannerContext.featureAvailable(EngineFeature.GROUPBY_IMPLICITLY_SORTS)
+        && (collation == null || collation.getFieldCollations().isEmpty())
+        && aggregate.getGroupSets().size() == 1) {
       // Druid sorts by grouping keys when grouping. Add the collation.
       // Note: [aggregate.getGroupSets().size() == 1] above means that collation isn't added for GROUPING SETS.
       final List<RelFieldCollation> sortFields = new ArrayList<>();
