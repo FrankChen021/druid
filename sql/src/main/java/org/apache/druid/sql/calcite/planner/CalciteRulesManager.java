@@ -113,6 +113,8 @@ public class CalciteRulesManager
   private static final int HEP_DEFAULT_MATCH_LIMIT = Integer.parseInt(
       System.getProperty(HEP_DEFAULT_MATCH_LIMIT_CONFIG_STRING, "1200")
   );
+  private static final int DECOUPLED_MATCHES_PER_NODE = 100;
+
   /**
    * Rules from {@link org.apache.calcite.plan.RelOptRules#BASE_RULES}, minus:
    *
@@ -294,9 +296,36 @@ public class CalciteRulesManager
 
   private Program buildDecoupledLogicalOptimizationProgram(PlannerContext plannerContext)
   {
+    return (planner, rel, traits, materializations, lattices) ->
+        buildDecoupledLogicalOptimizationProgram(plannerContext, getDecoupledMatchLimit(rel))
+            .run(planner, rel, traits, materializations, lattices);
+  }
+
+  /**
+   * Returns how often the decoupled planner may apply rules to a query.
+   * The limit is only meant to stop rules that undo each other, so it grows with the query.
+   * If the optimization of a large query stopped halfway, the query could fail:
+   * window functions, for example, are only supported after a rule rewrote them.
+   */
+  private static int getDecoupledMatchLimit(final RelNode rel)
+  {
+    return Math.max(HEP_DEFAULT_MATCH_LIMIT, DECOUPLED_MATCHES_PER_NODE * countNodes(rel));
+  }
+
+  private static int countNodes(final RelNode rel)
+  {
+    int count = 1;
+    for (final RelNode input : rel.getInputs()) {
+      count += countNodes(input);
+    }
+    return count;
+  }
+
+  private Program buildDecoupledLogicalOptimizationProgram(final PlannerContext plannerContext, final int matchLimit)
+  {
     final HepProgramBuilder builder = HepProgram.builder();
     builder.addMatchOrder(HepMatchOrder.BOTTOM_UP);
-    builder.addMatchLimit(CalciteRulesManager.HEP_DEFAULT_MATCH_LIMIT);
+    builder.addMatchLimit(matchLimit);
     builder.addRuleCollection(baseRuleSet(plannerContext, false));
     builder.addRuleInstance(CoreRules.UNION_MERGE);
     builder.addRuleInstance(FilterCorrelateRule.Config.DEFAULT.toRule());

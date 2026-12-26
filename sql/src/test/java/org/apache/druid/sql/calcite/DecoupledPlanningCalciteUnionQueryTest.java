@@ -20,9 +20,12 @@
 package org.apache.druid.sql.calcite;
 
 import com.google.common.collect.ImmutableList;
+import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+
+import java.util.Collections;
 
 public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTest
 {
@@ -36,6 +39,44 @@ public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTes
   protected QueryTestBuilder testBuilder()
   {
     return decoupledExtension.testBuilder();
+  }
+
+  @Test
+  public void testUnionAllOfManyNestedQueries()
+  {
+    skipVectorize();
+    String input =
+        """
+            SELECT dim1, m1
+            FROM foo""";
+    for (int i = 0; i < 10; i++) {
+      input = StringUtils.format(
+          """
+              SELECT dim1, m1 + 1 AS m1
+              FROM (%s)
+              WHERE m1 > %d""",
+          input,
+          i
+      );
+    }
+    // Window functions are only supported after a rule rewrote them, and other rules have to be applied more than 1,200 times before that.
+    final String arm = StringUtils.format(
+        """
+            SELECT ROW_NUMBER() OVER () AS r
+            FROM (%s)""",
+        input
+    );
+    testBuilder()
+        .sql(
+            StringUtils.format(
+                """
+                    SELECT SUM(r)
+                    FROM (%s)""",
+                String.join("\nUNION ALL\n", Collections.nCopies(60, arm))
+            )
+        )
+        .expectedResults(ImmutableList.of(new Object[]{1260L}))
+        .run();
   }
 
   @Test
