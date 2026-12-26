@@ -34,6 +34,7 @@ import org.apache.druid.query.DataSource;
 import org.apache.druid.query.FilteredDataSource;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.UnionDataSource;
+import org.apache.druid.query.planning.ExecutionVertex;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.querygen.DruidQueryGenerator.PDQVertexFactory.PDQVertex;
 import org.apache.druid.sql.calcite.planner.querygen.SourceDescProducer.SourceDesc;
@@ -339,8 +340,9 @@ public class DruidQueryGenerator
       {
         if (source == null) {
           source = realGetSource();
-          if (partialDruidQuery.getWindow() != null && source.dataSource.isProcessable()) {
-            // Window functions can't read the segments of a datasource, only the rows of a query.
+          if (partialDruidQuery.getWindow() != null
+              && (source.dataSource.isProcessable() || ExecutionVertex.ofDataSource(source.dataSource).isTableBased())) {
+            // Window functions can only read the rows of a query, because nothing merges the rows that they read from several segments.
             final RelNode scan = partialDruidQuery.getScan();
             source = toSubquery(
                 scan instanceof SourceDescProducer

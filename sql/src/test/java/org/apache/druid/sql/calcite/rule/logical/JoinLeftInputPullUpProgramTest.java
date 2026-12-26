@@ -39,6 +39,7 @@ import org.apache.druid.query.JoinAlgorithm;
 import org.apache.druid.query.QueryContext;
 import org.apache.druid.sql.calcite.planner.DruidTypeSystem;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
+import org.apache.druid.sql.calcite.run.EngineFeature;
 import org.apache.druid.sql.calcite.run.QueryMaker;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -55,6 +56,11 @@ public class JoinLeftInputPullUpProgramTest
                                                                             .add("s", SqlTypeName.VARCHAR)
                                                                             .add("l", SqlTypeName.BIGINT)
                                                                             .build();
+
+  private static final RelDataType TIME_TABLE_TYPE = DruidTypeSystem.TYPE_FACTORY.builder()
+                                                                                 .add("s", SqlTypeName.VARCHAR)
+                                                                                 .add("__time", SqlTypeName.BIGINT)
+                                                                                 .build();
 
   private PlannerContext plannerContext;
   private RelOptCluster cluster;
@@ -187,6 +193,192 @@ public class JoinLeftInputPullUpProgramTest
     );
   }
 
+  /**
+   * The upper join would read the lower one directly, and expressions on table a would run before the lower join.
+   */
+  @ParameterizedTest
+  @EnumSource(value = JoinRelType.class, names = {"RIGHT", "FULL"})
+  public void test_leftInputIsJoinThatKeepsAllRowsOfTheRightTable(final JoinRelType joinType)
+  {
+    scan("a");
+    scan("b");
+    join(joinType);
+    builder.project(builder.field(2), builder.field(1));
+    scan("c");
+    join(JoinRelType.INNER);
+    builder.project(upper("s"), builder.field("l"));
+    scan("d");
+    join(JoinRelType.INNER);
+    assertUnchanged();
+  }
+
+  /**
+   * Calcite would replace these filters by an empty table, which has no conversion to a Druid rel.
+   */
+  @Test
+  public void test_contradictingFilters()
+  {
+    scan("a").filter(isPositive("l"))
+             .project(builder.field("l"), builder.field("s"))
+             .filter(builder.lessThan(builder.field("l"), builder.literal(0)));
+    scan("b");
+    join(JoinRelType.INNER);
+    assertPlan(
+        """
+            LogicalProject(l=[$1], s=[$0], s0=[$2], l0=[$3])
+              LogicalFilter(condition=[AND(>($1, 0), <($1, 0))])
+                LogicalJoin(condition=[=($1, $2)], joinType=[inner])
+                  LogicalTableScan(table=[[a]])
+                  LogicalTableScan(table=[[b]])
+            """
+    );
+  }
+
+  /**
+   * The native engine can't sort the rows of table a, so both joins need the subquery that filters it.
+   */
+  @Test
+  public void test_sort()
+  {
+    scan("a").filter(isPositive("l"));
+    scan("b");
+    join(JoinRelType.INNER);
+    scan("c");
+    join(JoinRelType.INNER);
+    builder.filter(isPositive("l")).project(upper("s"), builder.field("l")).sort(0);
+    assertUnchanged();
+  }
+
+  @Test
+  public void test_sortOnEngineThatCanSortTables()
+  {
+    Mockito.when(plannerContext.featureAvailable(EngineFeature.SCAN_ORDER_BY_NON_TIME)).thenReturn(true);
+    scan("a").filter(isPositive("l"));
+    scan("b");
+    join(JoinRelType.INNER);
+    builder.sort(0);
+    assertPlan(
+        """
+            LogicalSort(sort0=[$0], dir0=[ASC])
+              LogicalFilter(condition=[>($1, 0)])
+                LogicalJoin(condition=[=($0, $2)], joinType=[inner])
+                  LogicalTableScan(table=[[a]])
+                  LogicalTableScan(table=[[b]])
+            """
+    );
+  }
+
+  @Test
+  public void test_limit()
+  {
+    scan("a").filter(isPositive("l"));
+    scan("b");
+    join(JoinRelType.INNER);
+    builder.limit(0, 10);
+    assertPlan(
+        """
+            LogicalSort(fetch=[10])
+              LogicalFilter(condition=[>($1, 0)])
+                LogicalJoin(condition=[=($0, $2)], joinType=[inner])
+                  LogicalTableScan(table=[[a]])
+                  LogicalTableScan(table=[[b]])
+            """
+    );
+  }
+
+  /**
+   * The GROUP BY reads the join, and the sort only reads the groups.
+   */
+  @Test
+  public void test_joinInSubqueryBelowSort()
+  {
+    scan("a").filter(isPositive("l"));
+    scan("b");
+    join(JoinRelType.INNER);
+    builder.aggregate(builder.groupKey("s"), builder.count(false, "c")).sort(1);
+    assertPlan(
+        """
+            LogicalSort(sort0=[$1], dir0=[ASC])
+              LogicalAggregate(group=[{0}], c=[COUNT()])
+                LogicalFilter(condition=[>($1, 0)])
+                  LogicalJoin(condition=[=($0, $2)], joinType=[inner])
+                    LogicalTableScan(table=[[a]])
+                    LogicalTableScan(table=[[b]])
+            """
+    );
+  }
+
+  @Test
+  public void test_sortByTimeOfLeftTable()
+  {
+    scan("a", TIME_TABLE_TYPE).filter(isPositive("__time"));
+    scan("b");
+    join(JoinRelType.INNER);
+    builder.project(builder.field("l"), builder.field("__time")).sort(1);
+    assertPlan(
+        """
+            LogicalSort(sort0=[$1], dir0=[ASC])
+              LogicalProject(l=[$3], __time=[$1])
+                LogicalFilter(condition=[>($1, 0)])
+                  LogicalJoin(condition=[=($0, $2)], joinType=[inner])
+                    LogicalTableScan(table=[[a]])
+                    LogicalTableScan(table=[[b]])
+            """
+    );
+  }
+
+  @Test
+  public void test_sortByTimeOfUnion()
+  {
+    scan("a", TIME_TABLE_TYPE);
+    scan("b", TIME_TABLE_TYPE);
+    builder.union(true).filter(isPositive("__time"));
+    scan("c");
+    join(JoinRelType.INNER);
+    builder.sort(1);
+    assertPlan(
+        """
+            LogicalSort(sort0=[$1], dir0=[ASC])
+              LogicalFilter(condition=[>($1, 0)])
+                LogicalJoin(condition=[=($0, $2)], joinType=[inner])
+                  LogicalUnion(all=[true])
+                    LogicalTableScan(table=[[a]])
+                    LogicalTableScan(table=[[b]])
+                  LogicalTableScan(table=[[c]])
+            """
+    );
+  }
+
+  @Test
+  public void test_sortByTimeOfRightTable()
+  {
+    scan("a").filter(isPositive("l"));
+    scan("b", TIME_TABLE_TYPE);
+    join(JoinRelType.INNER);
+    builder.sort(builder.field("__time"));
+    assertUnchanged();
+  }
+
+  @Test
+  public void test_sortByTimeAndOtherColumn()
+  {
+    scan("a", TIME_TABLE_TYPE).filter(isPositive("__time"));
+    scan("b");
+    join(JoinRelType.INNER);
+    builder.sort(1, 0);
+    assertUnchanged();
+  }
+
+  @Test
+  public void test_sortByExpressionOnTime()
+  {
+    scan("a", TIME_TABLE_TYPE).filter(isPositive("__time"));
+    scan("b");
+    join(JoinRelType.INNER);
+    builder.project(builder.call(SqlStdOperatorTable.UNARY_MINUS, builder.field("__time"))).sort(0);
+    assertUnchanged();
+  }
+
   @Test
   public void test_sortMergeJoin()
   {
@@ -277,8 +469,13 @@ public class JoinLeftInputPullUpProgramTest
 
   private RelBuilder scan(final String table)
   {
+    return scan(table, TABLE_TYPE);
+  }
+
+  private RelBuilder scan(final String table, final RelDataType type)
+  {
     return builder.push(
-        LogicalTableScan.create(cluster, RelOptTableImpl.create(null, TABLE_TYPE, List.of(table), null), List.of())
+        LogicalTableScan.create(cluster, RelOptTableImpl.create(null, type, List.of(table), null), List.of())
     );
   }
 

@@ -4068,6 +4068,39 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
+  @Test
+  public void testSortedJoinOfFilteredLookupAndLookup()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT *
+                FROM (
+                  SELECT
+                    a.k AS c1,
+                    b.k AS c2
+                  FROM (
+                    SELECT
+                      t.k,
+                      t.v
+                    FROM lookup.lookyloo AS t
+                    WHERE v > '10.1'
+                  ) AS a
+                  INNER JOIN lookup.lookyloo AS b ON a.k = b.k
+                ) AS t
+                ORDER BY c1, c2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"6", "6"},
+                new Object[]{"a", "a"},
+                new Object[]{"abc", "abc"},
+                new Object[]{"nosuchkey", "nosuchkey"}
+            )
+        )
+        .run();
+  }
+
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testFilterOnKeyThatIsJoinedWithExpressionOnAnotherJoinedTable(final Map<String, Object> queryContext)
@@ -7026,6 +7059,7 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
+  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.JOIN_FILTER_LOCATIONS)
   @Test
   public void testLeftJoinWithTimeFilterAndNonTimeOrderBy()
   {
