@@ -4587,7 +4587,29 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported(Modes.UNNEST_RESULT_MISMATCH)
+  @Test
+  public void testUnnestTwiceWithFirstColumnOnlyInFilter()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, u2
+                FROM foo
+                CROSS JOIN UNNEST(MV_TO_ARRAY(dim3)) AS a(u1)
+                CROSS JOIN UNNEST(ARRAY[dim1, dim2]) AS b(u2)
+                WHERE u1 = 'b'"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", ""},
+                new Object[]{"", "a"},
+                new Object[]{"10.1", "10.1"},
+                new Object[]{"10.1", null}
+            )
+        )
+        .run();
+  }
+
   @DecoupledTestConfig(ignoreExpectedQueriesReason = IgnoreQueriesReason.UNNEST_EXTRA_SCANQUERY)
   @Test
   public void testUnnestThriceWithFiltersOnDimAndUnnestCol()
@@ -6756,13 +6778,13 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                           expressionVirtualColumn("j0.unnest", "array(\"m1\",\"m2\")", ColumnType.FLOAT_ARRAY),
                           null
                       ),
-                      nestedExpressionVirtualColumn(ds("j0.unnest"), "\"dim3\"", ColumnType.STRING),
+                      nestedExpressionVirtualColumn("_j0.unnest", "\"dim3\"", ColumnType.STRING),
                       null
                   ))
                   .intervals(querySegmentSpec(Intervals.of("2000-01-02T00:00:00.000Z/2000-01-03T00:10:00.001Z")))
                   .resultFormat(ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST)
                   .context(QUERY_CONTEXT_UNNEST)
-                  .columns(ds("j0.unnest"))
+                  .columns("_j0.unnest")
                   .columnTypes(ColumnType.STRING)
                   .build()
         ),
@@ -6797,16 +6819,16 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                               expressionVirtualColumn("j0.unnest", "array(\"m1\",\"m2\")", ColumnType.FLOAT_ARRAY),
                               null
                           ),
-                          expressionVirtualColumn(ds("j0.unnest"), "array(\"dim1\",\"dim2\")", ColumnType.STRING_ARRAY),
+                          expressionVirtualColumn("_j0.unnest", "array(\"dim1\",\"dim2\")", ColumnType.STRING_ARRAY),
                           null
                       ),
-                      nestedExpressionVirtualColumn(ds(ds("j0.unnest")), "\"dim3\"", ColumnType.STRING),
+                      nestedExpressionVirtualColumn("__j0.unnest", "\"dim3\"", ColumnType.STRING),
                       null
                   ))
                   .intervals(querySegmentSpec(Intervals.of("2000-01-02T00:00:00.000Z/2000-01-03T00:10:00.001Z")))
                   .resultFormat(ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST)
                   .context(QUERY_CONTEXT_UNNEST)
-                  .columns(ds(ds("j0.unnest")))
+                  .columns("__j0.unnest")
                   .columnTypes(ColumnType.STRING)
                   .build()
         ),
