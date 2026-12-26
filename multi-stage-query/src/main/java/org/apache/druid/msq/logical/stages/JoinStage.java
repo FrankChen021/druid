@@ -40,6 +40,7 @@ import org.apache.druid.sql.calcite.planner.Calcites;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.querygen.DruidQueryGenerator.DruidNodeStack;
 import org.apache.druid.sql.calcite.planner.querygen.SourceDescProducer.SourceDesc;
+import org.apache.druid.sql.calcite.rel.CannotBuildQueryException;
 import org.apache.druid.sql.calcite.rel.DruidJoinQueryRel;
 import org.apache.druid.sql.calcite.rel.VirtualColumnRegistry;
 import org.apache.druid.sql.calcite.rel.logical.DruidJoin;
@@ -174,6 +175,9 @@ public class JoinStage
     // SqlOperatorConversion and Expressions bridge class
     plannerContext.setJoinExpressionVirtualColumnRegistry(null);
 
+    if (condition == null) {
+      throw new CannotBuildQueryException(join, join.getCondition());
+    }
     if (!virtualColumnRegistry.isEmpty()) {
       throw DruidException.defensive("Not sure how to handle this right now - it should be fixed");
     }
