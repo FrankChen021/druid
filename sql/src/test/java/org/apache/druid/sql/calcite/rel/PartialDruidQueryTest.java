@@ -325,7 +325,7 @@ public class PartialDruidQueryTest extends InitializedNullHandlingTest
       rowType.add("w" + i, BIGINT);
     }
     return query.withWindow(
-        LogicalWindow.create(scan.getTraitSet(), scan, List.of(), rowType.build(), List.of(groups))
+        LogicalWindow.create(scan.getTraitSet(), List.of(), scan, List.of(), rowType.build(), List.of(groups))
     );
   }
 
