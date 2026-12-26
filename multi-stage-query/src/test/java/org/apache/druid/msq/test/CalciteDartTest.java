@@ -35,10 +35,18 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.util.Map;
+
 @SqlTestFrameworkConfig.ComponentSupplier(DartComponentSupplier.class)
 @TestMethodOrder(MethodOrderer.MethodName.class)
 public class CalciteDartTest extends BaseCalciteQueryTest
 {
+  /**
+   * By default, each stage has a single partition, which hides mistakes in the shuffles between stages.
+   */
+  private static final Map<String, Object> SEVERAL_PARTITIONS =
+      QueryContext.ofMap(QueryContextParameters.TARGET_PARTITIONS_PER_WORKER, 3);
+
   @Override
   protected QueryTestBuilder testBuilder()
   {
@@ -292,6 +300,54 @@ public class CalciteDartTest extends BaseCalciteQueryTest
                 new Object[] {"1", 1L},
                 new Object[] {"10.1", 1L},
                 new Object[] {"2", 1L}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testCountWithSeveralPartitions()
+  {
+    testBuilder()
+        .queryContext(SEVERAL_PARTITIONS)
+        .sql("SELECT COUNT(*), SUM(l1) FROM numfoo")
+        .expectedResults(ImmutableList.of(new Object[]{6L, 325330L}))
+        .run();
+  }
+
+  @Test
+  public void testOrderByWithSeveralPartitions()
+  {
+    testBuilder()
+        .queryContext(SEVERAL_PARTITIONS)
+        .sql("SELECT dim1 FROM foo ORDER BY dim1 DESC")
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"def"},
+                new Object[]{"abc"},
+                new Object[]{"2"},
+                new Object[]{"10.1"},
+                new Object[]{"1"},
+                new Object[]{""}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testGroupByOrderByAggregatorWithSeveralPartitions()
+  {
+    testBuilder()
+        .queryContext(SEVERAL_PARTITIONS)
+        .sql("SELECT dim1, SUM(m1) FROM foo GROUP BY dim1 ORDER BY 2 DESC")
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"abc", 6.0},
+                new Object[]{"def", 5.0},
+                new Object[]{"1", 4.0},
+                new Object[]{"2", 3.0},
+                new Object[]{"10.1", 2.0},
+                new Object[]{"", 1.0}
             )
         )
         .run();
