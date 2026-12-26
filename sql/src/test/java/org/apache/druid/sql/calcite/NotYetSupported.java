@@ -110,8 +110,6 @@ public @interface NotYetSupported
     TIME_ORDERED_SCALAR_SUBQUERY(Scope.DECOUPLED, Exception.class, "Time-ordering on scan queries is only supported for queries with segment specs"),
     WINDOW_ON_TABLE(Scope.DECOUPLED, DruidException.class, "Cannot convert query parts into an actual query"),
 
-    DD_RESTRICTED_DATASOURCE_SUPPORT(Scope.DECOUPLED_DART, DruidException.class, "ForbiddenException: Unauthorized"),
-    DD_RESTRICTED_DATASOURCE_SUPPORT2(Scope.DECOUPLED_DART, AssertionError.class, "Unauthorized"),
     NO_INFORMATION_SCHEMA_SUPPORT(Scope.DECOUPLED_DART, DruidException.class, "INFORMATION_SCHEMA"),
     DD_UNION(Scope.DECOUPLED_DART, DruidException.class, "DruidUnion.DRUID_LOGICAL"),
     DD_WINDOW(Scope.DECOUPLED_DART, DruidException.class, "DruidWindow.DRUID_LOGICAL"),

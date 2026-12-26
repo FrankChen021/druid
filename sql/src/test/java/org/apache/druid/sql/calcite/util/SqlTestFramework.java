@@ -74,7 +74,7 @@ import org.apache.druid.query.groupby.GroupByStatsProvider;
 import org.apache.druid.query.groupby.GroupingEngine;
 import org.apache.druid.query.groupby.TestGroupByBuffers;
 import org.apache.druid.query.lookup.LookupExtractorFactoryContainerProvider;
-import org.apache.druid.query.policy.NoopPolicyEnforcer;
+import org.apache.druid.query.policy.PolicyEnforcer;
 import org.apache.druid.query.topn.TopNQueryConfig;
 import org.apache.druid.quidem.ProjectPathUtils;
 import org.apache.druid.quidem.TestSqlModule;
@@ -831,7 +831,7 @@ public class SqlTestFramework
           framework.builder.catalogResolver,
           framework.builder.catalogTableWriter,
           authConfig != null ? authConfig : new AuthConfig(),
-          NoopPolicyEnforcer.instance(),
+          framework.injector.getInstance(PolicyEnforcer.class),
           new DruidHookDispatcher()
       );
       componentSupplier.finalizePlanner(this);
