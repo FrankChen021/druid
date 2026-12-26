@@ -158,9 +158,17 @@ public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTes
                 FROM (
                   SELECT *
                   FROM (
-                    SELECT dim1, 1 AS source FROM foo GROUP BY dim1
+                    SELECT
+                      dim1,
+                      1 AS source
+                    FROM foo
+                    GROUP BY dim1
                     UNION ALL
-                    SELECT dim1, 2 AS source FROM numfoo GROUP BY dim1
+                    SELECT
+                      dim1,
+                      2 AS source
+                    FROM numfoo
+                    GROUP BY dim1
                   )
                   ORDER BY dim1, source
                   LIMIT 5
