@@ -20,9 +20,9 @@
 package org.apache.druid.data.input.parquet.simple;
 
 import com.jayway.jsonpath.Configuration;
-import com.jayway.jsonpath.JsonPath;
 import com.jayway.jsonpath.Option;
 import com.jayway.jsonpath.spi.json.JsonProvider;
+import org.apache.druid.java.util.common.parsers.JSONPathExtractors;
 import org.apache.druid.java.util.common.parsers.NotImplementedMappingProvider;
 import org.apache.druid.java.util.common.parsers.ObjectFlatteners;
 import org.apache.parquet.example.data.Group;
@@ -81,11 +81,8 @@ public class ParquetGroupFlattenerMaker implements ObjectFlatteners.FlattenerMak
   @Override
   public Function<Group, Object> makeJsonPathExtractor(String expr)
   {
-    final JsonPath jsonPath = JsonPath.compile(expr);
-    return record -> {
-      Object val = jsonPath.read(record, jsonPathConfiguration);
-      return finalizeConversion(val);
-    };
+    final Function<Object, Object> extractor = JSONPathExtractors.create(expr, jsonPathConfiguration);
+    return record -> finalizeConversion(extractor.apply(record));
   }
 
   @Nullable

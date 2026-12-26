@@ -23,7 +23,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.BinaryNode;
 import com.google.common.collect.FluentIterable;
 import com.jayway.jsonpath.Configuration;
-import com.jayway.jsonpath.JsonPath;
 import com.jayway.jsonpath.Option;
 import com.jayway.jsonpath.spi.json.JsonProvider;
 import com.jayway.jsonpath.spi.mapper.JacksonMappingProvider;
@@ -105,8 +104,8 @@ public class JSONFlattenerMaker implements ObjectFlatteners.FlattenerMaker<JsonN
   @Override
   public Function<JsonNode, Object> makeJsonPathExtractor(final String expr)
   {
-    final JsonPath jsonPath = JsonPath.compile(expr);
-    return node -> finalizeConversionForMap(jsonPath.read(node, JSONPATH_CONFIGURATION));
+    final Function<Object, Object> extractor = JSONPathExtractors.create(expr, JSONPATH_CONFIGURATION);
+    return node -> finalizeConversionForMap(extractor.apply(node));
   }
 
   @Override
