@@ -64,11 +64,12 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   {
     testBuilder()
         .sql(
-            "SELECT DATA_TYPE, COUNT(*)\n"
-            + "FROM INFORMATION_SCHEMA.COLUMNS\n"
-            + "WHERE TABLE_SCHEMA = 'druid' AND TABLE_NAME = 'foo'\n"
-            + "GROUP BY DATA_TYPE\n"
-            + "ORDER BY DATA_TYPE"
+            """
+                SELECT DATA_TYPE, COUNT(*)
+                FROM INFORMATION_SCHEMA.COLUMNS
+                WHERE TABLE_SCHEMA = 'druid' AND TABLE_NAME = 'foo'
+                GROUP BY DATA_TYPE
+                ORDER BY DATA_TYPE"""
         )
         .expectedResults(
             ImmutableList.of(
