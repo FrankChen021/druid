@@ -95,10 +95,9 @@ public class GroupByColumnSelectorStrategyFactory implements ColumnSelectorStrat
         switch (capabilities.getElementType().getType()) {
           case LONG:
           case STRING:
+          case FLOAT:
           case DOUBLE:
             return DictionaryBuildingGroupByColumnSelectorStrategy.forType(capabilities.toColumnType());
-          case FLOAT:
-            // Array<Float> not supported in expressions, ingestion
           default:
             throw new IAE("Cannot create query type helper from invalid type [%s]", capabilities.asTypeString());
 

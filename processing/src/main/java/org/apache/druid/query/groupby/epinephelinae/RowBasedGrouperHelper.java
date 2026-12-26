@@ -1052,6 +1052,7 @@ public class RowBasedGrouperHelper
           final Object[] rhs = DimensionHandlerUtils.coerceToStringArray(key2.getKey()[i]);
           cmp = fieldTypes.get(i - dimStart).getNullableStrategy().compare(lhs, rhs);
         } else if (fieldTypes.get(i - dimStart).equals(ColumnType.LONG_ARRAY)
+                   || fieldTypes.get(i - dimStart).equals(ColumnType.FLOAT_ARRAY)
                    || fieldTypes.get(i - dimStart).equals(ColumnType.DOUBLE_ARRAY)) {
           final Object[] lhs = DimensionHandlerUtils.convertToArray(
               key1.getKey()[i],
@@ -1133,6 +1134,7 @@ public class RowBasedGrouperHelper
             );
           }
         } else if (fieldType.equals(ColumnType.LONG_ARRAY)
+                   || fieldType.equals(ColumnType.FLOAT_ARRAY)
                    || fieldType.equals(ColumnType.DOUBLE_ARRAY)) {
           cmp = fieldType.getNullableStrategy().compare(
               DimensionHandlerUtils.convertObjectToType(lhs, fieldType),

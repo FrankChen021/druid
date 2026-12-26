@@ -792,6 +792,7 @@ public class GroupByQuery extends BaseQuery<ResultRow>
         final Object[] rhsArr = DimensionHandlerUtils.coerceToStringArray(rhsObj);
         dimCompare = ColumnType.STRING_ARRAY.getNullableStrategy().compare(lhsArr, rhsArr);
       } else if (dimensionType.equals(ColumnType.LONG_ARRAY)
+                 || dimensionType.equals(ColumnType.FLOAT_ARRAY)
                  || dimensionType.equals(ColumnType.DOUBLE_ARRAY)) {
         final Object[] lhsArr = DimensionHandlerUtils.convertToArray(lhsObj, dimensionType.getElementType());
         final Object[] rhsArr = DimensionHandlerUtils.convertToArray(rhsObj, dimensionType.getElementType());
