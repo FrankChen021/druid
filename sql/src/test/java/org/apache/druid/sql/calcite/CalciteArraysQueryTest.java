@@ -7561,4 +7561,28 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
         )
         .run();
   }
+
+  @Test
+  public void testUnnestOfSubqueryWithOrderBy()
+  {
+    // Native sorts the unnested rows with a window query.
+    skipVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, d3
+                FROM (SELECT dim1, dim3 FROM foo LIMIT 6) AS t
+                CROSS JOIN UNNEST(MV_TO_ARRAY(t.dim3)) AS u(d3)
+                ORDER BY d3 DESC, dim1
+                LIMIT 3"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"2", "d"},
+                new Object[]{"10.1", "c"},
+                new Object[]{"", "b"}
+            )
+        )
+        .run();
+  }
 }
