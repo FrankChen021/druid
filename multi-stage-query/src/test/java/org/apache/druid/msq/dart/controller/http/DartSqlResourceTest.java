@@ -555,7 +555,10 @@ public class DartSqlResourceTest extends MSQTestBase
            .thenReturn(asyncContext);
 
     final SqlQuery sqlQuery = new SqlQuery(
-        "EXPLAIN PLAN FOR SELECT dim1 FROM foo",
+        """
+            EXPLAIN PLAN FOR
+            SELECT dim1
+            FROM foo""",
         ResultFormat.ARRAY,
         true,
         true,
