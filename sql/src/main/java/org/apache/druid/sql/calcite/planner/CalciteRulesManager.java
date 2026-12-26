@@ -35,7 +35,9 @@ import org.apache.calcite.plan.volcano.AbstractConverter;
 import org.apache.calcite.plan.volcano.VolcanoPlanner;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.core.Aggregate;
+import org.apache.calcite.rel.core.Correlate;
 import org.apache.calcite.rel.core.RelFactories;
+import org.apache.calcite.rel.core.Values;
 import org.apache.calcite.rel.metadata.DefaultRelMetadataProvider;
 import org.apache.calcite.rel.rules.AggregateExpandDistinctAggregatesRule;
 import org.apache.calcite.rel.rules.AggregateProjectMergeRule;
@@ -49,6 +51,8 @@ import org.apache.calcite.rel.rules.JoinPushThroughJoinRule;
 import org.apache.calcite.rel.rules.ProjectMergeRule;
 import org.apache.calcite.rel.rules.ProjectRemoveRule;
 import org.apache.calcite.rel.rules.PruneEmptyRules;
+import org.apache.calcite.rel.rules.PruneEmptyRules.RemoveEmptySingleRule.RemoveEmptySingleRuleConfig;
+import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.sql.SqlExplain;
 import org.apache.calcite.sql.SqlExplainFormat;
 import org.apache.calcite.sql.SqlExplainLevel;
@@ -87,6 +91,7 @@ import org.apache.druid.sql.calcite.rule.logical.DruidLogicalConventionProgram;
 import org.apache.druid.sql.calcite.rule.logical.DruidLogicalRules;
 import org.apache.druid.sql.calcite.rule.logical.DruidSortProjectTransposeRule;
 import org.apache.druid.sql.calcite.rule.logical.DruidSortRemoveConstantKeysRule;
+import org.apache.druid.sql.calcite.rule.logical.LogicalUnnest;
 import org.apache.druid.sql.calcite.rule.logical.LogicalUnnestRule;
 import org.apache.druid.sql.calcite.rule.logical.UnnestInputCleanupRule;
 import org.apache.druid.sql.calcite.run.EngineFeature;
@@ -182,18 +187,10 @@ public class CalciteRulesManager
       );
 
   /**
-   * Rules from {@link org.apache.calcite.plan.RelOptRules#ABSTRACT_RULES}, minus:
-   *
-   * 1) {@link CoreRules#UNION_MERGE} since it isn't very effective given how Druid unions currently operate, and is
-   * potentially expensive in terms of planning time.
-   * 2) {@link DateRangeRules#FILTER_INSTANCE} due to https://issues.apache.org/jira/browse/CALCITE-1601.
-   * 3) {@link CoreRules#UNION_PULL_UP_CONSTANTS} because it rewrites a Union into a Project over a Union and prunes
-   * the original Union (CALCITE-6586), which leaves plans that {@link org.apache.druid.sql.calcite.rel.DruidUnionRel}
-   * cannot plan and prevents {@link CoreRules#UNION_MERGE} from flattening unions in the decoupled planner.
+   * Rules that remove the parts of a query that can't return any rows.
    */
-  private static final List<RelOptRule> ABSTRACT_RULES =
+  private static final List<RelOptRule> PRUNE_EMPTY_RULES =
       ImmutableList.of(
-          CoreRules.AGGREGATE_ANY_PULL_UP_CONSTANTS,
           PruneEmptyRules.UNION_INSTANCE,
           PruneEmptyRules.INTERSECT_INSTANCE,
           PruneEmptyRules.MINUS_INSTANCE,
@@ -204,11 +201,49 @@ public class CalciteRulesManager
           PruneEmptyRules.JOIN_LEFT_INSTANCE,
           PruneEmptyRules.JOIN_RIGHT_INSTANCE,
           PruneEmptyRules.SORT_FETCH_ZERO_INSTANCE,
-          PruneEmptyRules.EMPTY_TABLE_INSTANCE,
-          CoreRules.PROJECT_TO_LOGICAL_PROJECT_AND_WINDOW,
-          CoreRules.FILTER_MERGE,
-          CoreRules.INTERSECT_TO_DISTINCT
+          PruneEmptyRules.EMPTY_TABLE_INSTANCE
       );
+
+  /**
+   * {@link #PRUNE_EMPTY_RULES}, and rules for window functions and {@code UNNEST},
+   * which is a {@link Correlate} at first and a {@link LogicalUnnest} later.
+   */
+  private static final List<RelOptRule> DECOUPLED_PRUNE_EMPTY_RULES =
+      ImmutableList.<RelOptRule>builder()
+                   .addAll(PRUNE_EMPTY_RULES)
+                   .add(RemoveEmptySingleRuleConfig.WINDOW.toRule())
+                   .add(PruneEmptyRules.CORRELATE_LEFT_INSTANCE)
+                   .add(PruneEmptyRules.CORRELATE_RIGHT_INSTANCE)
+                   .add(
+                       RemoveEmptySingleRuleConfig.PROJECT
+                           .withOperandSupplier(
+                               b0 -> b0.operand(LogicalUnnest.class)
+                                       .predicate(CalciteRulesManager::hasNoElements)
+                                       .anyInputs()
+                           )
+                           .withDescription("PruneEmptyUnnest")
+                           .toRule()
+                   )
+                   .build();
+
+  /**
+   * Rules from {@link org.apache.calcite.plan.RelOptRules#ABSTRACT_RULES}, minus:
+   *
+   * 1) {@link CoreRules#UNION_MERGE} since it isn't very effective given how Druid unions currently operate, and is
+   * potentially expensive in terms of planning time.
+   * 2) {@link DateRangeRules#FILTER_INSTANCE} due to https://issues.apache.org/jira/browse/CALCITE-1601.
+   * 3) {@link CoreRules#UNION_PULL_UP_CONSTANTS} because it rewrites a Union into a Project over a Union and prunes
+   * the original Union (CALCITE-6586), which leaves plans that {@link org.apache.druid.sql.calcite.rel.DruidUnionRel}
+   * cannot plan and prevents {@link CoreRules#UNION_MERGE} from flattening unions in the decoupled planner.
+   */
+  private static final List<RelOptRule> ABSTRACT_RULES =
+      ImmutableList.<RelOptRule>builder()
+                   .add(CoreRules.AGGREGATE_ANY_PULL_UP_CONSTANTS)
+                   .addAll(PRUNE_EMPTY_RULES)
+                   .add(CoreRules.PROJECT_TO_LOGICAL_PROJECT_AND_WINDOW)
+                   .add(CoreRules.FILTER_MERGE)
+                   .add(CoreRules.INTERSECT_TO_DISTINCT)
+                   .build();
 
   /**
    * Rules from {@link org.apache.calcite.plan.RelOptRules#ABSTRACT_RELATIONAL_RULES}, minus:
@@ -320,6 +355,8 @@ public class CalciteRulesManager
     builder.addRuleInstance(JoinExtractFilterRule.Config.DEFAULT.toRule());
     builder.addRuleInstance(FilterIntoJoinRuleConfig.DEFAULT.withPredicate(DruidJoinRule::isSupportedPredicate).toRule());
     builder.addRuleInstance(filterProjectTransposeRule(plannerContext));
+    // LogicalUnnestRule rejects an UNNEST if a filter that is never true has replaced its array by an empty input.
+    builder.addRuleCollection(DECOUPLED_PRUNE_EMPTY_RULES);
     builder.addRuleInstance(new LogicalUnnestRule());
     builder.addRuleInstance(new UnnestInputCleanupRule());
     builder.addRuleInstance(projectMergeRule(plannerContext));
@@ -327,6 +364,9 @@ public class CalciteRulesManager
 
     final HepProgramBuilder cleanupRules = HepProgram.builder();
     cleanupRules.addRuleInstance(filterProjectTransposeRule(plannerContext));
+    // Some filters turn out to be never true only at this point, for example after AGGREGATE_REMOVE.
+    // The native engine can't sort the empty input that is left of them.
+    cleanupRules.addRuleCollection(DECOUPLED_PRUNE_EMPTY_RULES);
     cleanupRules.addRuleInstance(projectMergeRule(plannerContext));
     cleanupRules.addRuleInstance(AggregateProjectMergeRule.Config.DEFAULT.toRule());
     return Programs.sequence(
@@ -339,6 +379,21 @@ public class CalciteRulesManager
   private static boolean isIngestion(final SqlNode statement)
   {
     return (statement instanceof SqlExplain explain ? explain.getExplicandum() : statement) instanceof DruidSqlIngest;
+  }
+
+  /**
+   * Whether an UNNEST can't return rows: its input has none, or only inline rows with NULL instead of an array.
+   */
+  private static boolean hasNoElements(final LogicalUnnest unnest)
+  {
+    if (!(unnest.getInput().stripped() instanceof Values values)) {
+      return false;
+    }
+    if (values.getTuples().isEmpty()) {
+      return true;
+    }
+    return unnest.getUnnestExpr() instanceof RexInputRef array
+           && values.getTuples().stream().allMatch(row -> row.get(array.getIndex()).isNull());
   }
 
   /**
