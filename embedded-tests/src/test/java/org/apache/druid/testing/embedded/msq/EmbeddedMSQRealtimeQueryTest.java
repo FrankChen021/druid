@@ -265,15 +265,17 @@ public class EmbeddedMSQRealtimeQueryTest extends BaseRealtimeQueryTest
     final long selectedCount = Long.parseLong(
         msqApis.runDartSql(
             PlannerStrategy.DECOUPLED,
-            "SELECT COUNT(*) FROM \"%s\"\n"
-            + "WHERE countryName IN (\n"
-            + "  SELECT countryName\n"
-            + "  FROM \"%s\"\n"
-            + "  WHERE countryName IS NOT NULL\n"
-            + "  GROUP BY 1\n"
-            + "  ORDER BY COUNT(*) DESC\n"
-            + "  LIMIT 1\n"
-            + ")",
+            """
+                SELECT COUNT(*)
+                FROM "%s"
+                WHERE countryName IN (
+                  SELECT countryName
+                  FROM "%s"
+                  WHERE countryName IS NOT NULL
+                  GROUP BY 1
+                  ORDER BY COUNT(*) DESC
+                  LIMIT 1
+                )""",
             dataSource,
             dataSource
         )
