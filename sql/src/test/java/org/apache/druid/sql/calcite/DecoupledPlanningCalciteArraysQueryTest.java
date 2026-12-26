@@ -114,4 +114,29 @@ public class DecoupledPlanningCalciteArraysQueryTest extends CalciteArraysQueryT
         invalidSqlIs("UNNEST WITH ORDINALITY is not supported")
     );
   }
+
+  @Test
+  public void testUnplannableUnnestUnsupportedOperator()
+  {
+    final String expectedError =
+        "Query could not be planned. A possible reason is [SQL query requires 'ITEM' operator that is not supported.]";
+
+    // In the array.
+    assertQueryIsUnplannable(
+        """
+            SELECT d
+            FROM foo
+            CROSS JOIN UNNEST(ARRAY[ARRAY[dim1, dim2][1]]) AS t(d)""",
+        expectedError
+    );
+    // In a filter on the unnested column, which becomes a part of the unnest datasource.
+    assertQueryIsUnplannable(
+        """
+            SELECT d
+            FROM foo
+            CROSS JOIN UNNEST(ARRAY[dim1, dim2]) AS t(d)
+            WHERE ARRAY[d, 'x'][1] = 'a'""",
+        expectedError
+    );
+  }
 }

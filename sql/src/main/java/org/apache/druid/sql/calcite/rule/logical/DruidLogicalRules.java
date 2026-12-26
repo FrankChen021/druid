@@ -129,7 +129,8 @@ public class DruidLogicalRules
                 LogicalJoin.class,
                 Convention.NONE,
                 DruidLogicalConvention.instance(),
-                DruidJoinRule.class.getSimpleName()
+                DruidJoinRule.class.getSimpleName(),
+                plannerContext
             ),
             DruidUnnestRule.INSTANCE
         )
