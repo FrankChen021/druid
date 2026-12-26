@@ -107,6 +107,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -114,6 +115,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 public class CalciteJoinQueryTest extends BaseCalciteQueryTest
 {
@@ -2826,6 +2828,117 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
             new Object[]{null, null, null, "nosuchkey", "mysteryvalue"}
         )
     );
+  }
+
+  @Test
+  public void testLeftJoinWithConditionOnRightTableBelowFilter()
+  {
+    testOuterJoinBelowFilter(
+        "SELECT l.dim1 AS k, r.m1 AS v FROM foo l LEFT JOIN foo r ON l.dim1 = r.dim1 AND r.m1 > 4",
+        "k <> '1'",
+        new Object[]{"", null},
+        new Object[]{"10.1", null},
+        new Object[]{"2", null},
+        new Object[]{"def", 5f},
+        new Object[]{"abc", 6f}
+    );
+  }
+
+  @Test
+  public void testRightJoinWithConditionOnLeftTableBelowFilter()
+  {
+    assumeFalse(isRunningMSQ() && isSortBasedJoin() == false, "MSQ refuses to do RIGHT join with broadcast.");
+    testOuterJoinBelowFilter(
+        "SELECT r.dim1 AS k, l.m1 AS v FROM foo l RIGHT JOIN foo r ON l.dim1 = r.dim1 AND l.m1 > 4",
+        "k <> '1'",
+        new Object[]{"", null},
+        new Object[]{"10.1", null},
+        new Object[]{"2", null},
+        new Object[]{"def", 5f},
+        new Object[]{"abc", 6f}
+    );
+  }
+
+  @Test
+  public void testFullJoinWithConditionOnRightTableBelowFilter()
+  {
+    assumeFalse(isRunningMSQ() && isSortBasedJoin() == false, "MSQ refuses to do FULL join with broadcast.");
+    // The filter turns this into a LEFT join.
+    testOuterJoinBelowFilter(
+        "SELECT l.dim1 AS k, r.m1 AS v FROM foo l FULL JOIN foo r ON l.dim1 = r.dim1 AND r.m1 > 4",
+        "k <> '1'",
+        new Object[]{"", null},
+        new Object[]{"10.1", null},
+        new Object[]{"2", null},
+        new Object[]{"def", 5f},
+        new Object[]{"abc", 6f}
+    );
+  }
+
+  @Test
+  public void testLeftJoinWithConditionOnRightTableBelowFilterForRowsWithoutMatch()
+  {
+    testOuterJoinBelowFilter(
+        "SELECT l.dim1 AS k, r.m1 AS v FROM foo l LEFT JOIN foo r ON l.dim1 = r.dim1 AND r.m1 > 4",
+        "v IS NULL",
+        new Object[]{"", null},
+        new Object[]{"10.1", null},
+        new Object[]{"2", null},
+        new Object[]{"1", null}
+    );
+  }
+
+  private void testOuterJoinBelowFilter(final String joinSql, final String filter, final Object[]... expectedResults)
+  {
+    assumeTrue(
+        isSortBasedJoin() || testBuilder().isDecoupledMode(),
+        "The coupled planner can only plan this with sort-merge joins."
+    );
+    // The join is a subquery, because the planner handles a filter directly above a sort-merge join in an earlier step.
+    testBuilder()
+        .sql("SELECT k, v FROM (" + joinSql + ") WHERE " + filter)
+        .expectedResults(new UnorderedResultsVerifier(Arrays.asList(expectedResults), ResultMatchMode.EQUALS, null))
+        .run();
+  }
+
+  @Test
+  public void testOuterJoinWithUnsupportedConditionOnOneTableBelowFilter()
+  {
+    assumeFalse(isRunningMSQ(), "MSQ can support some of these conditions with sort-merge joins.");
+    for (final String joinSql : Arrays.asList(
+        "SELECT l.dim1 AS k, r.m1 AS v FROM foo l LEFT JOIN foo r ON l.dim1 = r.dim1 AND l.m1 > 4",
+        "SELECT r.dim1 AS k, l.m1 AS v FROM foo l RIGHT JOIN foo r ON l.dim1 = r.dim1 AND r.m1 > 4",
+        "SELECT r.dim1 AS k, l.m1 AS v FROM foo l FULL JOIN foo r ON l.dim1 = r.dim1 AND r.m1 > 4"
+    )) {
+      assertQueryIsUnplannable(
+          "SELECT k, v FROM (" + joinSql + ") WHERE k <> '1'",
+          "SQL requires a join with 'GREATER_THAN' condition that is not supported."
+      );
+    }
+  }
+
+  @Test
+  public void testLeftJoinWithUnsupportedConditionOnBothTablesBelowFilter()
+  {
+    assertQueryIsUnplannable(
+        "SELECT k, v FROM (\n"
+        + "  SELECT l.dim1 AS k, r.m1 AS v FROM foo l LEFT JOIN foo r ON l.dim2 = r.dim2 AND l.m1 < r.m1\n"
+        + ") WHERE k <> '1'",
+        "SQL requires a join with 'LESS_THAN' condition that is not supported."
+    );
+  }
+
+  @Test
+  public void testLeftJoinWithConditionOnBothTablesBelowFilterThatMakesItInnerJoin()
+  {
+    testBuilder()
+        .sql(
+            "SELECT k, v FROM (\n"
+            + "  SELECT l.dim1 AS k, r.m1 AS v FROM foo l LEFT JOIN foo r ON l.dim2 = r.dim2 AND l.m1 < r.m1\n"
+            + ") WHERE v > 3"
+        )
+        .expectedResults(ImmutableList.of(new Object[]{"", 4f}))
+        .run();
   }
 
 
