@@ -58,7 +58,6 @@ import org.apache.calcite.tools.ValidationException;
 import org.apache.calcite.util.Pair;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.error.InvalidSqlInput;
-import org.apache.druid.jackson.DefaultObjectMapper;
 import org.apache.druid.java.util.common.guava.BaseSequence;
 import org.apache.druid.java.util.common.guava.Sequence;
 import org.apache.druid.java.util.common.guava.SequenceWrapper;
@@ -578,17 +577,7 @@ public abstract class QueryHandler extends SqlStatementHandler.BaseStatementHand
       }
 
       DruidQueryGenerator generator = new DruidQueryGenerator(plannerContext, (DruidLogicalNode) newRoot, rexBuilder);
-      DruidQuery baseQuery = generator.buildQuery();
-      try {
-        log.info(
-            "final query : " +
-                new DefaultObjectMapper().writerWithDefaultPrettyPrinter().writeValueAsString(baseQuery.getQuery())
-        );
-      }
-      catch (JsonProcessingException e) {
-        throw new RuntimeException(e);
-      }
-      DruidQuery finalBaseQuery = baseQuery;
+      final DruidQuery finalBaseQuery = generator.buildQuery();
       final Supplier<QueryResponse<Object[]>> resultsSupplier = () -> plannerContext.getQueryMaker().runQuery(finalBaseQuery);
 
       if (explain != null) {
