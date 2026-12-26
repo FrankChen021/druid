@@ -19,7 +19,11 @@
 
 package org.apache.druid.sql.calcite;
 
+import com.google.common.collect.ImmutableList;
+import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -40,6 +44,58 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
   protected QueryTestBuilder testBuilder()
   {
     return decoupledExtension.testBuilder();
+  }
+
+  /**
+   * The condition of the lower join can't use a virtual column, because the upper join reads the lower one without a query that defines it.
+   */
+  @Test
+  public void testLowerJoinOnFilteredMultiValueColumn()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT a.dim1, l.v, m.v
+                FROM foo a
+                LEFT JOIN lookup.lookyloo l ON MV_FILTER_ONLY(a.dim3, ARRAY['a']) = l.k
+                LEFT JOIN lookup.lookyloo m ON a.dim2 = m.k"""
+        )
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 3))
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", "xa", "xa"},
+                new Object[]{"10.1", null, null},
+                new Object[]{"2", null, null},
+                new Object[]{"1", null, "xa"},
+                new Object[]{"def", null, "xabc"},
+                new Object[]{"abc", null, null}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The window function needs a subquery for the rows of the join, but not for the rows of its left table.
+   */
+  @Test
+  public void testWindowFunctionOverJoin()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT a.dim1, l.v, ROW_NUMBER() OVER (ORDER BY a.__time)
+                FROM foo a
+                JOIN lookup.lookyloo l ON a.dim2 = l.k
+                WHERE a.m1 > 1"""
+        )
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 3))
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"1", "xa", 1L},
+                new Object[]{"def", "xabc", 2L}
+            )
+        )
+        .run();
   }
 
   @MethodSource("provideQueryContexts")

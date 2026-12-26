@@ -14129,12 +14129,7 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   }
 
   // __time >= x remains in the join condition
-  // Not parametrised under require-on/require-off: DecoupledPlanningCalciteQueryTest
-  // pins a frozen native plan via a quidem .iq recording keyed on the test's display
-  // name. @ParameterizedTest would make the harness look for per-config .iq files
-  // (e.g. testRequireTimeConditionPositive3@require-on.iq) that don't exist, and the
-  // plan is config-independent anyway (the guard runs post-plan construction).
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.JOIN_FILTER_LOCATIONS)
+  // Not parametrised under require-on/require-off, because the plan is config-independent (the guard runs post-plan construction).
   @Test
   public void testRequireTimeConditionPositive3()
   {

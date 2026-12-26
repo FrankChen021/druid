@@ -26,18 +26,16 @@ where __time in (select __time from foo);
 
 !ok
 LogicalAggregate(group=[{}], EXPR$0=[COUNT() FILTER $0], EXPR$1=[MIN($1) FILTER $2])
-  LogicalProject($f0=[AND(IS NOT NULL($2), IS NOT NULL($0))], m1=[$1], $f2=[OR(IS NULL($4), IS NOT TRUE(OR(NOT($3), IS NOT NULL($3))))])
+  LogicalProject($f0=[AND(IS NOT NULL($5), IS NOT NULL($1))], m1=[$2], $f2=[OR(IS NULL($7), IS NOT TRUE(OR(NOT($6), IS NOT NULL($6))))])
     LogicalJoin(condition=[true], joinType=[left])
-      LogicalProject(dim1=[$0], m1=[$1], i=[$4])
-        LogicalJoin(condition=[=($2, $3)], joinType=[left])
-          LogicalProject(dim1=[$1], m1=[$2], $f2=[TRIM(FLAG(BOTH), ' ', $1)])
-            LogicalJoin(condition=[=($0, $3)], joinType=[inner])
-              LogicalProject(__time=[$0], dim1=[$1], m1=[$5])
-                LogicalTableScan(table=[[druid, foo]])
-              LogicalAggregate(group=[{0}])
-                LogicalTableScan(table=[[druid, foo]])
-          LogicalAggregate(group=[{2}], i=[LITERAL_AGG(true)])
+      LogicalJoin(condition=[=(TRIM(FLAG(BOTH), ' ', $1), $4)], joinType=[left])
+        LogicalJoin(condition=[=($0, $3)], joinType=[inner])
+          LogicalProject(__time=[$0], dim1=[$1], m1=[$5])
             LogicalTableScan(table=[[druid, foo]])
+          LogicalAggregate(group=[{0}])
+            LogicalTableScan(table=[[druid, foo]])
+        LogicalAggregate(group=[{2}], i=[LITERAL_AGG(true)])
+          LogicalTableScan(table=[[druid, foo]])
       LogicalSort(fetch=[1])
         LogicalAggregate(group=[{0}], c=[COUNT()])
           LogicalProject(cs=[false])
@@ -46,18 +44,16 @@ LogicalAggregate(group=[{}], EXPR$0=[COUNT() FILTER $0], EXPR$1=[MIN($1) FILTER 
 
 !logicalPlan
 DruidAggregate(group=[{}], EXPR$0=[COUNT() FILTER $0], EXPR$1=[MIN($1) FILTER $2], druid=[logical])
-  DruidProject($f0=[AND(IS NOT NULL($2), IS NOT NULL($0))], m1=[$1], $f2=[OR(IS NULL($4), IS NOT TRUE(OR(NOT($3), IS NOT NULL($3))))], druid=[logical])
+  DruidProject($f0=[AND(IS NOT NULL($5), IS NOT NULL($1))], m1=[$2], $f2=[OR(IS NULL($7), IS NOT TRUE(OR(NOT($6), IS NOT NULL($6))))], druid=[logical])
     DruidJoin(condition=[true], joinType=[left])
-      DruidProject(dim1=[$0], m1=[$1], i=[$4], druid=[logical])
-        DruidJoin(condition=[=($2, $3)], joinType=[left])
-          DruidProject(dim1=[$1], m1=[$2], $f2=[TRIM(FLAG(BOTH), ' ', $1)], druid=[logical])
-            DruidJoin(condition=[=($0, $3)], joinType=[inner])
-              DruidProject(__time=[$0], dim1=[$1], m1=[$5], druid=[logical])
-                DruidTableScan(table=[[druid, foo]], druid=[logical])
-              DruidAggregate(group=[{0}], druid=[logical])
-                DruidTableScan(table=[[druid, foo]], druid=[logical])
-          DruidAggregate(group=[{2}], i=[LITERAL_AGG(true)], druid=[logical])
+      DruidJoin(condition=[=(TRIM(FLAG(BOTH), ' ', $1), $4)], joinType=[left])
+        DruidJoin(condition=[=($0, $3)], joinType=[inner])
+          DruidProject(__time=[$0], dim1=[$1], m1=[$5], druid=[logical])
             DruidTableScan(table=[[druid, foo]], druid=[logical])
+          DruidAggregate(group=[{0}], druid=[logical])
+            DruidTableScan(table=[[druid, foo]], druid=[logical])
+        DruidAggregate(group=[{2}], i=[LITERAL_AGG(true)], druid=[logical])
+          DruidTableScan(table=[[druid, foo]], druid=[logical])
       DruidSort(fetch=[1], druid=[logical])
         DruidAggregate(group=[{0}], c=[COUNT()], druid=[logical])
           DruidProject(cs=[false], druid=[logical])
@@ -72,63 +68,40 @@ DruidAggregate(group=[{}], EXPR$0=[COUNT() FILTER $0], EXPR$1=[MIN($1) FILTER $2
     "left" : {
       "type" : "join",
       "left" : {
-        "type" : "query",
-        "query" : {
-          "queryType" : "scan",
-          "dataSource" : {
-            "type" : "join",
-            "left" : {
+        "type" : "join",
+        "left" : {
+          "type" : "table",
+          "name" : "foo"
+        },
+        "right" : {
+          "type" : "query",
+          "query" : {
+            "queryType" : "groupBy",
+            "dataSource" : {
               "type" : "table",
               "name" : "foo"
             },
-            "right" : {
-              "type" : "query",
-              "query" : {
-                "queryType" : "groupBy",
-                "dataSource" : {
-                  "type" : "table",
-                  "name" : "foo"
-                },
-                "intervals" : {
-                  "type" : "intervals",
-                  "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
-                },
-                "granularity" : {
-                  "type" : "all"
-                },
-                "dimensions" : [ {
-                  "type" : "default",
-                  "dimension" : "__time",
-                  "outputName" : "d0",
-                  "outputType" : "LONG"
-                } ],
-                "limitSpec" : {
-                  "type" : "NoopLimitSpec"
-                }
-              }
+            "intervals" : {
+              "type" : "intervals",
+              "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
             },
-            "rightPrefix" : "j0.",
-            "condition" : "(\"__time\" == \"j0.d0\")",
-            "joinType" : "INNER"
-          },
-          "intervals" : {
-            "type" : "intervals",
-            "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
-          },
-          "virtualColumns" : [ {
-            "type" : "expression",
-            "name" : "v0",
-            "expression" : "trim(\"dim1\",' ')",
-            "outputType" : "STRING"
-          } ],
-          "resultFormat" : "compactedList",
-          "columns" : [ "dim1", "m1", "v0" ],
-          "columnTypes" : [ "STRING", "FLOAT", "STRING" ],
-          "granularity" : {
-            "type" : "all"
-          },
-          "legacy" : false
-        }
+            "granularity" : {
+              "type" : "all"
+            },
+            "dimensions" : [ {
+              "type" : "default",
+              "dimension" : "__time",
+              "outputName" : "d0",
+              "outputType" : "LONG"
+            } ],
+            "limitSpec" : {
+              "type" : "NoopLimitSpec"
+            }
+          }
+        },
+        "rightPrefix" : "j0.",
+        "condition" : "(\"__time\" == \"j0.d0\")",
+        "joinType" : "INNER"
       },
       "right" : {
         "type" : "query",
@@ -163,7 +136,7 @@ DruidAggregate(group=[{}], EXPR$0=[COUNT() FILTER $0], EXPR$1=[MIN($1) FILTER $2
         }
       },
       "rightPrefix" : "_j0.",
-      "condition" : "(\"v0\" == \"_j0.d0\")",
+      "condition" : "(trim(\"dim1\",' ') == \"_j0.d0\")",
       "joinType" : "LEFT"
     },
     "right" : {

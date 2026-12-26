@@ -1,0 +1,186 @@
+# testCorrelatedSubqueryWithCorrelatedQueryFilter@filter-rewrites case-crc:0d04934e
+# quidem testcase reason: JOIN_LEFT_DIRECT_ACCESS
+!set debug true
+!set defaultTimeout 300000
+!set enableJoinFilterRewrite true
+!set enableJoinFilterRewriteValueColumnFilters true
+!set enableJoinLeftTableScanDirect true
+!set enableRewriteJoinToFilter false
+!set maxScatterGatherBytes 9223372036854775807
+!set plannerStrategy DECOUPLED
+!set sqlCurrentTimestamp 2000-01-01T00:00:00Z
+!set sqlQueryId dummy
+!set outputformat mysql
+!use druidtest:///
+select country, ANY_VALUE(
+        select max("users") from (
+            select floor(__time to day), count(user) "users" from visits f where f.country = visits.country and f.city = 'A' group by 1
+        )
+     ) as "dailyVisits"
+from visits 
+ where city = 'B' group by 1;
++---------+-------------+
+| country | dailyVisits |
++---------+-------------+
+| canada  |           2 |
++---------+-------------+
+(1 row)
+
+!ok
+LogicalAggregate(group=[{2}], dailyVisits=[ANY_VALUE($9)])
+  LogicalFilter(condition=[=($3, 'B')])
+    LogicalJoin(condition=[=($2, $8)], joinType=[left])
+      LogicalTableScan(table=[[druid, visits]])
+      LogicalAggregate(group=[{1}], EXPR$0=[MAX($2)])
+        LogicalAggregate(group=[{0, 1}], users=[COUNT($2)])
+          LogicalProject(EXPR$0=[FLOOR($0, FLAG(DAY))], country=[$2], user=[$1])
+            LogicalFilter(condition=[AND(=($3, 'A'), IS NOT NULL($2))])
+              LogicalTableScan(table=[[druid, visits]])
+
+!logicalPlan
+DruidAggregate(group=[{2}], dailyVisits=[ANY_VALUE($9)], druid=[logical])
+  DruidFilter(condition=[=($3, 'B')])
+    DruidJoin(condition=[=($2, $8)], joinType=[left])
+      DruidTableScan(table=[[druid, visits]], druid=[logical])
+      DruidAggregate(group=[{1}], EXPR$0=[MAX($2)], druid=[logical])
+        DruidAggregate(group=[{0, 1}], users=[COUNT($2)], druid=[logical])
+          DruidProject(EXPR$0=[FLOOR($0, FLAG(DAY))], country=[$2], user=[$1], druid=[logical])
+            DruidFilter(condition=[AND(=($3, 'A'), IS NOT NULL($2))])
+              DruidTableScan(table=[[druid, visits]], druid=[logical])
+
+!druidPlan
+{
+  "queryType" : "groupBy",
+  "dataSource" : {
+    "type" : "join",
+    "left" : {
+      "type" : "table",
+      "name" : "visits"
+    },
+    "right" : {
+      "type" : "query",
+      "query" : {
+        "queryType" : "groupBy",
+        "dataSource" : {
+          "type" : "query",
+          "query" : {
+            "queryType" : "groupBy",
+            "dataSource" : {
+              "type" : "table",
+              "name" : "visits"
+            },
+            "intervals" : {
+              "type" : "intervals",
+              "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+            },
+            "virtualColumns" : [ {
+              "type" : "expression",
+              "name" : "v0",
+              "expression" : "timestamp_floor(\"__time\",'P1D',null,'UTC')",
+              "outputType" : "LONG"
+            } ],
+            "filter" : {
+              "type" : "and",
+              "fields" : [ {
+                "type" : "equals",
+                "column" : "city",
+                "matchValueType" : "STRING",
+                "matchValue" : "A"
+              }, {
+                "type" : "not",
+                "field" : {
+                  "type" : "null",
+                  "column" : "country"
+                }
+              } ]
+            },
+            "granularity" : {
+              "type" : "all"
+            },
+            "dimensions" : [ {
+              "type" : "default",
+              "dimension" : "v0",
+              "outputName" : "d0",
+              "outputType" : "LONG"
+            }, {
+              "type" : "default",
+              "dimension" : "country",
+              "outputName" : "d1",
+              "outputType" : "STRING"
+            } ],
+            "aggregations" : [ {
+              "type" : "filtered",
+              "aggregator" : {
+                "type" : "count",
+                "name" : "a0"
+              },
+              "filter" : {
+                "type" : "not",
+                "field" : {
+                  "type" : "null",
+                  "column" : "user"
+                }
+              },
+              "name" : "a0"
+            } ],
+            "limitSpec" : {
+              "type" : "NoopLimitSpec"
+            }
+          }
+        },
+        "intervals" : {
+          "type" : "intervals",
+          "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+        },
+        "granularity" : {
+          "type" : "all"
+        },
+        "dimensions" : [ {
+          "type" : "default",
+          "dimension" : "d1",
+          "outputName" : "_d0",
+          "outputType" : "STRING"
+        } ],
+        "aggregations" : [ {
+          "type" : "longMax",
+          "name" : "_a0",
+          "fieldName" : "a0"
+        } ],
+        "limitSpec" : {
+          "type" : "NoopLimitSpec"
+        }
+      }
+    },
+    "rightPrefix" : "j0.",
+    "condition" : "(\"country\" == \"j0._d0\")",
+    "joinType" : "LEFT"
+  },
+  "intervals" : {
+    "type" : "intervals",
+    "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+  },
+  "filter" : {
+    "type" : "equals",
+    "column" : "city",
+    "matchValueType" : "STRING",
+    "matchValue" : "B"
+  },
+  "granularity" : {
+    "type" : "all"
+  },
+  "dimensions" : [ {
+    "type" : "default",
+    "dimension" : "country",
+    "outputName" : "d0",
+    "outputType" : "STRING"
+  } ],
+  "aggregations" : [ {
+    "type" : "longAny",
+    "name" : "a0",
+    "fieldName" : "j0._a0"
+  } ],
+  "limitSpec" : {
+    "type" : "NoopLimitSpec"
+  }
+}
+!nativePlan

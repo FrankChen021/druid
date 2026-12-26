@@ -272,7 +272,8 @@ public class DruidQueryGenerator
         return true;
       }
       if (sourceDesc.dataSource.isGlobal()) {
-        return false;
+        // A lookup can be the right side of a join, but not a join of two lookups.
+        return joinType == JoinPosition.RIGHT && !sourceDesc.dataSource.getChildren().isEmpty();
       }
       return joinType == JoinPosition.RIGHT;
     }
@@ -286,9 +287,13 @@ public class DruidQueryGenerator
       return sourceDesc.dataSource instanceof QueryDataSource;
     }
 
+    /**
+     * Whether the source may contain the filter of its rows.
+     * A window can't read such a source, see {@link #canReadWithWindow}.
+     */
     boolean filteredDatasourceAllowed()
     {
-      return joinType == JoinPosition.NONE;
+      return joinType == JoinPosition.NONE && !windowInput;
     }
 
     boolean finalizeSubQuery()
