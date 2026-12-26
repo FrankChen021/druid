@@ -20,6 +20,7 @@
 package org.apache.druid.sql.calcite.rule.logical;
 
 import org.apache.calcite.plan.RelTrait;
+import org.apache.calcite.plan.RelTraitSet;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.convert.ConverterRule;
 import org.apache.calcite.rel.logical.LogicalProject;
@@ -46,7 +47,10 @@ public class DruidProjectRule extends ConverterRule
   public RelNode convert(RelNode rel)
   {
     LogicalProject project = (LogicalProject) rel;
-    return DruidProject.create(
+    final RelTraitSet newTrait = project.getTraitSet().replace(DruidLogicalConvention.instance());
+    return new DruidProject(
+        project.getCluster(),
+        newTrait,
         convert(
             project.getInput(),
             project.getInput().getTraitSet()
