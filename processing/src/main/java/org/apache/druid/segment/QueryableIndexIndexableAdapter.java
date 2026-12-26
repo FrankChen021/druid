@@ -38,6 +38,7 @@ import org.apache.druid.segment.data.BitmapValues;
 import org.apache.druid.segment.data.CloseableIndexed;
 import org.apache.druid.segment.data.ImmutableBitmapValues;
 import org.apache.druid.segment.data.IndexedIterable;
+import org.apache.druid.segment.data.ReadableOffset;
 import org.apache.druid.segment.index.semantic.DictionaryEncodedValueIndex;
 import org.apache.druid.segment.nested.NestedCommonFormatColumn;
 import org.apache.druid.segment.nested.NestedDataComplexTypeSerde;
@@ -52,6 +53,7 @@ import org.joda.time.Interval;
 import javax.annotation.Nullable;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -61,7 +63,7 @@ import java.util.Set;
 /**
  *
  */
-public class QueryableIndexIndexableAdapter implements IndexableAdapter
+public class QueryableIndexIndexableAdapter implements ColumnarIndexableAdapter
 {
   private final int numRows;
   private final QueryableIndex input;
@@ -277,6 +279,24 @@ public class QueryableIndexIndexableAdapter implements IndexableAdapter
   }
 
   @Override
+  public TransformableRowIterator getRowsForOrdering()
+  {
+    return new TimeAndDimsRowIterator();
+  }
+
+  @Override
+  public ColumnValueSelector<?> makeColumnSelector(String columnName, ReadableOffset rowOffset, Closer closer)
+  {
+    // Each selector has its own cache, so it does not share the state of open columns with other threads.
+    return new QueryableIndexColumnSelectorFactory(
+        VirtualColumns.EMPTY,
+        Order.NONE,
+        rowOffset,
+        new ColumnCache(input, VirtualColumns.EMPTY, closer)
+    ).makeColumnValueSelector(columnName);
+  }
+
+  @Override
   public IndexableAdapter getProjectionAdapter(String projection)
   {
     QueryableIndex projectionIndex = input.getProjectionQueryableIndex(projection);
@@ -468,6 +488,113 @@ public class QueryableIndexIndexableAdapter implements IndexableAdapter
       for (int i = 0; i < rowMetricSelectors.length; i++) {
         markedMetricSelectors[i].setValueFrom(rowMetricSelectors[i]);
       }
+    }
+  }
+
+  /**
+   * Same rows as {@link RowIteratorImpl}, but all metrics are null,
+   * and the dimensions of the current row are read from the columns each time they are used.
+   * Rows are mostly compared by their first few dimensions, so this reads much less than copying all values of each row.
+   */
+  private class TimeAndDimsRowIterator implements TransformableRowIterator
+  {
+    private final Closer closer = Closer.create();
+    private final SimpleAscendingOffset offset = new SimpleAscendingOffset(numRows);
+
+    private final ColumnValueSelector<?> offsetTimestampSelector;
+    private final SettableLongColumnValueSelector rowTimestampSelector = new SettableLongColumnValueSelector();
+    private final ColumnValueSelector<?>[] rowDimensionSelectors;
+    private final RowPointer rowPointer;
+
+    private final SettableLongColumnValueSelector markedTimestampSelector = new SettableLongColumnValueSelector();
+    private final SettableColumnValueSelector<?>[] markedDimensionSelectors;
+    private final TimeAndDimsPointer markedRowPointer;
+
+    private boolean first = true;
+
+    TimeAndDimsRowIterator()
+    {
+      final List<DimensionHandler> dimensionHandlers = new ArrayList<>(input.getDimensionHandlers().values());
+      final List<String> metricNames = getMetricNames();
+      final ColumnValueSelector<?>[] metricSelectors = new ColumnValueSelector[metricNames.size()];
+      Arrays.fill(metricSelectors, NilColumnValueSelector.instance());
+
+      offsetTimestampSelector = makeColumnSelector(ColumnHolder.TIME_COLUMN_NAME, offset, closer);
+      rowDimensionSelectors = dimensionHandlers
+          .stream()
+          .map(handler -> makeColumnSelector(handler.getDimensionName(), offset, closer))
+          .toArray(ColumnValueSelector[]::new);
+      rowPointer = new RowPointer(
+          rowTimestampSelector,
+          timePositionForComparator,
+          rowDimensionSelectors,
+          dimensionHandlers,
+          metricSelectors,
+          metricNames,
+          offset::getOffset
+      );
+
+      markedDimensionSelectors = dimensionHandlers
+          .stream()
+          .map(DimensionHandler::makeNewSettableEncodedValueSelector)
+          .toArray(SettableColumnValueSelector[]::new);
+      markedRowPointer = new TimeAndDimsPointer(
+          markedTimestampSelector,
+          timePositionForComparator,
+          markedDimensionSelectors,
+          dimensionHandlers,
+          metricSelectors,
+          metricNames
+      );
+    }
+
+    @Override
+    public boolean moveToNext()
+    {
+      // Don't move past the last row, to conform to the RowIterator.getPointer() specification.
+      if (offset.getOffset() + (first ? 0 : 1) >= numRows) {
+        return false;
+      }
+      if (first) {
+        first = false;
+      } else {
+        offset.increment();
+      }
+      rowTimestampSelector.setValue(offsetTimestampSelector.getLong());
+      return true;
+    }
+
+    @Override
+    public RowPointer getPointer()
+    {
+      return rowPointer;
+    }
+
+    @Override
+    public void mark()
+    {
+      markedTimestampSelector.setValue(rowTimestampSelector.getLong());
+      for (int i = 0; i < rowDimensionSelectors.length; i++) {
+        markedDimensionSelectors[i].setValueFrom(rowDimensionSelectors[i]);
+      }
+    }
+
+    @Override
+    public TimeAndDimsPointer getMarkedPointer()
+    {
+      return markedRowPointer;
+    }
+
+    @Override
+    public boolean hasTimeAndDimsChangedSinceMark()
+    {
+      return markedRowPointer.compareTo(rowPointer) != 0;
+    }
+
+    @Override
+    public void close()
+    {
+      CloseableUtils.closeAndWrapExceptions(closer);
     }
   }
 

@@ -171,6 +171,7 @@ public class DictionaryMergingIterator<T extends Comparable<T>> implements Close
       mergeBufferTotalSize += bufferAllocation.rhs;
       ByteBufferUtils.free(bufferAllocation.lhs);
     }
+    directBufferAllocations.clear();
     log.debug("Freed [%,d] bytes of dictionary merging direct buffers", mergeBufferTotalSize);
   }
 }
