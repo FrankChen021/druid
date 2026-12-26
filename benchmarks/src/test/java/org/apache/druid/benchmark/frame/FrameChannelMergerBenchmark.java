@@ -30,8 +30,12 @@ import org.apache.druid.frame.allocation.ArenaMemoryAllocator;
 import org.apache.druid.frame.allocation.ArenaMemoryAllocatorFactory;
 import org.apache.druid.frame.channel.BlockingQueueFrameChannel;
 import org.apache.druid.frame.channel.WritableFrameChannel;
+import org.apache.druid.frame.key.ClusterByPartition;
+import org.apache.druid.frame.key.ClusterByPartitions;
 import org.apache.druid.frame.key.KeyColumn;
 import org.apache.druid.frame.key.KeyOrder;
+import org.apache.druid.frame.key.KeyTestUtils;
+import org.apache.druid.frame.key.RowKey;
 import org.apache.druid.frame.processor.FrameChannelMerger;
 import org.apache.druid.frame.processor.FrameProcessorExecutor;
 import org.apache.druid.frame.read.FrameReader;
@@ -118,6 +122,12 @@ public class FrameChannelMergerBenchmark
   private String channelDistributionString;
 
   /**
+   * Number of output partitions, each with about the same number of rows.
+   */
+  @Param({"1"})
+  private int numPartitions;
+
+  /**
    * Generator of keys.
    */
   enum KeyGenerator
@@ -201,6 +211,7 @@ public class FrameChannelMergerBenchmark
 
   private final List<KeyColumn> sortKey = ImmutableList.of(new KeyColumn(KEY, KeyOrder.ASCENDING));
 
+  private ClusterByPartitions partitions;
   private List<List<Frame>> channelFrames;
   private ListeningExecutorService innerExec;
   private FrameProcessorExecutor exec;
@@ -252,11 +263,15 @@ public class FrameChannelMergerBenchmark
     final String valueString = valueStringBuilder.toString();
 
     // Populate "channelRows".
+    final List<Comparable> keys = new ArrayList<>(numRows);
     for (int rowNumber = 0; rowNumber < numRows; rowNumber++) {
       final Comparable keyObject = keyGenerator.generateKey(rowNumber, keyLength, columnType);
+      keys.add(keyObject);
       final NonnullPair<Comparable, String> row = new NonnullPair<>(keyObject, valueString);
       channelRows.get(channelDistribution.getChannelNumber(rowNumber, numRows, numChannels)).add(row);
     }
+
+    partitions = createPartitions(keys);
 
     // Sort each "channelRows".
     for (List<NonnullPair<Comparable, String>> rows : channelRows) {
@@ -359,7 +374,7 @@ public class FrameChannelMergerBenchmark
         ),
         sortKey,
         null,
-        null,
+        partitions,
         -1
     );
 
@@ -376,6 +391,33 @@ public class FrameChannelMergerBenchmark
     if (FutureUtils.getUnchecked(retVal, true) != numRows) {
       throw new ISE("Incorrect numRows[%s], expected[%s]", FutureUtils.getUncheckedImmediately(retVal), numRows);
     }
+  }
+
+  private ClusterByPartitions createPartitions(final List<Comparable> keys)
+  {
+    if (numPartitions == 1) {
+      return ClusterByPartitions.oneUniversalPartition();
+    }
+
+    final RowSignature keySignature = KeyTestUtils.createKeySignature(sortKey, signature);
+    final List<ClusterByPartition> ranges = new ArrayList<>(numPartitions);
+    keys.sort(Comparator.naturalOrder());
+
+    RowKey start = null;
+    for (int i = 1; i <= numPartitions; i++) {
+      final RowKey end =
+          i == numPartitions
+          ? null
+          : KeyTestUtils.createKey(
+              keySignature,
+              FrameType.latestRowBased(),
+              keys.get((int) ((long) numRows * i / numPartitions))
+          );
+      ranges.add(new ClusterByPartition(start, end));
+      start = end;
+    }
+
+    return new ClusterByPartitions(ranges);
   }
 
   private ColumnType createKeyColumnTypeFromTypeString(final String columnTypeString)
