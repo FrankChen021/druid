@@ -124,7 +124,7 @@ public class DruidLogicalConventionProgram implements Program
 
   /**
    * Corrects the order that projections, filters and window functions claim to have.
-   * {@link CoreRules#SORT_REMOVE} and {@link Windowing} leave out a sort of rows that claim to be in its order already, but Calcite claims too much:
+   * {@link CoreRules#SORT_REMOVE} leaves out a sort of rows that claim to be in its order already, but Calcite claims too much:
    * <ul>
    * <li>It takes the result of a monotonic function for sorted if its input is any of the sort keys,
    * for example {@code FLOOR(y)} in {@code SELECT x, FLOOR(y) FROM (SELECT x, y FROM t ORDER BY x, y LIMIT 10)}.</li>
