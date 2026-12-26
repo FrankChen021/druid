@@ -24,9 +24,11 @@ import com.google.inject.Inject;
 import org.apache.druid.guice.LazySingleton;
 import org.apache.druid.guice.annotations.Json;
 import org.apache.druid.java.util.common.StringUtils;
+import org.apache.druid.query.Druids;
 import org.apache.druid.query.Query;
 import org.apache.druid.query.QueryUnsupportedException;
 import org.apache.druid.query.SystemTableDataSource;
+import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.scan.ScanQuery;
 import org.apache.druid.server.QueryLifecycleFactory;
 import org.apache.druid.server.QueryResource;
@@ -40,6 +42,8 @@ import javax.servlet.http.HttpServletRequest;
 import javax.ws.rs.Path;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * Native query endpoint for nodes that serve only local system-table scans.
@@ -89,6 +93,24 @@ public class SystemTableQueryResource extends QueryResource
           )
       );
     }
-    return query;
+    return withRowLimit((ScanQuery) query);
+  }
+
+  /**
+   * Sets {@link QueryContextParameters#SYSTEM_TABLE_ROW_LIMIT} to the most rows the Scan returns, or removes it when
+   * the Scan has no limit or sorts its rows, overwriting any value the caller sent.
+   */
+  static ScanQuery withRowLimit(final ScanQuery query)
+  {
+    final Map<String, Object> context = new HashMap<>(query.getContext());
+    context.remove(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT.getName());
+    if (query.isLimited() && query.getOrderBys().isEmpty()) {
+      final long rowLimit = query.getScanRowsLimit() + query.getScanRowsOffset();
+      // A sum that overflows means no useful limit.
+      if (rowLimit > 0 && rowLimit <= Integer.MAX_VALUE) {
+        context.put(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT.getName(), (int) rowLimit);
+      }
+    }
+    return Druids.ScanQueryBuilder.copy(query).context(context).build();
   }
 }

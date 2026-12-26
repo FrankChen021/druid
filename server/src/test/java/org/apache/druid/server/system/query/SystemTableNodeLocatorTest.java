@@ -25,11 +25,14 @@ import org.apache.druid.discovery.DruidNodeDiscoveryProvider;
 import org.apache.druid.discovery.NodeRole;
 import org.apache.druid.server.DruidNode;
 import org.apache.druid.server.system.table.SystemTableDescriptor;
+import org.apache.druid.server.system.table.SystemTableTargetNodes;
+import org.apache.druid.server.system.table.UnusedSegmentsTableDescriptor;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -66,6 +69,33 @@ public class SystemTableNodeLocatorTest
     );
     Assertions.assertEquals(List.of(NodeRole.COORDINATOR, NodeRole.OVERLORD), List.copyOf(nodes.get(0).getNodeRoles()));
     Assertions.assertEquals(List.of(NodeRole.OVERLORD), List.copyOf(nodes.get(1).getNodeRoles()));
+  }
+
+  /**
+   * Any node serves the whole of an {@link SystemTableTargetNodes#ANY_NODE} table, so queries are spread across the
+   * nodes by listing them in a random order.
+   */
+  @Test
+  public void testListsNodesOfAnyNodeTableInRandomOrder()
+  {
+    final List<DiscoveryDruidNode> coordinators =
+        List.of(node(NodeRole.COORDINATOR, 8081), node(NodeRole.COORDINATOR, 8091));
+    final DruidNodeDiscoveryProvider provider = Mockito.mock(DruidNodeDiscoveryProvider.class);
+    final DruidNodeDiscovery coordinatorDiscovery = discovery(coordinators);
+    Mockito.when(provider.getForNodeRole(NodeRole.COORDINATOR)).thenReturn(coordinatorDiscovery);
+    final SystemTableNodeLocator locator = new SystemTableNodeLocator(provider);
+
+    final Set<DiscoveryDruidNode> firstNodes = new HashSet<>();
+    // The chance that 100 random orders all start with the same one of two nodes is negligible.
+    for (int i = 0; i < 100; i++) {
+      final List<DiscoveryDruidNode> nodes = locator.locate(new UnusedSegmentsTableDescriptor())
+                                                    .stream()
+                                                    .map(SystemTableNode::getDiscoveryNode)
+                                                    .toList();
+      Assertions.assertEquals(Set.copyOf(coordinators), Set.copyOf(nodes));
+      firstNodes.add(nodes.getFirst());
+    }
+    Assertions.assertEquals(Set.copyOf(coordinators), firstNodes);
   }
 
   private static DruidNodeDiscovery discovery(final List<DiscoveryDruidNode> nodes)

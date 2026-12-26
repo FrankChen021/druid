@@ -64,6 +64,42 @@ public interface SystemTableDescriptor
   }
 
   /**
+   * Whether the row authorizer can show a caller some rows of the table but not others.
+   * The services the Broker reads the table from use the Broker's escalated identity, and the Broker applies the
+   * caller's access only to the gathered rows.
+   * For such a table, the Broker keeps the node scans from revealing rows the caller can't see: it pushes only filters
+   * that can't fail on a row's values, and it doesn't let the caller lower the scans' scatter-gather limit, whose error
+   * would report the bytes of those rows.
+   * Tables whose access is all-or-nothing keep the default, and so do {@link #isLocalOnly() local-only} tables.
+   */
+  default boolean hasRowLevelAuthorization()
+  {
+    return false;
+  }
+
+  /**
+   * Returns which nodes a cluster-scoped read of this table reads rows from.
+   */
+  default SystemTableTargetNodes getTargetNodes()
+  {
+    return SystemTableTargetNodes.ALL_NODES;
+  }
+
+  /**
+   * Whether the Broker streams the table's rows into the query that reads them, rather than collecting them all before
+   * it runs that query.
+   * The Broker streams the rows only into a query that reads them once, as they arrive: a Scan, timeseries or GROUP BY
+   * query directly over the table.
+   * Other queries still collect them.
+   * Streaming keeps the node queries open while the query runs, so it suits tables that can hold too many rows to
+   * collect, such as {@code sys.unused_segments}.
+   */
+  default boolean isStreamable()
+  {
+    return false;
+  }
+
+  /**
    * Whether an empty discovery result represents an empty table instead of unavailable infrastructure.
    */
   default boolean isEmptyDiscoveryAllowed()

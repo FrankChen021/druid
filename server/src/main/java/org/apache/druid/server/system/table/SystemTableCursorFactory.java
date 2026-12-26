@@ -27,7 +27,9 @@ import org.apache.druid.java.util.common.io.Closer;
 import org.apache.druid.math.expr.ExprEval;
 import org.apache.druid.math.expr.ExpressionType;
 import org.apache.druid.query.OrderBy;
+import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.SystemTableAccess;
+import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.filter.Filter;
 import org.apache.druid.segment.Cursor;
 import org.apache.druid.segment.CursorBuildSpec;
@@ -51,6 +53,7 @@ import javax.annotation.Nullable;
 import java.io.Closeable;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -124,6 +127,8 @@ public class SystemTableCursorFactory implements ResidentCursorFactory
         unmaskedColumns(rowSignature, spec.getPhysicalColumns(), access),
         authorizationColumns
     );
+    final QueryContext providerContext =
+        getProviderContext(spec.getQueryContext(), spec.getFilter(), pushdownFilters, access);
     final Closer closer = Closer.create();
     // Each kind of cursor asks the provider for its own row groups, only once the cursor is made.
     return new CursorHolder()
@@ -132,7 +137,7 @@ public class SystemTableCursorFactory implements ResidentCursorFactory
       public Cursor asCursor()
       {
         final Iterable<Object[]> rows = SystemTableRowGroup.toRows(
-            dataProvider.getRowGroups(pushdownFilters, columns, ROW_GROUP_SIZE),
+            dataProvider.getRowGroups(pushdownFilters, columns, ROW_GROUP_SIZE, providerContext),
             columns
         );
         final CursorHolder rowCursorHolder = closer.register(
@@ -157,7 +162,7 @@ public class SystemTableCursorFactory implements ResidentCursorFactory
         final int vectorSize = spec.getQueryContext().getVectorSize();
         return closer.register(
             new SystemTableVectorCursor(
-                () -> dataProvider.getRowGroups(pushdownFilters, columns, vectorSize).iterator(),
+                () -> dataProvider.getRowGroups(pushdownFilters, columns, vectorSize, providerContext).iterator(),
                 access,
                 authorizationColumns,
                 columns,
@@ -273,6 +278,32 @@ public class SystemTableCursorFactory implements ResidentCursorFactory
       return ColumnCapabilitiesImpl.copyOf(capabilities).setHasMultipleValues(false);
     }
     return capabilities;
+  }
+
+  /**
+   * Returns the context the provider gets.
+   * It keeps {@link QueryContextParameters#SYSTEM_TABLE_ROW_LIMIT} only when every row that matches the pushdown
+   * filters reaches the caller: when the pushdown filters are the whole filter and the caller may read every row.
+   * Otherwise the cursor drops rows the provider returns, so a provider that stopped after the limit could return too
+   * few.
+   */
+  static QueryContext getProviderContext(
+      final QueryContext context,
+      @Nullable final Filter filter,
+      final List<Filter> pushdownFilters,
+      final SystemTableAccess access
+  )
+  {
+    if (!context.has(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT)) {
+      return context;
+    }
+    final int conjuncts = filter == null ? 0 : filter instanceof AndFilter andFilter ? andFilter.getFilters().size() : 1;
+    if (access.rowPredicate() == null && pushdownFilters.size() == conjuncts) {
+      return context;
+    }
+    final Map<String, Object> contextMap = new HashMap<>(context.asMap());
+    contextMap.remove(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT.getName());
+    return QueryContext.of(contextMap);
   }
 
   /**

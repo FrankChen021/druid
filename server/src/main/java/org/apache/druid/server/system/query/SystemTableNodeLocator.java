@@ -24,12 +24,15 @@ import org.apache.druid.discovery.DiscoveryDruidNode;
 import org.apache.druid.discovery.DruidNodeDiscoveryProvider;
 import org.apache.druid.discovery.NodeRole;
 import org.apache.druid.server.system.table.SystemTableDescriptor;
+import org.apache.druid.server.system.table.SystemTableTargetNodes;
 
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * Finds the Druid services that serve a system table: every discovered service with one of the table's node roles.
@@ -44,6 +47,11 @@ public class SystemTableNodeLocator
     this.discoveryProvider = discoveryProvider;
   }
 
+  /**
+   * Returns the services to read the table from.
+   * For a {@link SystemTableTargetNodes#ANY_NODE} table, these are all the services that serve it, in a random order,
+   * to be tried in that order.
+   */
   List<SystemTableNode> locate(final SystemTableDescriptor descriptor)
   {
     final Map<String, SystemTableNode> nodes = new LinkedHashMap<>();
@@ -55,7 +63,12 @@ public class SystemTableNodeLocator
         ).addNodeRole(node.getNodeRole());
       }
     }
-    return new ArrayList<>(nodes.values());
+    final List<SystemTableNode> locatedNodes = new ArrayList<>(nodes.values());
+    if (descriptor.getTargetNodes() == SystemTableTargetNodes.ANY_NODE) {
+      // Any of them serves the whole table: spread queries across them by trying them in a random order.
+      Collections.shuffle(locatedNodes, ThreadLocalRandom.current());
+    }
+    return locatedNodes;
   }
 
   static boolean sameServer(final URI first, final URI second)

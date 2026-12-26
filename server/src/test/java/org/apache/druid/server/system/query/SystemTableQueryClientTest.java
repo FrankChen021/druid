@@ -27,6 +27,7 @@ import org.apache.druid.client.DruidServer;
 import org.apache.druid.discovery.DiscoveryDruidNode;
 import org.apache.druid.discovery.NodeRole;
 import org.apache.druid.error.DruidException;
+import org.apache.druid.guice.http.DruidHttpClientConfig;
 import org.apache.druid.jackson.DefaultObjectMapper;
 import org.apache.druid.java.util.common.Intervals;
 import org.apache.druid.java.util.common.JodaUtils;
@@ -182,6 +183,7 @@ public class SystemTableQueryClientTest
             CONGLOMERATE.getConglomerate(),
             Map.of(descriptor.getTableName(), descriptor),
             new ServerConfig(),
+            new DruidHttpClientConfig(),
             brokerNode.getDruidNode()
         ),
         passthroughRunner(descriptor.getRowSignature())
@@ -1192,6 +1194,7 @@ public class SystemTableQueryClientTest
         CONGLOMERATE.getConglomerate(),
         descriptors,
         new ServerConfig(),
+        new DruidHttpClientConfig(),
         selfNode
     );
   }
