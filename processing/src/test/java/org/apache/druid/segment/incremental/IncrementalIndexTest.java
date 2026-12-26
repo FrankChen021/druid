@@ -30,6 +30,7 @@ import org.apache.druid.data.input.impl.DoubleDimensionSchema;
 import org.apache.druid.data.input.impl.FloatDimensionSchema;
 import org.apache.druid.data.input.impl.LongDimensionSchema;
 import org.apache.druid.data.input.impl.StringDimensionSchema;
+import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.ISE;
 import org.apache.druid.java.util.common.granularity.Granularities;
 import org.apache.druid.java.util.common.parsers.UnparseableColumnsParseException;
@@ -39,6 +40,7 @@ import org.apache.druid.query.aggregation.FilteredAggregatorFactory;
 import org.apache.druid.query.filter.SelectorDimFilter;
 import org.apache.druid.segment.AutoTypeColumnSchema;
 import org.apache.druid.segment.CloserExtension;
+import org.apache.druid.segment.column.ColumnHolder;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.nested.StructuredData;
 import org.apache.druid.testing.InitializedNullHandlingTest;
@@ -48,10 +50,16 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedClass;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Random;
 
 /**
  */
@@ -172,6 +180,47 @@ public class IncrementalIndexTest extends InitializedNullHandlingTest
 
     index.add(new MapBasedInputRow(timestamp, Lists.newArrayList("long"), ImmutableMap.of("long", 2L)));
     Assertions.assertTrue(index.getColumnCapabilities("string").hasNulls().isTrue());
+  }
+
+  @Test
+  public void testRowsWithDimensionsInAnyOrder()
+  {
+    final int numRows = 1000;
+    final List<String> dimensions = Arrays.asList("string", "long", "double", "bool_string", "new1", "new2", "NEW1");
+    final IncrementalIndex index = indexCreator.createIndex();
+    final long timestamp = DateTimes.of("2025-01-01").getMillis();
+    final Random random = new Random(0);
+
+    final Map<Object, Map<String, Object>> expected = new HashMap<>();
+    for (int i = 0; i < numRows; i++) {
+      final Map<String, Object> event = new LinkedHashMap<>();
+      if (i % 3 == 0) {
+        Collections.shuffle(dimensions, random);
+      }
+      for (final String dimension : dimensions) {
+        if ("long".equals(dimension)) {
+          event.put(dimension, (long) i);
+        } else if ("double".equals(dimension)) {
+          event.put(dimension, i + 0.5);
+        } else if ("string".equals(dimension) || random.nextInt(4) > 0) {
+          event.put(dimension, dimension + "-" + i);
+        }
+      }
+      expected.put(event.get("string"), event);
+      // The index skips the time column.
+      final List<String> rowDimensions = new ArrayList<>(event.keySet());
+      rowDimensions.add(random.nextInt(rowDimensions.size() + 1), ColumnHolder.TIME_COLUMN_NAME);
+      index.add(new MapBasedInputRow(timestamp, rowDimensions, event));
+    }
+
+    Assertions.assertEquals(numRows, index.numRows());
+    for (final Row row : index) {
+      final Map<String, Object> event = expected.remove(row.getRaw("string"));
+      for (final String dimension : dimensions) {
+        Assertions.assertEquals(event.get(dimension), row.getRaw(dimension));
+      }
+    }
+    Assertions.assertEquals(Map.of(), expected);
   }
 
   @Test

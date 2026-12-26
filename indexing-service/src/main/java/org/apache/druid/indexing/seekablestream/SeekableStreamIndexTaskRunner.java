@@ -1484,10 +1484,13 @@ public abstract class SeekableStreamIndexTaskRunner<PartitionIdType, SequenceOff
   {
     sequencesLock.lock();
     try {
-      return sequences.stream()
-                      .filter(sequenceMetadata -> sequenceMetadata.canHandle(this, record))
-                      .findFirst()
-                      .orElse(null);
+      // Not a stream, because this is called for each record.
+      for (final SequenceMetadata<PartitionIdType, SequenceOffsetType> sequenceMetadata : sequences) {
+        if (sequenceMetadata.canHandle(this, record)) {
+          return sequenceMetadata;
+        }
+      }
+      return null;
     }
     finally {
       sequencesLock.unlock();
