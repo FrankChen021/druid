@@ -141,6 +141,9 @@ public class ExprMacroTest
         "timestamp_parse(tstr_sql,'yyyy-MM-dd HH:mm:ss','America/Los_Angeles')",
         DateTimes.of("2000-02-03T04:05:06-08:00").getMillis()
     );
+    // The pattern decides, even if the string looks like an ISO timestamp.
+    assertExpr("timestamp_parse(tstr_sql,'yyyy-dd-MM HH:mm:ss')", DateTimes.of("2000-03-02T04:05:06").getMillis());
+    assertExpr("timestamp_parse(tstr_sql,'yyyy-MM-dd')", null);
   }
 
   @Test

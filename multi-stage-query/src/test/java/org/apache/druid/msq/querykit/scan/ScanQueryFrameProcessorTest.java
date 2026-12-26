@@ -26,6 +26,8 @@ import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import org.apache.druid.collections.ReferenceCountingResourceHolder;
 import org.apache.druid.collections.ResourceHolder;
+import org.apache.druid.data.input.MapBasedRow;
+import org.apache.druid.data.input.Row;
 import org.apache.druid.error.ThrowableMatcher;
 import org.apache.druid.frame.Frame;
 import org.apache.druid.frame.FrameType;
@@ -43,16 +45,22 @@ import org.apache.druid.jackson.DefaultObjectMapper;
 import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.Intervals;
 import org.apache.druid.java.util.common.Unit;
+import org.apache.druid.java.util.common.granularity.Granularities;
 import org.apache.druid.java.util.common.guava.Sequence;
 import org.apache.druid.java.util.common.guava.Sequences;
 import org.apache.druid.java.util.common.guava.Yielder;
 import org.apache.druid.java.util.common.guava.Yielders;
 import org.apache.druid.java.util.common.io.Closer;
+import org.apache.druid.math.expr.Expr;
+import org.apache.druid.math.expr.ExprEval;
+import org.apache.druid.math.expr.ExprMacroTable;
+import org.apache.druid.math.expr.ExpressionType;
 import org.apache.druid.msq.counters.ChannelCounters;
 import org.apache.druid.msq.exec.DataServerQueryHandler;
 import org.apache.druid.msq.exec.DataServerQueryResult;
 import org.apache.druid.msq.input.InputFileCounter;
 import org.apache.druid.msq.querykit.FrameProcessorTestBase;
+import org.apache.druid.msq.querykit.QueryKitUtils;
 import org.apache.druid.msq.querykit.ReadableInput;
 import org.apache.druid.msq.querykit.SegmentReferenceHolder;
 import org.apache.druid.msq.test.LimitedFrameWriterFactory;
@@ -77,15 +85,20 @@ import org.apache.druid.segment.QueryableIndex;
 import org.apache.druid.segment.QueryableIndexCursorFactory;
 import org.apache.druid.segment.QueryableIndexSegment;
 import org.apache.druid.segment.ReferenceCountedSegmentProvider;
+import org.apache.druid.segment.RowAdapters;
+import org.apache.druid.segment.RowBasedSegment;
 import org.apache.druid.segment.Segment;
 import org.apache.druid.segment.SegmentMapFunction;
 import org.apache.druid.segment.SegmentReference;
 import org.apache.druid.segment.TestIndex;
+import org.apache.druid.segment.VirtualColumn;
+import org.apache.druid.segment.VirtualColumns;
 import org.apache.druid.segment.column.ColumnCapabilities;
 import org.apache.druid.segment.column.ColumnHolder;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.segment.incremental.IncrementalIndexCursorFactory;
+import org.apache.druid.segment.virtual.ExpressionVirtualColumn;
 import org.apache.druid.timeline.SegmentId;
 import org.joda.time.Interval;
 import org.junit.jupiter.api.Assertions;
@@ -95,11 +108,14 @@ import org.junit.jupiter.params.provider.EnumSource;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -303,6 +319,97 @@ public class ScanQueryFrameProcessorTest extends FrameProcessorTestBase
     );
 
     Assertions.assertEquals(rowsNotWorseThanThreshold(allRows, timeColumn, Order.DESCENDING), rows);
+  }
+
+  @Test
+  public void test_runWithSegments_segmentGranularity_evaluatesTimeExpressionOncePerRow() throws Exception
+  {
+    final CountingExprMacro macro = new CountingExprMacro(true);
+    final int numRows = runScanWithSegmentGranularity(macro, "counting(x, y)");
+    Assertions.assertEquals(numRows, macro.numEvals.get());
+  }
+
+  @Test
+  public void test_runWithSegments_segmentGranularity_doesNotShareNonDeterministicTimeExpression() throws Exception
+  {
+    // Evaluated for the time column and again for the segment granularity.
+    final CountingExprMacro macro = new CountingExprMacro(false);
+    final int numRows = runScanWithSegmentGranularity(macro, "counting(x, y)");
+    Assertions.assertEquals(2 * numRows, macro.numEvals.get());
+  }
+
+  @Test
+  public void test_runWithSegments_segmentGranularity_doesNotShareNonDeterministicDependency() throws Exception
+  {
+    // The expression of the time column is deterministic, but not that of the virtual column that it depends on.
+    final CountingExprMacro macro = new CountingExprMacro(false);
+    final int numRows = runScanWithSegmentGranularity(macro, "v1 + 0", "counting(x, y)");
+    Assertions.assertEquals(2 * numRows, macro.numEvals.get());
+  }
+
+  /**
+   * Scans rows whose time column is an expression, with DAY segment granularity, and verifies the output.
+   * The rows are not in a regular segment, because its cursors never evaluate an expression twice for the same row.
+   *
+   * @param macro       macro that the expressions may use
+   * @param expressions expressions for virtual columns "v0", which is the time column, "v1", and so on.
+   *                    The result of "v0" must be the same as "x".
+   *
+   * @return number of rows
+   */
+  private int runScanWithSegmentGranularity(final CountingExprMacro macro, final String... expressions)
+      throws Exception
+  {
+    final ExprMacroTable macroTable = new ExprMacroTable(List.of(macro));
+    final List<VirtualColumn> virtualColumns = new ArrayList<>();
+    for (int i = 0; i < expressions.length; i++) {
+      virtualColumns.add(new ExpressionVirtualColumn("v" + i, expressions[i], ColumnType.LONG, macroTable));
+    }
+
+    final List<Row> inputRows = new ArrayList<>();
+    final List<List<Object>> expectedRows = new ArrayList<>();
+    for (int i = 0; i < 20; i++) {
+      final long time = DateTimes.of("2024-02-28T01:02:03.456Z").plusHours(5 * i).getMillis();
+      inputRows.add(new MapBasedRow(0, Map.of("x", time, "y", i)));
+      expectedRows.add(List.of((long) i, time, Granularities.DAY.bucketStart(time)));
+    }
+
+    final ScanQuery query =
+        Druids.newScanQueryBuilder()
+              .dataSource("test")
+              .intervals(new MultipleIntervalSegmentSpec(ImmutableList.of(Intervals.ETERNITY)))
+              .virtualColumns(VirtualColumns.create(virtualColumns))
+              .columns("y", "v0")
+              .context(
+                  QueryContext.ofMap(
+                      QueryContextParameters.TIME_COLUMN,
+                      "v0",
+                      QueryContextParameters.SQL_INSERT_SEGMENT_GRANULARITY,
+                      "\"DAY\""
+                  )
+              )
+              .build();
+
+    // Use more than one frame, because each frame has its own writer and selectors.
+    final List<List<Object>> rows = runScanOverSegment(
+        new RowBasedSegment<>(
+            Sequences.simple(inputRows),
+            RowAdapters.standardRow(),
+            RowSignature.builder().add("x", ColumnType.LONG).add("y", ColumnType.LONG).build()
+        ),
+        RowSignature.builder()
+                    .add("y", ColumnType.LONG)
+                    .add("v0", ColumnType.LONG)
+                    .add(QueryKitUtils.SEGMENT_GRANULARITY_COLUMN, ColumnType.LONG)
+                    .build(),
+        query,
+        ScanLimitTracker.NONE,
+        7,
+        new InputFileCounter(null)
+    );
+
+    Assertions.assertEquals(expectedRows, rows);
+    return rows.size();
   }
 
   @Test
@@ -1023,9 +1130,25 @@ public class ScanQueryFrameProcessorTest extends FrameProcessorTestBase
       final InputFileCounter fileCounter
   ) throws Exception
   {
-    final CursorFactory cursorFactory = new QueryableIndexCursorFactory(queryableIndex);
-    final RowSignature signature = cursorFactory.getRowSignature();
+    return runScanOverSegment(
+        new QueryableIndexSegment(queryableIndex, SegmentId.dummy("test")),
+        new QueryableIndexCursorFactory(queryableIndex).getRowSignature(),
+        query,
+        limitTracker,
+        maxRowsPerFrame,
+        fileCounter
+    );
+  }
 
+  private List<List<Object>> runScanOverSegment(
+      final Segment segment,
+      final RowSignature signature,
+      final ScanQuery query,
+      final ScanLimitTracker limitTracker,
+      final int maxRowsPerFrame,
+      final InputFileCounter fileCounter
+  ) throws Exception
+  {
     final BlockingQueueFrameChannel outputChannel = BlockingQueueFrameChannel.minimal();
 
     final FrameWriterFactory frameWriterFactory = new LimitedFrameWriterFactory(
@@ -1039,8 +1162,7 @@ public class ScanQueryFrameProcessorTest extends FrameProcessorTestBase
         maxRowsPerFrame
     );
 
-    final ReferenceCountedSegmentProvider segmentReferenceProvider =
-        new ReferenceCountedSegmentProvider(new QueryableIndexSegment(queryableIndex, SegmentId.dummy("test")));
+    final ReferenceCountedSegmentProvider segmentReferenceProvider = new ReferenceCountedSegmentProvider(segment);
     final ScanQueryFrameProcessor processor = new ScanQueryFrameProcessor(
         query,
         limitTracker,
@@ -1070,5 +1192,58 @@ public class ScanQueryFrameProcessorTest extends FrameProcessorTestBase
     Assertions.assertEquals(Unit.instance(), retVal.get());
     Assertions.assertEquals(0, segmentReferenceProvider.getNumReferences()); // Segment reference was closed
     return rows;
+  }
+
+  /**
+   * Returns its first argument, and counts how often it does that.
+   */
+  private static class CountingExprMacro implements ExprMacroTable.ExprMacro
+  {
+    private final boolean deterministic;
+    private final AtomicInteger numEvals = new AtomicInteger();
+
+    private CountingExprMacro(final boolean deterministic)
+    {
+      this.deterministic = deterministic;
+    }
+
+    @Override
+    public String name()
+    {
+      return "counting";
+    }
+
+    @Override
+    public Expr apply(final List<Expr> macroArgs)
+    {
+      class CountingExpr extends ExprMacroTable.BaseScalarMacroFunctionExpr
+      {
+        private CountingExpr()
+        {
+          super(CountingExprMacro.this, macroArgs);
+        }
+
+        @Override
+        public ExprEval<?> eval(final ObjectBinding bindings)
+        {
+          numEvals.incrementAndGet();
+          return args.get(0).eval(bindings);
+        }
+
+        @Override
+        protected BindingAnalysis supplyAnalyzeInputs()
+        {
+          final BindingAnalysis analysis = super.supplyAnalyzeInputs();
+          return deterministic ? analysis : analysis.withNonDeterministic();
+        }
+
+        @Override
+        public ExpressionType getOutputType(final InputBindingInspector inspector)
+        {
+          return ExpressionType.LONG;
+        }
+      }
+      return new CountingExpr();
+    }
   }
 }
