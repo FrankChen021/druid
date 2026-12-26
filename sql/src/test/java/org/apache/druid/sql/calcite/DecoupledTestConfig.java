@@ -20,7 +20,6 @@
 package org.apache.druid.sql.calcite;
 
 import org.apache.calcite.rel.rules.CoreRules;
-import org.apache.druid.query.UnnestDataSource;
 
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
@@ -151,10 +150,6 @@ public @interface DecoupledTestConfig
      * Join (l=r) -> Gby[lCol='a]
      */
     FILTER_PUSHED_DOWN_FROM_JOIN_CAN_BE_MORE,
-    /**
-     * Extra scan query under {@link UnnestDataSource}.
-     */
-    UNNEST_EXTRA_SCAN,
     /**
      * Extra virtualcolumn appeared; seemingly unused
      */

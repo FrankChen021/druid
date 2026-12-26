@@ -149,9 +149,11 @@ public class UnnestDataSource implements DataSource
   @Override
   public Set<String> getReservedColumns()
   {
-    // base.getReservedColumns() is not included, because UnnestCursorFactory applies virtual columns
-    // in an isolated namespace (using PostJoinCursor) that would not interfere with the base.
-    final Set<String> names = new HashSet<>(virtualColumn.requiredColumns());
+    // UnnestCursorFactory applies virtual columns in an isolated namespace (using PostJoinCursor) that would not interfere with the base.
+    // But createSegmentPruner passes them on to the base,
+    // where they would replace a column of the same name that a filter of the base reads.
+    final Set<String> names = new HashSet<>(base.getReservedColumns());
+    names.addAll(virtualColumn.requiredColumns());
     names.add(virtualColumn.getOutputName());
     if (unnestFilter != null) {
       names.addAll(unnestFilter.getRequiredColumns());
