@@ -20,7 +20,14 @@
 package org.apache.druid.sql.calcite;
 
 import com.google.common.collect.ImmutableList;
+import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.TableDataSource;
+import org.apache.druid.query.UnionDataSource;
+import org.apache.druid.query.context.QueryContextParameters;
+import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
+import org.apache.druid.sql.calcite.filtration.Filtration;
+import org.apache.druid.sql.calcite.util.CalciteTests;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
@@ -53,6 +60,84 @@ public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTes
             + ")"
         )
         .expectedResults(ImmutableList.of(new Object[]{8L}))
+        .run();
+  }
+
+  /**
+   * The data servers can read both tables and apply the limit, so the tables must not become subqueries.
+   */
+  @Test
+  public void testUnionAllTablesLimit()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1
+                FROM foo
+                UNION ALL
+                SELECT dim1
+                FROM numfoo
+                LIMIT 8"""
+        )
+        .expectedQueries(
+            ImmutableList.of(
+                newScanQueryBuilder()
+                    .dataSource(
+                        new UnionDataSource(
+                            ImmutableList.of(
+                                new TableDataSource(CalciteTests.DATASOURCE1),
+                                new TableDataSource(CalciteTests.DATASOURCE3)
+                            )
+                        )
+                    )
+                    .intervals(querySegmentSpec(Filtration.eternity()))
+                    .columns("dim1")
+                    .columnTypes(ColumnType.STRING)
+                    .limit(8)
+                    .context(QUERY_CONTEXT_DEFAULT)
+                    .build()
+            )
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{""},
+                new Object[]{"10.1"},
+                new Object[]{"2"},
+                new Object[]{"1"},
+                new Object[]{"def"},
+                new Object[]{"abc"},
+                new Object[]{""},
+                new Object[]{"10.1"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * A lookup can't be an arm of a {@link UnionDataSource}, so the Broker reads both inputs as subqueries.
+   * The limit must also apply to them.
+   */
+  @Test
+  public void testUnionAllTableAndLookupLimit()
+  {
+    skipVectorize();
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 4))
+        .sql(
+            """
+                SELECT dim1
+                FROM foo
+                UNION ALL
+                SELECT k
+                FROM lookup.lookyloo
+                LIMIT 2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{""},
+                new Object[]{"10.1"}
+            )
+        )
         .run();
   }
 }
