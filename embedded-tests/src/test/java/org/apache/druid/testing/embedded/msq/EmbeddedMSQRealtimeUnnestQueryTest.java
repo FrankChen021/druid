@@ -22,6 +22,7 @@ package org.apache.druid.testing.embedded.msq;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.msq.indexing.report.MSQTaskReportPayload;
 import org.apache.druid.query.DruidMetrics;
+import org.apache.druid.query.QueryContexts.PlannerStrategy;
 import org.apache.druid.segment.QueryableIndex;
 import org.apache.druid.segment.TestIndex;
 import org.apache.druid.sql.calcite.BaseCalciteQueryTest;
@@ -36,6 +37,8 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.util.List;
 
@@ -127,16 +130,17 @@ public class EmbeddedMSQRealtimeUnnestQueryTest extends BaseRealtimeQueryTest
     );
   }
 
-  @Test
+  @ParameterizedTest
+  @EnumSource(PlannerStrategy.class)
   @Timeout(60)
-  public void test_unnest_dart()
+  public void test_unnest_dart(PlannerStrategy plannerStrategy)
   {
     final String sql = StringUtils.format(
         "SELECT d3 FROM \"%s\" CROSS JOIN UNNEST(MV_TO_ARRAY(\"placementish\")) AS d3\n"
         + "LIMIT 5",
         dataSource
     );
-    final String result = msqApis.runDartSql(sql);
+    final String result = msqApis.runDartSql(plannerStrategy, sql);
 
     Assertions.assertEquals(
         "a\n"
