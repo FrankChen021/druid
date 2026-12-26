@@ -535,7 +535,7 @@ public class IndexedTableJoinMatcher implements JoinMatcher
             if (selector.isNull()) {
               final IntSortedSet rowNumbers = index.find(null);
 
-              return rowNumbers == null ? NO_CONDITION_MATCH : rowNumbers.firstInt();
+              return rowNumbers.isEmpty() ? NO_CONDITION_MATCH : rowNumbers.firstInt();
             } else {
               return index.findUniqueLong(selector.getLong());
             }
