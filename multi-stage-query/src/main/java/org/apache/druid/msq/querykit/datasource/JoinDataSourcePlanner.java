@@ -184,8 +184,8 @@ public class JoinDataSourcePlanner implements DataSourcePlanner<JoinDataSource>
     final QueryDefinitionBuilder subQueryDefBuilder = QueryDefinition.builder(queryKitSpec.getQueryId());
 
     // Plan the left input.
-    // We're confident that we can cast dataSource.getLeft() to QueryDataSource, because DruidJoinQueryRel creates
-    // subqueries when the join algorithm is sortMerge.
+    // We're confident that we can cast dataSource.getLeft() to QueryDataSource, because DruidJoinQueryRel and
+    // DruidQueryGenerator create subqueries when the join algorithm is sortMerge.
     final DataSourcePlan leftPlan = DataSourcePlan.forDataSource(
         queryKitSpec,
         queryContext,
@@ -197,8 +197,8 @@ public class JoinDataSourcePlanner implements DataSourcePlanner<JoinDataSource>
     leftPlan.getSubQueryDefBuilder().ifPresent(subQueryDefBuilder::addAll);
 
     // Plan the right input.
-    // We're confident that we can cast dataSource.getRight() to QueryDataSource, because DruidJoinQueryRel creates
-    // subqueries when the join algorithm is sortMerge.
+    // We're confident that we can cast dataSource.getRight() to QueryDataSource, because DruidJoinQueryRel and
+    // DruidQueryGenerator create subqueries when the join algorithm is sortMerge.
     final DataSourcePlan rightPlan = DataSourcePlan.forDataSource(
         queryKitSpec,
         queryContext,

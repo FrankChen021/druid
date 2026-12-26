@@ -32,6 +32,7 @@ import org.apache.commons.lang3.builder.ToStringStyle;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.query.DataSource;
 import org.apache.druid.query.FilteredDataSource;
+import org.apache.druid.query.JoinAlgorithm;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.UnionDataSource;
 import org.apache.druid.query.union.UnionQuery;
@@ -239,18 +240,26 @@ public class DruidQueryGenerator
   {
     public final JoinPosition joinType;
     private final boolean windowInput;
+    /**
+     * Whether the algorithm of the join needs subqueries as inputs, see {@link JoinAlgorithm#requiresSubquery()}.
+     */
+    private final boolean joinRequiresSubquery;
 
-    public VertexTweaks(JoinPosition joinType, boolean windowInput)
+    public VertexTweaks(JoinPosition joinType, boolean windowInput, boolean joinRequiresSubquery)
     {
       this.joinType = joinType;
       this.windowInput = windowInput;
+      this.joinRequiresSubquery = joinRequiresSubquery;
     }
 
     static VertexTweaks analyze(DruidNodeStack stack)
     {
+      final JoinPosition joinType = JoinPosition.analyze(stack);
       return new VertexTweaks(
-          JoinPosition.analyze(stack),
-          stack.size() >= 2 && stack.parentNode() instanceof Window
+          joinType,
+          stack.size() >= 2 && stack.parentNode() instanceof Window,
+          joinType != JoinPosition.NONE
+          && ((DruidJoin) stack.parentNode()).getJoinAlgorithm(stack.getPlannerContext()).requiresSubquery()
       );
     }
 
@@ -258,6 +267,9 @@ public class DruidQueryGenerator
     {
       if (windowInput) {
         return !canReadWithWindow(sourceDesc);
+      }
+      if (joinRequiresSubquery) {
+        return true;
       }
       if (sourceDesc.dataSource.isGlobal()) {
         return false;
