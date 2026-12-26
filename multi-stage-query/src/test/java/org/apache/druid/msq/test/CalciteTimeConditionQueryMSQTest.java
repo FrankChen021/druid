@@ -20,14 +20,16 @@
 package org.apache.druid.msq.test;
 
 import com.google.common.collect.ImmutableList;
-import com.google.common.collect.ImmutableMap;
 import org.apache.druid.msq.sql.MSQTaskSqlEngine;
 import org.apache.druid.query.JoinAlgorithm;
+import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.QueryContexts.PlannerStrategy;
+import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.sql.calcite.CalciteTimeConditionQueryTest;
 import org.apache.druid.sql.calcite.QueryTestBuilder;
 import org.apache.druid.sql.calcite.SqlTestFrameworkConfig;
-import org.apache.druid.sql.calcite.planner.PlannerContext;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.util.Map;
 
@@ -50,16 +52,18 @@ public class CalciteTimeConditionQueryMSQTest extends CalciteTimeConditionQueryT
         .verifyNativeQueries(new VerifyMSQSupportedNativeQueriesPredicate());
   }
 
-  @Test
-  public void testSortMergeJoin()
+  @ParameterizedTest
+  @EnumSource(PlannerStrategy.class)
+  public void testSortMergeJoin(final PlannerStrategy plannerStrategy)
   {
-    final Map<String, Object> context = ImmutableMap.<String, Object>builder()
+    final Map<String, Object> context = QueryContext.builder()
                                                     .putAll(makeContext("2000/2001"))
                                                     .put(
-                                                        PlannerContext.CTX_SQL_JOIN_ALGORITHM,
-                                                        JoinAlgorithm.SORT_MERGE.toString()
+                                                        QueryContextParameters.SQL_JOIN_ALGORITHM,
+                                                        JoinAlgorithm.SORT_MERGE
                                                     )
-                                                    .build();
+                                                    .put(QueryContextParameters.PLANNER_STRATEGY, plannerStrategy)
+                                                    .toMap();
 
     // Both sides of a sort-merge join are subqueries, so the time condition applies within each subquery.
     testBuilder()
