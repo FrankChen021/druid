@@ -154,6 +154,7 @@ public class MSQTaskSqlEngine implements SqlEngine
       case TIMESERIES_QUERY:
       case TOPN_QUERY:
       case TIME_BOUNDARY_QUERY:
+      case UNION_QUERY:
       case GROUPING_SETS:
       case ALLOW_TOP_LEVEL_UNION_ALL:
       case GROUPBY_IMPLICITLY_SORTS:

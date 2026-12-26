@@ -65,6 +65,12 @@ public enum EngineFeature
   TIME_BOUNDARY_QUERY,
 
   /**
+   * Queries of type {@link org.apache.druid.query.union.UnionQuery} are usable.
+   * If they aren't, the decoupled planner uses a {@link org.apache.druid.query.UnionDataSource} for all unions, also if some inputs are subqueries.
+   */
+  UNION_QUERY,
+
+  /**
    * Queries can use {@link ExternalDataSource}.
    */
   READ_EXTERNAL_DATA,

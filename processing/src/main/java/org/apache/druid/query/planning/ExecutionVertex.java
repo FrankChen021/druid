@@ -197,11 +197,11 @@ public class ExecutionVertex
   }
 
   /**
-   * Decides if the query can be executed using the local walker.
+   * Decides if the query can be executed using the local walker. It can't read unions.
    */
   public boolean canRunQueryUsingLocalWalker()
   {
-    return isProcessable() && !isTableBased();
+    return isProcessable() && !isTableBased() && !(baseDataSource instanceof UnionDataSource);
   }
 
   /**
