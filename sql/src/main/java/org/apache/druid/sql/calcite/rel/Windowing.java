@@ -272,9 +272,9 @@ public class Windowing
 
     RelCollation outputCollation = inputCollation;
     for (final OperatorFactory op : computeWindowOperations(inputCollation, signature, windowGroupProcessors)) {
-      if (op instanceof NaiveSortOperatorFactory) {
+      if (op instanceof NaiveSortOperatorFactory sort) {
         final List<RelFieldCollation> fieldCollations = new ArrayList<>();
-        for (final ColumnWithDirection column : ((NaiveSortOperatorFactory) op).getSortColumns()) {
+        for (final ColumnWithDirection column : sort.getSortColumns()) {
           fieldCollations.add(
               new RelFieldCollation(
                   signature.indexOf(column.getColumn()),

@@ -33,6 +33,7 @@ import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.sql.fun.SqlStdOperatorTable;
 import org.apache.calcite.tools.RelBuilder;
 import org.apache.calcite.tools.RelBuilderFactory;
+import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.testing.InitializedNullHandlingTest;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -134,7 +135,7 @@ public class WindowCollationRemoverTest extends InitializedNullHandlingTest
     final List<String> collations = new ArrayList<>();
     for (RelNode node = rel; node != null; node = node.getInputs().isEmpty() ? null : node.getInput(0)) {
       final RelCollation collation = node.getTraitSet().getTrait(RelCollationTraitDef.INSTANCE);
-      collations.add(node.getRelTypeName().replace("Logical", "") + collation);
+      collations.add(StringUtils.replace(node.getRelTypeName(), "Logical", "") + collation);
     }
     return collations;
   }

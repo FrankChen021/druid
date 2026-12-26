@@ -78,10 +78,10 @@ class WindowCollationRemover extends RelHomogeneousShuttle
 
   private static boolean isWindowOutput(final RelNode rel)
   {
-    if (rel instanceof Project) {
-      return ((Project) rel).containsOver() || isWindowOutput(((Project) rel).getInput());
-    } else if (rel instanceof Filter) {
-      return isWindowOutput(((Filter) rel).getInput());
+    if (rel instanceof Project project) {
+      return project.containsOver() || isWindowOutput(project.getInput());
+    } else if (rel instanceof Filter filter) {
+      return isWindowOutput(filter.getInput());
     } else {
       return rel instanceof Window;
     }

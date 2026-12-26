@@ -605,7 +605,7 @@ public class PartialDruidQuery
       for (final RelFieldCollation fieldCollation : collation.getFieldCollations()) {
         final int position = Iterables.indexOf(
             project.getProjects(),
-            expr -> expr instanceof RexInputRef && ((RexInputRef) expr).getIndex() == fieldCollation.getFieldIndex()
+            expr -> expr instanceof RexInputRef column && column.getIndex() == fieldCollation.getFieldIndex()
         );
         if (position < 0) {
           break;
