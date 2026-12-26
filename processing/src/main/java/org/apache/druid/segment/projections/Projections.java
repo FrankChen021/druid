@@ -35,6 +35,8 @@ import org.apache.druid.query.aggregation.FilteredAggregatorFactory;
 import org.apache.druid.query.cache.CacheKeyBuilder;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.filter.DimFilter;
+import org.apache.druid.query.filter.DruidPredicateFactory;
+import org.apache.druid.query.filter.DruidPredicateMatch;
 import org.apache.druid.query.filter.EqualityFilter;
 import org.apache.druid.query.filter.Filter;
 import org.apache.druid.query.filter.NullFilter;
@@ -54,6 +56,7 @@ import org.apache.druid.segment.filter.FalseFilter;
 import org.apache.druid.segment.filter.NotFilter;
 import org.apache.druid.segment.filter.OrFilter;
 import org.apache.druid.segment.filter.TrueFilter;
+import org.apache.druid.segment.index.ConstantColumnIndexSupplier;
 import org.apache.druid.utils.CollectionUtils;
 import org.joda.time.DateTime;
 import org.joda.time.Interval;
@@ -740,7 +743,8 @@ public class Projections
           clusteringColumns,
           group.lookupClusteringValues(),
           queryVcs,
-          groupVcs
+          groupVcs,
+          false
       );
       rewriteCache.put(group, rewritten);
       if (!(rewritten instanceof FalseFilter)) {
@@ -859,20 +863,24 @@ public class Projections
    * FALSE against this group's clustering tuple (the planner uses this to decide which groups to prune); a top-level
    * {@link TrueFilter} means it's provably TRUE (no residual filter needed at the cursor); anything else means
    * UNKNOWN and the rewritten filter exists to push down to the per-group cursor.
+   * <p/>
+   * {@code includeUnknown} tells whether a comparison with a null clustering value counts as a match.
+   * It is {@code false} at the top level and inverted below a NOT, see {@link NotFilter}.
    */
   private static Filter walkClusterGroupFilter(
       Filter filter,
       RowSignature clusteringColumns,
       Object[] clusteringValues,
       VirtualColumns queryVcs,
-      VirtualColumns groupVcs
+      VirtualColumns groupVcs,
+      boolean includeUnknown
   )
   {
     if (filter instanceof AndFilter andFilter) {
       final List<Filter> kept = new ArrayList<>(andFilter.getFilters().size());
       for (Filter sub : andFilter.getFilters()) {
         final Filter rewritten =
-            walkClusterGroupFilter(sub, clusteringColumns, clusteringValues, queryVcs, groupVcs);
+            walkClusterGroupFilter(sub, clusteringColumns, clusteringValues, queryVcs, groupVcs, includeUnknown);
         if (rewritten instanceof FalseFilter) {
           return FalseFilter.instance();   // AND short-circuits on FALSE
         }
@@ -894,7 +902,7 @@ public class Projections
       final List<Filter> kept = new ArrayList<>(orFilter.getFilters().size());
       for (Filter sub : orFilter.getFilters()) {
         final Filter rewritten =
-            walkClusterGroupFilter(sub, clusteringColumns, clusteringValues, queryVcs, groupVcs);
+            walkClusterGroupFilter(sub, clusteringColumns, clusteringValues, queryVcs, groupVcs, includeUnknown);
         if (rewritten instanceof TrueFilter) {
           return TrueFilter.instance();   // OR short-circuits on TRUE
         }
@@ -918,7 +926,8 @@ public class Projections
           clusteringColumns,
           clusteringValues,
           queryVcs,
-          groupVcs
+          groupVcs,
+          !includeUnknown
       );
       if (inner instanceof TrueFilter) {
         return FalseFilter.instance();
@@ -929,47 +938,36 @@ public class Projections
       return new NotFilter(inner);
     }
 
+    final String column;
+    final DruidPredicateFactory predicateFactory;
     if (filter instanceof NullFilter isNull) {
-      final int idx = resolveClusteringIndex(isNull.getColumn(), clusteringColumns, queryVcs, groupVcs);
-      if (idx < 0) {
-        return filter;
-      }
-      return clusteringValues[idx] == null ? TrueFilter.instance() : FalseFilter.instance();
+      column = isNull.getColumn();
+      predicateFactory = NullFilter.NullPredicateFactory.INSTANCE;
+    } else if (filter instanceof EqualityFilter eq) {
+      column = eq.getColumn();
+      predicateFactory = eq.getPredicateFactory();
+    } else if (filter instanceof TypedInFilter in) {
+      column = in.getColumn();
+      predicateFactory = in.getPredicateFactory();
+    } else {
+      // Anything else: not a recognized clustering-column leaf shape, leave as-is. The cursor will evaluate it per-row
+      // like any other non-clustering filter.
+      return filter;
     }
 
-    if (filter instanceof EqualityFilter eq) {
-      final int idx = resolveClusteringIndex(eq.getColumn(), clusteringColumns, queryVcs, groupVcs);
-      if (idx < 0) {
-        return filter;
-      }
-      // EqualityFilter doesn't match nulls by design; the constructor also rejects null match values.
-      if (clusteringValues[idx] == null) {
-        return FalseFilter.instance();
-      }
-      return Objects.equals(clusteringValues[idx], eq.getMatchValue())
-             ? TrueFilter.instance()
-             : FalseFilter.instance();
+    final int idx = resolveClusteringIndex(column, clusteringColumns, queryVcs, groupVcs);
+    if (idx < 0) {
+      return filter;
     }
-
-    if (filter instanceof TypedInFilter in) {
-      final int idx = resolveClusteringIndex(in.getColumn(), clusteringColumns, queryVcs, groupVcs);
-      if (idx < 0) {
-        return filter;
-      }
-      // TypedInFilter matches nulls if present in the values list. Iterate explicitly — immutable List impls
-      // (List.of, ImmutableList) NPE on contains(null).
-      final Object val = clusteringValues[idx];
-      for (Object v : in.getSortedValues()) {
-        if (Objects.equals(v, val)) {
-          return TrueFilter.instance();
-        }
-      }
-      return FalseFilter.instance();
-    }
-
-    // Anything else: not a recognized clustering-column leaf shape, leave as-is. The cursor will evaluate it per-row
-    // like any other non-clustering filter.
-    return filter;
+    // Don't compare with the match value of the filter directly, because the Java classes can differ.
+    // For example, a LONG match value is an Integer after it was read from JSON.
+    // The predicate of the filter converts the match value, and it also handles nulls.
+    final DruidPredicateMatch match = ConstantColumnIndexSupplier.applyPredicate(
+        predicateFactory,
+        clusteringColumns.getColumnType(idx).orElseThrow(),
+        clusteringValues[idx]
+    );
+    return match.matches(includeUnknown) ? TrueFilter.instance() : FalseFilter.instance();
   }
 
   /**
