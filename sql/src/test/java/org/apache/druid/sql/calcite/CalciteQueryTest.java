@@ -2594,6 +2594,21 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testHavingOnGrandTotalWithoutMatch()
+  {
+    // The filter removes the count of all rows, but it would keep the 0 of an empty table.
+    testBuilder()
+        .sql(
+            """
+                SELECT COUNT(*)
+                FROM foo
+                HAVING COUNT(*) < 5"""
+        )
+        .expectedResults(ImmutableList.of())
+        .run();
+  }
+
+  @Test
   public void testHavingOnDoubleSum()
   {
     testQuery(
