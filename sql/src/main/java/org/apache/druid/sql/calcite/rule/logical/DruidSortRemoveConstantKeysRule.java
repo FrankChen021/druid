@@ -79,11 +79,29 @@ public class DruidSortRemoveConstantKeysRule extends SortRemoveConstantKeysRule
    */
   static List<RelFieldCollation> removeConstantKeys(final RelNode rel, final List<RelFieldCollation> keys)
   {
-    final RelOptPredicateList predicates = rel.getCluster().getMetadataQuery().getPulledUpPredicates(rel);
     return keys.stream()
-               .filter(key -> !predicates.constantMap.containsKey(RexInputRef.of(key.getFieldIndex(), rel.getRowType()))
-                              || !isSingleValued(rel, key.getFieldIndex()))
+               .filter(key -> !isConstant(rel, key.getFieldIndex()) || !isSingleValued(rel, key.getFieldIndex()))
                .toList();
+  }
+
+  /**
+   * Whether the planner knows that a column has the same value in all rows.
+   */
+  private static boolean isConstant(final RelNode rel, final int column)
+  {
+    final RelOptPredicateList predicates = rel.getCluster().getMetadataQuery().getPulledUpPredicates(rel);
+    if (predicates.constantMap.containsKey(RexInputRef.of(column, rel.getRowType()))) {
+      return true;
+    }
+    // Calcite doesn't know Druid's own node for UNNEST, so it doesn't find the constants below it.
+    return switch (rel.stripped()) {
+      case Unnest unnest -> column < unnest.getInput().getRowType().getFieldCount() && isConstant(unnest.getInput(), column);
+      case Project project -> project.getProjects().get(column) instanceof RexInputRef inputRef
+                             && isConstant(project.getInput(), inputRef.getIndex());
+      case Filter filter -> isConstant(filter.getInput(), column);
+      case Sort sort -> isConstant(sort.getInput(), column);
+      default -> false;
+    };
   }
 
   /**
@@ -103,6 +121,8 @@ public class DruidSortRemoveConstantKeysRule extends SortRemoveConstantKeysRule
                 || RexUtil.isConstant(expression) && !SqlTypeUtil.isCharacter(expression.getType());
       }
       case Filter filter -> isSingleValued(filter.getInput(), column);
+      case Unnest unnest -> column < unnest.getInput().getRowType().getFieldCount()
+                            && isSingleValued(unnest.getInput(), column);
       case Sort sort -> isSingleValued(sort.getInput(), column);
       case Aggregate aggregate -> column < aggregate.getGroupCount()
                                   && isSingleValued(aggregate.getInput(), aggregate.getGroupSet().nth(column));

@@ -2736,7 +2736,9 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
                 SELECT a.dim1, b.c
                 FROM foo a
                 LEFT JOIN (
-                  SELECT dim1, COUNT(*) AS c
+                  SELECT
+                    dim1,
+                    COUNT(*) AS c
                   FROM foo
                   GROUP BY dim1
                 ) b ON a.dim1 = b.dim1 AND b.c IS NULL
