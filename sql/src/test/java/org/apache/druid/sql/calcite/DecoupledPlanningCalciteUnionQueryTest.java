@@ -20,6 +20,7 @@
 package org.apache.druid.sql.calcite;
 
 import com.google.common.collect.ImmutableList;
+import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.TableDataSource;
 import org.apache.druid.query.UnionDataSource;
@@ -31,6 +32,7 @@ import org.apache.druid.sql.calcite.util.CalciteTests;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.util.Collections;
 import java.util.Map;
 
 public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTest
@@ -472,6 +474,86 @@ public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTes
                 new Object[]{timestamp("2001-01-03")}
             )
         )
+        .run();
+  }
+
+  /**
+   * The data servers can read both tables of the second input together, but not the whole union.
+   */
+  @Test
+  public void testGroupByOverUnionAllWithUnionOfTables()
+  {
+    skipVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  dim2,
+                  SUM(cnt)
+                FROM (
+                  SELECT
+                    dim2,
+                    COUNT(*) AS cnt
+                  FROM foo
+                  GROUP BY dim2
+                  UNION ALL
+                  SELECT
+                    'all',
+                    COUNT(*)
+                  FROM (
+                    SELECT dim1
+                    FROM foo
+                    UNION ALL
+                    SELECT dim1
+                    FROM numfoo
+                  )
+                )
+                GROUP BY dim2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, 2L},
+                new Object[]{"", 1L},
+                new Object[]{"a", 2L},
+                new Object[]{"abc", 1L},
+                new Object[]{"all", 12L}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * Each input needs merge buffers. There are enough of them if the inputs run one after another.
+   */
+  @SqlTestFrameworkConfig.NumMergeBuffers(3)
+  @Test
+  public void testCountOverUnionAllWithFewMergeBuffers()
+  {
+    skipVectorize();
+    final String input =
+        """
+            SELECT
+              dim2,
+              COUNT(*) AS cnt
+            FROM (
+              SELECT DISTINCT
+                dim1,
+                dim2
+              FROM foo
+            )
+            GROUP BY dim2""";
+    testBuilder()
+        .sql(
+            StringUtils.format(
+                """
+                    SELECT SUM(cnt)
+                    FROM (
+                    %s
+                    )""",
+                String.join("\nUNION ALL\n", Collections.nCopies(5, input))
+            )
+        )
+        .expectedResults(ImmutableList.of(new Object[]{30L}))
         .run();
   }
 }

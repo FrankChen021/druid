@@ -236,6 +236,30 @@ public class UnionQueryTest extends EmbeddedClusterTestBase
         + "2,2,516.0,329.0,187.0\n"
         + "2,2,516.0,329.0,187.0"
     );
+    // The Broker combines the results of the inputs, because the data servers can't run a GROUP BY as part of a union.
+    cluster.callApi().verifySqlQuery(
+        """
+            SET plannerStrategy = 'DECOUPLED';
+            SELECT
+              "language",
+              SUM(cnt)
+            FROM (%s)
+            GROUP BY 1
+            ORDER BY 2 DESC, 1""",
+        unionAll(
+            """
+                SELECT
+                  "language",
+                  COUNT(*) AS cnt
+                FROM %s
+                GROUP BY 1""",
+            datasourceNames
+        ),
+        "en,12\n"
+        + "ja,6\n"
+        + "ru,6\n"
+        + "zh,6"
+    );
   }
 
   private void verifyBitmap64CardinalityQueries(DataSource dataSource)
