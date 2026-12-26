@@ -494,6 +494,7 @@ public class CalciteRulesManager
 
   /**
    * Makes the rules that create projections with a window function, or above one, use {@link WindowCollationRemover}.
+   * The window itself claims no collation then, because {@link ProjectToWindowRule} gives it the traits of the projection.
    */
   private static RelOptRule withoutWindowCollations(final RelOptRule rule)
   {
