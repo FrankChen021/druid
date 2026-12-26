@@ -1169,6 +1169,8 @@ public class HllSketchSqlAggregatorTest extends BaseCalciteQueryTest
   @Test
   public void testHllEstimateAsVirtualColumnWithTopN()
   {
+    // The topN query here does not meet the requirements of the vectorized topN engine.
+    cannotVectorize();
     testQuery(
         "SELECT"
         + " HLL_SKETCH_ESTIMATE(hllsketch_dim1), COUNT(*)"

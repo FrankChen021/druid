@@ -3597,6 +3597,8 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   @Test
   public void testNullDoubleTopN()
   {
+    // The topN query here does not meet the requirements of the vectorized topN engine.
+    cannotVectorize();
     // Disabled test in MSQ till https://github.com/apache/druid/issues/13951 is resolved
     msqIncompatible();
     List<Object[]> expected = ImmutableList.of(
@@ -3630,6 +3632,8 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   @Test
   public void testNullFloatTopN()
   {
+    // The topN query here does not meet the requirements of the vectorized topN engine.
+    cannotVectorize();
     // Disabled test in MSQ till https://github.com/apache/druid/issues/13951 is resolved
     msqIncompatible();
     List<Object[]> expected = ImmutableList.of(
@@ -3663,6 +3667,8 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   @Test
   public void testNullLongTopN()
   {
+    // The topN query here does not meet the requirements of the vectorized topN engine.
+    cannotVectorize();
     // Disabled test in MSQ till https://github.com/apache/druid/issues/13951 is resolved
     msqIncompatible();
     List<Object[]> expected = ImmutableList.of(
@@ -13243,6 +13249,8 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   @Test
   public void testOrderByAlongWithAliasOrderByTimeGroupByOneCol()
   {
+    // The topN query here does not meet the requirements of the vectorized topN engine.
+    cannotVectorize();
     testQuery(
         "select __time as bug from druid.foo group by 1 order by 1 limit 1",
         QUERY_CONTEXT_LEXICOGRAPHIC_TOPN,
@@ -13520,6 +13528,8 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   @Test
   public void testPostAggWithTopN()
   {
+    // The topN query here does not meet the requirements of the vectorized topN engine.
+    cannotVectorize();
     testQuery(
         "SELECT "
         + "  AVG(m2), "
@@ -17112,6 +17122,8 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   @Test
   public void testInGroupByLimitOutGroupByOrderBy()
   {
+    // The topN query here does not meet the requirements of the vectorized topN engine.
+    cannotVectorize();
     testBuilder()
         .sql(
             "with t AS (SELECT m2, COUNT(m1) as trend_score\n"
@@ -17186,6 +17198,8 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   @Test
   public void testInGroupByOrderByLimitOutGroupByOrderByLimit()
   {
+    // The topN query here does not meet the requirements of the vectorized topN engine.
+    cannotVectorize();
     final String sql = """
         with t AS (
           SELECT

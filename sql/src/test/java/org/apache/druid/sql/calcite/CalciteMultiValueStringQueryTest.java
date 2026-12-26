@@ -2425,6 +2425,8 @@ public class CalciteMultiValueStringQueryTest extends BaseCalciteQueryTest
   @Test
   public void testMultiValuedFilterNoneLookupTopN()
   {
+    // The topN query here does not meet the requirements of the vectorized topN engine.
+    cannotVectorize();
     // topN does not count empty multi-value rows, the same as when filtering a column directly
     testVectorizableFilteredMultiValueResults(
         "SELECT MV_FILTER_NONE(LOOKUP(dim3, 'lookyloo'), ARRAY['xa']), COUNT(*) FROM druid.foo "
