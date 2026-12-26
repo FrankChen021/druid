@@ -75,8 +75,11 @@ public class SortMergeJoinConditionRule extends RelRule<SortMergeJoinConditionRu
   public boolean matches(final RelOptRuleCall call)
   {
     final Join join = call.rel(0);
+    // If the query uses sort-merge joins, a hint can still ask for a broadcast join. That's only allowed for left joins.
+    // They need the filter for conditions that broadcast joins don't support either, such as r.x > 1.
     return join.getJoinType().isOuterJoin()
-           && QueryUtils.getJoinAlgorithm(join, plannerContext) == JoinAlgorithm.SORT_MERGE;
+           && (plannerContext.getJoinAlgorithm() == JoinAlgorithm.SORT_MERGE
+               || QueryUtils.getJoinAlgorithm(join, plannerContext) == JoinAlgorithm.SORT_MERGE);
   }
 
   @Override

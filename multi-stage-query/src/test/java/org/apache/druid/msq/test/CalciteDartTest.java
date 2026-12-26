@@ -384,6 +384,19 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testLeftJoinWithBroadcastHintAndConditionOnRightTable()
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.SQL_JOIN_ALGORITHM, JoinAlgorithm.SORT_MERGE))
+        .sql(
+            "SELECT /*+ broadcast */ COUNT(*), COUNT(r.m1), SUM(r.m1)\n"
+            + "FROM foo l LEFT JOIN foo r ON l.dim1 = r.dim1 AND r.m1 > 4"
+        )
+        .expectedResults(ImmutableList.of(new Object[]{6L, 2L, 11.0d}))
+        .run();
+  }
+
+  @Test
   public void testSubQuery()
   {
     String sql = "SELECT dim1, COUNT(*) FROM druid.foo "
