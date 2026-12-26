@@ -19,12 +19,16 @@
 
 package org.apache.druid.msq.logical.stages;
 
+import org.apache.druid.frame.key.ClusterBy;
 import org.apache.druid.frame.key.KeyColumn;
 import org.apache.druid.frame.key.KeyOrder;
 import org.apache.druid.java.util.common.granularity.Granularities;
 import org.apache.druid.msq.exec.StageProcessor;
+import org.apache.druid.msq.kernel.ShuffleSpec;
 import org.apache.druid.msq.logical.LogicalInputSpec;
 import org.apache.druid.msq.logical.StageMaker;
+import org.apache.druid.msq.querykit.ShuffleSpecFactories;
+import org.apache.druid.msq.querykit.ShuffleSpecFactory;
 import org.apache.druid.msq.querykit.groupby.GroupByPostShuffleStageProcessor;
 import org.apache.druid.msq.querykit.groupby.GroupByPreShuffleStageProcessor;
 import org.apache.druid.query.groupby.GroupByQuery;
@@ -91,8 +95,8 @@ public class GroupByStages
   {
     GroupByQuery gby = makeGbyQuery(projectStage, grouping);
     PreShuffleStage aggStage = new PreShuffleStage(projectStage, gby.withPostAggregatorSpecs(Collections.emptyList()));
-    SortStage sortStage = new SortStage(aggStage, getKeyColumns(grouping.getDimensions()), null);
-    PostShuffleStage finalAggStage = new PostShuffleStage(sortStage, gby, grouping.getOutputRowSignature());
+    ShuffleStage shuffleStage = new ShuffleStage(aggStage, makeShuffleSpec(grouping.getDimensions()));
+    PostShuffleStage finalAggStage = new PostShuffleStage(shuffleStage, gby, grouping.getOutputRowSignature());
     return finalAggStage;
   }
 
@@ -108,6 +112,20 @@ public class GroupByStages
     builder.setPostAggregatorSpecs(grouping.getPostAggregators());
     builder.setDataSource(LogicalInputSpec.of(projectStage).getSourceDesc().dataSource);
     return builder.build();
+  }
+
+  /**
+   * Sorts the rows by the grouping keys, and sends all rows of a group to the same partition.
+   */
+  private static ShuffleSpec makeShuffleSpec(List<DimensionExpression> dimensions)
+  {
+    final List<KeyColumn> keyColumns = getKeyColumns(dimensions);
+    // Without grouping keys, all rows belong to the same group.
+    final ShuffleSpecFactory shuffleSpecFactory =
+        keyColumns.isEmpty()
+        ? ShuffleSpecFactories.singlePartition()
+        : ShuffleSpecFactories.globalSortWithTargetPartitions();
+    return shuffleSpecFactory.build(new ClusterBy(keyColumns, 0), true);
   }
 
   private static List<KeyColumn> getKeyColumns(List<DimensionExpression> dimensions)
