@@ -65,13 +65,37 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
                 FROM foo a
                 LEFT JOIN (SELECT DISTINCT dim2 FROM foo) b ON a.dim1 = b.dim2 AND a.m1 > 2
                 WHERE a.m2 < 4
-                GROUP BY a.m1"""
+                GROUP BY a.m1
+                ORDER BY a.m1 DESC"""
         )
         .expectedResults(
             ImmutableList.of(
-                new Object[]{1.0f, 1L},
+                new Object[]{3.0f, 1L},
                 new Object[]{2.0f, 1L},
-                new Object[]{3.0f, 1L}
+                new Object[]{1.0f, 1L}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testUnusedLeftJoinBelowSort()
+  {
+    // Without the join, this would be a sorted table, which native queries only support for __time.
+    testBuilder()
+        .sql(
+            """
+                SELECT a.dim1
+                FROM foo a
+                LEFT JOIN (SELECT DISTINCT dim1 FROM numfoo) b ON a.dim1 = b.dim1
+                ORDER BY a.dim1 DESC
+                LIMIT 3"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"def"},
+                new Object[]{"abc"},
+                new Object[]{"2"}
             )
         )
         .run();

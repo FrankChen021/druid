@@ -42,6 +42,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * DruidRelFieldTrimmer is a subclass of {@link RelFieldTrimmer} that provides additional support for Druid specific RelNodes.
@@ -51,22 +52,22 @@ import java.util.Set;
 public class DruidRelFieldTrimmer extends RelFieldTrimmer
 {
   private final RelBuilder relBuilder;
-  private final boolean removeUnusedJoins;
+  private final Predicate<Join> canRemoveUnusedJoin;
 
   /**
-   * @param removeUnusedJoins whether to remove outer joins whose result is just one of the inputs.
-   *                          This is the case if the query uses no column of the other input,
-   *                          and if that input has at most one match for each row.
+   * @param canRemoveUnusedJoin whether to remove an outer join if its result is just one of the inputs.
+   *                            This is the case if the query uses no column of the other input,
+   *                            and if that input has at most one match for each row.
    */
   public DruidRelFieldTrimmer(
       @Nullable SqlValidator validator,
       RelBuilder relBuilder,
-      boolean removeUnusedJoins
+      Predicate<Join> canRemoveUnusedJoin
   )
   {
     super(validator, relBuilder);
     this.relBuilder = relBuilder;
-    this.removeUnusedJoins = removeUnusedJoins;
+    this.canRemoveUnusedJoin = canRemoveUnusedJoin;
   }
 
   @Override
@@ -154,7 +155,7 @@ public class DruidRelFieldTrimmer extends RelFieldTrimmer
   @Override
   public TrimResult trimFields(Join join, ImmutableBitSet fieldsUsed, Set<RelDataTypeField> extraFields)
   {
-    if (!removeUnusedJoins) {
+    if (!canRemoveUnusedJoin.test(join)) {
       return super.trimFields(join, fieldsUsed, extraFields);
     }
 

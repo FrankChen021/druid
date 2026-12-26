@@ -20,6 +20,7 @@
 package org.apache.druid.sql.calcite.planner;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.Sets;
 import com.google.inject.Inject;
 import org.apache.calcite.interpreter.Bindables;
 import org.apache.calcite.plan.RelOptLattice;
@@ -35,7 +36,9 @@ import org.apache.calcite.plan.volcano.AbstractConverter;
 import org.apache.calcite.plan.volcano.VolcanoPlanner;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.core.Aggregate;
+import org.apache.calcite.rel.core.Join;
 import org.apache.calcite.rel.core.RelFactories;
+import org.apache.calcite.rel.core.Sort;
 import org.apache.calcite.rel.metadata.DefaultRelMetadataProvider;
 import org.apache.calcite.rel.rules.AggregateExpandDistinctAggregatesRule;
 import org.apache.calcite.rel.rules.AggregateProjectMergeRule;
@@ -315,7 +318,7 @@ public class CalciteRulesManager
     cleanupRules.addRuleInstance(AggregateProjectMergeRule.Config.DEFAULT.toRule());
     return Programs.sequence(
         Programs.of(builder.build(), true, DefaultRelMetadataProvider.INSTANCE),
-        new DruidTrimFieldsProgram(),
+        new DruidTrimFieldsProgram(plannerContext),
         Programs.of(cleanupRules.build(), true, DefaultRelMetadataProvider.INSTANCE)
     );
   }
@@ -589,7 +592,7 @@ public class CalciteRulesManager
     {
       final RelBuilder relBuilder = RelFactories.LOGICAL_BUILDER.create(rel.getCluster(), null);
       final RelNode decorrelatedRel = RelDecorrelator.decorrelateQuery(rel, relBuilder);
-      RelNode ret = new DruidRelFieldTrimmer(null, relBuilder, false).trim(decorrelatedRel);
+      RelNode ret = new DruidRelFieldTrimmer(null, relBuilder, join -> false).trim(decorrelatedRel);
       return ret;
     }
 
@@ -598,6 +601,13 @@ public class CalciteRulesManager
   /** Program that trims fields. */
   private static class DruidTrimFieldsProgram implements Program
   {
+    private final PlannerContext plannerContext;
+
+    DruidTrimFieldsProgram(final PlannerContext plannerContext)
+    {
+      this.plannerContext = plannerContext;
+    }
+
     @Override
     public RelNode run(RelOptPlanner planner, RelNode rel,
         RelTraitSet requiredOutputTraits,
@@ -605,8 +615,30 @@ public class CalciteRulesManager
         List<RelOptLattice> lattices)
     {
       final RelBuilder relBuilder = RelFactories.LOGICAL_BUILDER.create(rel.getCluster(), null);
-      RelNode ret = new DruidRelFieldTrimmer(null, relBuilder, true).trim(rel);
+      final Set<RelNode> sortedJoins = Sets.newIdentityHashSet();
+      if (!plannerContext.featureAvailable(EngineFeature.SCAN_ORDER_BY_NON_TIME)) {
+        // The native engine can sort the rows of a join by any column, but the rows of a table only by __time.
+        // So a sort may need a join that the rest of the query doesn't use.
+        addSortedJoins(rel, false, sortedJoins);
+      }
+      RelNode ret = new DruidRelFieldTrimmer(null, relBuilder, join -> !sortedJoins.contains(join)).trim(rel);
       return ret;
+    }
+
+    /**
+     * Adds all joins that are below a sort, without a GROUP BY in between.
+     */
+    private static void addSortedJoins(final RelNode node, final boolean isSorted, final Set<RelNode> sortedJoins)
+    {
+      if (isSorted && node instanceof Join) {
+        sortedJoins.add(node);
+      }
+      final boolean areInputsSorted =
+          (isSorted && !(node instanceof Aggregate))
+          || (node instanceof Sort sort && !sort.getCollation().getFieldCollations().isEmpty());
+      for (RelNode input : node.getInputs()) {
+        addSortedJoins(input, areInputsSorted, sortedJoins);
+      }
     }
   }
 }
