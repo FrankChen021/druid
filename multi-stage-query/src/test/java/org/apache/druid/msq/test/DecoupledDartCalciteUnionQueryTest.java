@@ -123,7 +123,16 @@ public class DecoupledDartCalciteUnionQueryTest extends CalciteUnionQueryTest
   public void testUnionAllOrderByLimitOffset()
   {
     testBuilder()
-        .sql("SELECT dim1 FROM foo UNION ALL SELECT dim2 FROM foo ORDER BY dim1 DESC LIMIT 3 OFFSET 1")
+        .sql(
+            """
+                SELECT dim1
+                FROM foo
+                UNION ALL
+                SELECT dim2
+                FROM foo
+                ORDER BY dim1 DESC
+                LIMIT 3 OFFSET 1"""
+        )
         .expectedResults(
             ImmutableList.of(
                 new Object[]{"abc"},
@@ -138,7 +147,14 @@ public class DecoupledDartCalciteUnionQueryTest extends CalciteUnionQueryTest
   public void testUnionDistinct()
   {
     testBuilder()
-        .sql("SELECT dim1 FROM foo UNION SELECT dim2 FROM foo")
+        .sql(
+            """
+                SELECT dim1
+                FROM foo
+                UNION
+                SELECT dim2
+                FROM foo"""
+        )
         .expectedResults(
             inAnyOrder(
                 new Object[]{null},
@@ -223,7 +239,14 @@ public class DecoupledDartCalciteUnionQueryTest extends CalciteUnionQueryTest
   @Test
   public void testUnionAllStages()
   {
-    final List<StageDefinition> stages = getStages("SELECT dim1, m1 FROM foo UNION ALL SELECT dim2, l1 FROM numfoo");
+    final List<StageDefinition> stages = getStages(
+        """
+            SELECT dim1, m1
+            FROM foo
+            UNION ALL
+            SELECT dim2, l1
+            FROM numfoo"""
+    );
     Assertions.assertEquals(3, stages.size());
 
     // One stage per table.
