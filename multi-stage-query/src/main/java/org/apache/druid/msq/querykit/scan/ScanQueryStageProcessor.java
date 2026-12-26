@@ -29,7 +29,6 @@ import org.apache.druid.frame.processor.FrameProcessor;
 import org.apache.druid.frame.write.FrameWriterFactory;
 import org.apache.druid.msq.exec.FrameContext;
 import org.apache.druid.msq.querykit.BaseLeafStageProcessor;
-import org.apache.druid.msq.querykit.InputNumberDataSource;
 import org.apache.druid.msq.querykit.InputPruner;
 import org.apache.druid.msq.querykit.ReadableInput;
 import org.apache.druid.query.DataSource;
@@ -69,6 +68,7 @@ public class ScanQueryStageProcessor extends BaseLeafStageProcessor
   }
 
   public static ScanQueryStageProcessor makeScanStageProcessor(
+      DataSource dataSource,
       VirtualColumns virtualColumns,
       RowSignature signature,
       DimFilter dimFilter)
@@ -77,7 +77,7 @@ public class ScanQueryStageProcessor extends BaseLeafStageProcessor
     DimFilter newFilter = filtration.getDimFilter();
 
     ScanQuery scanQuery = Druids.newScanQueryBuilder()
-        .dataSource(new InputNumberDataSource(0))
+        .dataSource(dataSource)
         .intervals(QuerySegmentSpec.ETERNITY)
         .filters(newFilter)
         .virtualColumns(virtualColumns)

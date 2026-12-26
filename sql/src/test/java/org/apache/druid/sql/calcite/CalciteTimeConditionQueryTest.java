@@ -565,7 +565,6 @@ public class CalciteTimeConditionQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
-  @NotYetSupported(Modes.DD_RESTRICTED_DATASOURCE_SUPPORT)
   @Test
   public void testRestrictedTable_regularUser()
   {

@@ -106,7 +106,7 @@ public class GroupByStages
     builder.setDimFilter(projectStage.getDimFilter());
     builder.setVirtualColumns(projectStage.getVirtualColumns());
     builder.setPostAggregatorSpecs(grouping.getPostAggregators());
-    builder.setDataSource(LogicalInputSpec.of(projectStage).getSourceDesc().dataSource);
+    builder.setDataSource(projectStage.getInputDataSource());
     return builder.build();
   }
 

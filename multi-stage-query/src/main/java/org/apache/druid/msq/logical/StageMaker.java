@@ -23,6 +23,7 @@ import org.apache.druid.error.DruidException;
 import org.apache.druid.msq.exec.Limits;
 import org.apache.druid.msq.exec.StageProcessor;
 import org.apache.druid.msq.input.InputSpec;
+import org.apache.druid.msq.input.table.TableInputSpec;
 import org.apache.druid.msq.kernel.MixShuffleSpec;
 import org.apache.druid.msq.kernel.QueryDefinition;
 import org.apache.druid.msq.kernel.StageDefinition;
@@ -31,10 +32,12 @@ import org.apache.druid.msq.logical.LogicalInputSpec.InputProperty;
 import org.apache.druid.msq.logical.stages.AbstractFrameProcessorStage;
 import org.apache.druid.msq.logical.stages.AbstractShuffleStage;
 import org.apache.druid.msq.logical.stages.LogicalStage;
+import org.apache.druid.msq.querykit.BaseLeafStageProcessor;
 import org.apache.druid.msq.querykit.scan.ScanQueryStageProcessor;
 import org.apache.druid.query.DataSource;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.filter.DimFilter;
+import org.apache.druid.query.policy.Policy;
 import org.apache.druid.segment.VirtualColumns;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
@@ -45,6 +48,8 @@ import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -65,11 +70,12 @@ public class StageMaker
   }
 
   public static ScanQueryStageProcessor makeScanStageProcessor(
+      DataSource dataSource,
       VirtualColumns virtualColumns,
       RowSignature signature,
       DimFilter dimFilter)
   {
-    return ScanQueryStageProcessor.makeScanStageProcessor(virtualColumns, signature, dimFilter);
+    return ScanQueryStageProcessor.makeScanStageProcessor(dataSource, virtualColumns, signature, dimFilter);
   }
 
   public StageDefinitionBuilder buildStage(LogicalStage stage)
@@ -110,7 +116,9 @@ public class StageMaker
     List<LogicalInputSpec> inputs = stage.getInputSpecs();
     StageDefinitionBuilder sdb = newStageDefinitionBuilder(inputs);
     sdb.signature(stage.getRowSignature());
-    sdb.processor(makeScanStageProcessor(VirtualColumns.EMPTY, stage.getRowSignature(), null));
+    sdb.processor(
+        makeScanStageProcessor(inputs.get(0).getDataSource(), VirtualColumns.EMPTY, stage.getRowSignature(), null)
+    );
     sdb.shuffleSpec(stage.buildShuffleSpec());
     sdb.maxWorkerCount(maxWorkerCountFor(stage));
     return sdb;
@@ -147,10 +155,39 @@ public class StageMaker
   {
     List<StageDefinition> ret = new ArrayList<>();
     for (StageDefinitionBuilder stageDefinitionBuilder : builtStages.values()) {
-      ret.add(stageDefinitionBuilder.build(getIdForBuilder()));
+      final StageDefinition stageDefinition = stageDefinitionBuilder.build(getIdForBuilder());
+      verifyHasPoliciesApplied(stageDefinition);
+      ret.add(stageDefinition);
     }
     ret.sort(Comparator.comparing(StageDefinition::getStageNumber));
     return ret;
+  }
+
+  /**
+   * Throws a defensive exception if a stage reads a table without applying the policy of the table.
+   * <p>
+   * The inputs of a stage and its processor are built separately, and only the processor applies policies.
+   * Without this check, a processor that ignores {@link LogicalInputSpec#getDataSource()} would show the user restricted rows.
+   */
+  private void verifyHasPoliciesApplied(final StageDefinition stageDefinition)
+  {
+    final Map<String, Optional<Policy>> policyMap = plannerContext.getAuthorizationResult().getPolicyMap();
+    final List<InputSpec> inputSpecs = stageDefinition.getInputSpecs();
+    for (int i = 0; i < inputSpecs.size(); i++) {
+      if (inputSpecs.get(i) instanceof TableInputSpec tableInputSpec) {
+        final String table = tableInputSpec.getDataSource();
+        final Policy expectedPolicy = policyMap.getOrDefault(table, Optional.empty()).orElse(null);
+        final Policy appliedPolicy =
+            stageDefinition.getProcessor() instanceof BaseLeafStageProcessor processor ? processor.getPolicy(i) : null;
+        if (!Objects.equals(expectedPolicy, appliedPolicy)) {
+          throw DruidException.defensive(
+              "Stage[%s] does not apply the policy of table[%s]",
+              stageDefinition.getStageNumber(),
+              table
+          );
+        }
+      }
+    }
   }
 
   private String getIdForBuilder()

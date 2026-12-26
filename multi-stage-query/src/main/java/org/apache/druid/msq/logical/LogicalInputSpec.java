@@ -24,10 +24,13 @@ import org.apache.druid.msq.input.stage.StageInputSpec;
 import org.apache.druid.msq.kernel.StageDefinitionBuilder;
 import org.apache.druid.msq.logical.stages.LogicalStage;
 import org.apache.druid.msq.querykit.InputNumberDataSource;
+import org.apache.druid.msq.querykit.RestrictedInputNumberDataSource;
 import org.apache.druid.query.DataSource;
+import org.apache.druid.query.policy.Policy;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.sql.calcite.planner.querygen.SourceDescProducer.SourceDesc;
 
+import javax.annotation.Nullable;
 import java.util.Collections;
 import java.util.Set;
 
@@ -62,8 +65,17 @@ public abstract class LogicalInputSpec
    */
   public final SourceDesc getSourceDesc()
   {
-    InputNumberDataSource ds = new InputNumberDataSource(inputIndex);
-    return new SourceDesc(ds, getRowSignature());
+    return new SourceDesc(getDataSource(), getRowSignature());
+  }
+
+  /**
+   * Provides the {@link DataSource} that a stage must read this input with.
+   *
+   * It applies the {@link Policy} of the input, if there is one.
+   */
+  public DataSource getDataSource()
+  {
+    return new InputNumberDataSource(inputIndex);
   }
 
   public final boolean hasProperty(InputProperty prop)
@@ -76,9 +88,12 @@ public abstract class LogicalInputSpec
     return of(inputStage, 0, Collections.emptySet());
   }
 
-  public static LogicalInputSpec of(InputSpec inputSpec, RowSignature rowSignature)
+  /**
+   * @param policy policy that restricts which rows of the input the user may read, or null if there is none
+   */
+  public static LogicalInputSpec of(InputSpec inputSpec, RowSignature rowSignature, @Nullable Policy policy)
   {
-    return new PhysicalInputSpec(inputSpec, 0, rowSignature, Collections.emptySet());
+    return new PhysicalInputSpec(inputSpec, 0, rowSignature, policy, Collections.emptySet());
   }
 
   public static LogicalInputSpec of(LogicalStage logicalStage, int inputIndex, InputProperty prop)
@@ -98,12 +113,27 @@ public abstract class LogicalInputSpec
   {
     private InputSpec inputSpec;
     private RowSignature rowSignature;
+    @Nullable
+    private final Policy policy;
 
-    public PhysicalInputSpec(InputSpec inputSpec, int inputIndex, RowSignature rowSignature, Set<InputProperty> props)
+    public PhysicalInputSpec(
+        InputSpec inputSpec,
+        int inputIndex,
+        RowSignature rowSignature,
+        @Nullable Policy policy,
+        Set<InputProperty> props
+    )
     {
       super(inputIndex, props);
       this.inputSpec = inputSpec;
       this.rowSignature = rowSignature;
+      this.policy = policy;
+    }
+
+    @Override
+    public DataSource getDataSource()
+    {
+      return policy == null ? super.getDataSource() : new RestrictedInputNumberDataSource(inputIndex, policy);
     }
 
     @Override
