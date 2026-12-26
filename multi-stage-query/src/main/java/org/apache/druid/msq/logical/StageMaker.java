@@ -98,7 +98,7 @@ public class StageMaker
     List<LogicalInputSpec> inputs = frameProcessorStage.getInputSpecs();
     StageDefinitionBuilder sdb = newStageDefinitionBuilder(inputs);
     StageProcessor<?, ?> stageProcessor = frameProcessorStage.buildStageProcessor(this);
-    sdb.signature(frameProcessorStage.getLogicalRowSignature());
+    sdb.signature(frameProcessorStage.getRowSignature());
     sdb.processor(stageProcessor);
     sdb.shuffleSpec(MixShuffleSpec.instance());
     sdb.maxWorkerCount(maxWorkerCountFor(frameProcessorStage));

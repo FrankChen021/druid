@@ -46,7 +46,7 @@ public class SortStage extends AbstractShuffleStage
   public SortStage(LogicalStage inputStage, List<KeyColumn> keyColumns, @Nullable OffsetLimit offsetLimit)
   {
     super(
-        QueryKitUtils.sortableSignature(inputStage.getLogicalRowSignature(), keyColumns),
+        QueryKitUtils.sortableSignature(inputStage.getRowSignature(), keyColumns),
         LogicalInputSpec.of(inputStage)
     );
     this.keyColumns = keyColumns;

@@ -67,11 +67,22 @@ public class GroupByStages
   static class PostShuffleStage extends AbstractFrameProcessorStage
   {
     private GroupByQuery groupByQuery;
+    private final RowSignature logicalSignature;
 
-    public PostShuffleStage(LogicalStage inputStage, GroupByQuery groupByQuery, RowSignature outputSignature)
+    public PostShuffleStage(LogicalStage inputStage, GroupByQuery groupByQuery, RowSignature logicalSignature)
     {
-      super(outputSignature, LogicalInputSpec.of(inputStage));
+      super(
+          withRealTypes(logicalSignature, groupByQuery.getResultRowSignature(Finalization.YES)),
+          LogicalInputSpec.of(inputStage)
+      );
       this.groupByQuery = groupByQuery;
+      this.logicalSignature = logicalSignature;
+    }
+
+    @Override
+    public RowSignature getLogicalRowSignature()
+    {
+      return logicalSignature;
     }
 
     @Override
