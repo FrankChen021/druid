@@ -206,7 +206,6 @@ public class QueryableIndexCursorHolder implements CursorHolder
     if (metrics != null) {
       metrics.vectorized(false);
     }
-    final Offset baseOffset;
 
     final CursorResources resources = resourcesSupplier.get();
     final FilterBundle filterBundle = resources.filterBundle;
@@ -218,45 +217,63 @@ public class QueryableIndexCursorHolder implements CursorHolder
 
     // if filterBundle is null, the filter itself is also null. otherwise check to see if the filter
     // can use an index
-    if (filterBundle == null || filterBundle.getIndex() == null) {
-      baseOffset =
-          timeOrder == Order.DESCENDING ? new SimpleDescendingOffset(numRows) : new SimpleAscendingOffset(numRows);
-    } else {
-      baseOffset =
-          BitmapOffset.of(filterBundle.getIndex().getBitmap(), timeOrder == Order.DESCENDING, index.getNumRows());
-    }
-
-    final long timeStart = Math.max(interval.getStartMillis(), minDataTimestamp);
-    final long timeEnd = interval.getEndMillis();
+    final ImmutableBitmap filterBitmap =
+        filterBundle == null || filterBundle.getIndex() == null ? null : filterBundle.getIndex().getBitmap();
+    final boolean descending = timeOrder == Order.DESCENDING;
     final Offset offset;
 
-    if (timeOrder == Order.ASCENDING) {
-      for (; baseOffset.withinBounds(); baseOffset.increment()) {
-        if (resources.getTimestampsColumn().getLongSingleValueRow(baseOffset.getOffset()) >= timeStart) {
-          break;
-        }
-      }
-      offset = new AscendingTimestampCheckingOffset(
-          baseOffset,
-          resources.getTimestampsColumn(),
-          timeEnd,
-          maxDataTimestamp < timeEnd
-      );
-    } else if (timeOrder == Order.DESCENDING) {
-      for (; baseOffset.withinBounds(); baseOffset.increment()) {
-        if (resources.getTimestampsColumn().getLongSingleValueRow(baseOffset.getOffset()) < timeEnd) {
-          break;
-        }
-      }
-      offset = new DescendingTimestampCheckingOffset(
-          baseOffset,
-          resources.getTimestampsColumn(),
-          timeStart,
-          minDataTimestamp >= timeStart
-      );
-    } else {
+    if (timeOrder == Order.NONE) {
       // Time filter is moved into filterBundle in the non-time-ordered case.
-      offset = baseOffset;
+      if (filterBitmap == null) {
+        offset = new SimpleAscendingOffset(numRows);
+      } else {
+        offset = BitmapOffset.of(filterBitmap, false, numRows);
+      }
+    } else if (filterBitmap != null && filterBitmap.size() <= maxBitmapSizeForTimestampChecks(numRows)) {
+      // The filter matches so few rows that reading the timestamp of each of them is cheaper than searching the time
+      // column for the rows at the start and end of the interval.
+      final BitmapOffset baseOffset = BitmapOffset.of(filterBitmap, descending, numRows);
+      final long timeStart = Math.max(interval.getStartMillis(), minDataTimestamp);
+      final long timeEnd = interval.getEndMillis();
+
+      if (descending) {
+        for (; baseOffset.withinBounds(); baseOffset.increment()) {
+          if (resources.getTimestampsColumn().getLongSingleValueRow(baseOffset.getOffset()) < timeEnd) {
+            break;
+          }
+        }
+        offset = new DescendingTimestampCheckingOffset(
+            baseOffset,
+            resources.getTimestampsColumn(),
+            timeStart,
+            minDataTimestamp >= timeStart
+        );
+      } else {
+        for (; baseOffset.withinBounds(); baseOffset.increment()) {
+          if (resources.getTimestampsColumn().getLongSingleValueRow(baseOffset.getOffset()) >= timeStart) {
+            break;
+          }
+        }
+        offset = new AscendingTimestampCheckingOffset(
+            baseOffset,
+            resources.getTimestampsColumn(),
+            timeEnd,
+            maxDataTimestamp < timeEnd
+        );
+      }
+    } else {
+      // Rows are ordered by time, so the rows of the interval are a contiguous range of offsets. Find the range once,
+      // then iterate it without reading the time column again.
+      final int startOffset = findStartOffset(resources, minDataTimestamp);
+      final int endOffset = findEndOffset(resources, maxDataTimestamp, startOffset);
+
+      if (filterBitmap == null) {
+        offset = descending
+                 ? new SimpleDescendingOffset(startOffset, endOffset)
+                 : new SimpleAscendingOffset(startOffset, endOffset);
+      } else {
+        offset = BitmapOffset.of(filterBitmap, descending, numRows, startOffset, endOffset);
+      }
     }
 
     final Offset baseCursorOffset = offset.clone();
@@ -309,15 +326,11 @@ public class QueryableIndexCursorHolder implements CursorHolder
     final int startOffset;
     final int endOffset;
 
-    if (timeOrder != Order.NONE && interval.getStartMillis() > minDataTimestamp) {
-      startOffset = timeSearch(resources.getTimestampsColumn(), interval.getStartMillis(), 0, index.getNumRows());
+    if (timeOrder != Order.NONE) {
+      startOffset = findStartOffset(resources, minDataTimestamp);
+      endOffset = findEndOffset(resources, maxDataTimestamp, startOffset);
     } else {
       startOffset = 0;
-    }
-
-    if (timeOrder != Order.NONE && interval.getEndMillis() <= maxDataTimestamp) {
-      endOffset = timeSearch(resources.getTimestampsColumn(), interval.getEndMillis(), startOffset, index.getNumRows());
-    } else {
       endOffset = index.getNumRows();
     }
 
@@ -423,8 +436,46 @@ public class QueryableIndexCursorHolder implements CursorHolder
   }
 
   /**
-   * Search the time column using binary search. Benchmarks on various other approaches (linear search, binary
-   * search that switches to linear at various closeness thresholds) indicated that a pure binary search worked best.
+   * For a time-ordered segment, returns the offset of the first row whose timestamp is at or after the start of the
+   * query interval.
+   */
+  private int findStartOffset(final CursorResources resources, final long minDataTimestamp)
+  {
+    if (interval.getStartMillis() > minDataTimestamp) {
+      return timeSearch(resources.getTimestampsColumn(), interval.getStartMillis(), 0, resources.numRows);
+    } else {
+      return 0;
+    }
+  }
+
+  /**
+   * For a time-ordered segment, returns the offset of the first row, at or after "startOffset", whose timestamp is at
+   * or after the end of the query interval; or the number of rows of the segment if there is no such row.
+   */
+  private int findEndOffset(final CursorResources resources, final long maxDataTimestamp, final int startOffset)
+  {
+    if (interval.getEndMillis() <= maxDataTimestamp) {
+      return timeSearch(resources.getTimestampsColumn(), interval.getEndMillis(), startOffset, resources.numRows);
+    } else {
+      return resources.numRows;
+    }
+  }
+
+  /**
+   * Largest size of an index-backed filter bitmap for which the non-vectorized cursor of a time-ordered segment
+   * applies the query interval by reading the timestamp of every row of the bitmap, rather than by searching the time
+   * column for the offsets of the start and end of the interval. Each of the two searches reads up to about
+   * log2(numRows) timestamps, scattered over the column.
+   */
+  @VisibleForTesting
+  static int maxBitmapSizeForTimestampChecks(final int numRows)
+  {
+    return 2 * (Integer.SIZE - Integer.numberOfLeadingZeros(numRows));
+  }
+
+  /**
+   * Search the time column using binary search. The number of timestamps read is logarithmic in the size of the
+   * searched range, however many rows share a timestamp.
    *
    * @param timeColumn the column
    * @param timestamp  the timestamp to search for
@@ -440,37 +491,22 @@ public class QueryableIndexCursorHolder implements CursorHolder
       final int endIndex
   )
   {
-    final long prevTimestamp = timestamp - 1;
-
-    // Binary search for prevTimestamp.
+    // Invariant: rows before minIndex have a timestamp less than "timestamp", and rows at or after maxIndex have a
+    // timestamp equal to, or greater than, "timestamp".
     int minIndex = startIndex;
-    int maxIndex = endIndex - 1;
+    int maxIndex = endIndex;
 
-    while (minIndex <= maxIndex) {
+    while (minIndex < maxIndex) {
       final int currIndex = (minIndex + maxIndex) >>> 1;
-      final long currValue = timeColumn.getLongSingleValueRow(currIndex);
 
-      if (currValue < prevTimestamp) {
+      if (timeColumn.getLongSingleValueRow(currIndex) < timestamp) {
         minIndex = currIndex + 1;
-      } else if (currValue > prevTimestamp) {
-        maxIndex = currIndex - 1;
       } else {
-        // The value at currIndex is prevTimestamp.
-        minIndex = currIndex;
-        break;
+        maxIndex = currIndex;
       }
     }
 
-    // Do linear search for the actual timestamp, then return.
-    for (; minIndex < endIndex; minIndex++) {
-      final long currValue = timeColumn.getLongSingleValueRow(minIndex);
-      if (currValue >= timestamp) {
-        return minIndex;
-      }
-    }
-
-    // Not found.
-    return endIndex;
+    return minIndex;
   }
 
   private static class QueryableIndexVectorCursor implements VectorCursor
