@@ -80,6 +80,7 @@ public class ViewSqlEngine implements SqlEngine
       case TIMESERIES_QUERY:
       case TIME_BOUNDARY_QUERY:
       case GROUPBY_IMPLICITLY_SORTS:
+      case WINDOW_KEEPS_ORDER:
         return false;
 
       default:

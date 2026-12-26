@@ -25,6 +25,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Iterables;
 import org.apache.calcite.rel.RelCollation;
 import org.apache.calcite.rel.RelCollationTraitDef;
+import org.apache.calcite.rel.RelCollations;
 import org.apache.calcite.rel.RelFieldCollation;
 import org.apache.calcite.rel.core.AggregateCall;
 import org.apache.calcite.rel.core.Project;
@@ -63,6 +64,7 @@ import org.apache.druid.sql.calcite.expression.Expressions;
 import org.apache.druid.sql.calcite.planner.Calcites;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.rule.GroupByRules;
+import org.apache.druid.sql.calcite.run.EngineFeature;
 import org.apache.druid.sql.calcite.table.RowSignatures;
 
 import javax.annotation.Nonnull;
@@ -293,6 +295,48 @@ public class Windowing
           ops
       );
     }
+  }
+
+  /**
+   * Returns the order in which the operators of a window return its rows.
+   * The operators sort the rows whenever a group of the window needs another order, so this is the order of the last sort.
+   * If no group needs a sort, the rows stay in the order of the input.
+   *
+   * This is only the order of the result if the engine has {@link EngineFeature#WINDOW_KEEPS_ORDER}.
+   */
+  public static RelCollation computeOutputCollation(final Window window, final RelCollation inputCollation)
+  {
+    // The operators need column names. Use the positions of the columns, because the result refers to these.
+    final RowSignature.Builder signatureBuilder = RowSignature.builder();
+    for (int i = 0; i < window.getInput().getRowType().getFieldCount(); i++) {
+      signatureBuilder.add(String.valueOf(i), null);
+    }
+    final RowSignature signature = signatureBuilder.build();
+
+    // What the window computes doesn't matter for the order.
+    final List<WindowComputationProcessor> windowGroupProcessors = new ArrayList<>();
+    for (final Window.Group group : window.groups) {
+      windowGroupProcessors.add(new WindowComputationProcessor(new WindowGroup(window, group, signature), null));
+    }
+
+    RelCollation outputCollation = inputCollation;
+    for (final OperatorFactory op : computeWindowOperations(inputCollation, false, signature, windowGroupProcessors)) {
+      if (op instanceof NaiveSortOperatorFactory sort) {
+        final List<RelFieldCollation> fieldCollations = new ArrayList<>();
+        for (final ColumnWithDirection column : sort.getSortColumns()) {
+          fieldCollations.add(
+              new RelFieldCollation(
+                  signature.indexOf(column.getColumn()),
+                  column.getDirection() == ColumnWithDirection.Direction.ASC
+                  ? RelFieldCollation.Direction.ASCENDING
+                  : RelFieldCollation.Direction.DESCENDING
+              )
+          );
+        }
+        outputCollation = RelCollations.of(fieldCollations);
+      }
+    }
+    return outputCollation;
   }
 
   /**

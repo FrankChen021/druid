@@ -217,6 +217,7 @@ public class DartSqlEngine implements SqlEngine
       case TIME_BOUNDARY_QUERY:
       case GROUPING_SETS:
       case GROUPBY_IMPLICITLY_SORTS:
+      case WINDOW_KEEPS_ORDER:
         return false;
 
       default:

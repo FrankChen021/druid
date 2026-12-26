@@ -1743,6 +1743,12 @@ public class DruidQuery
         return null;
 
       }
+
+      if (dataSource instanceof QueryDataSource subquery && subquery.getQuery() instanceof WindowOperatorQuery) {
+        // Scan can only ORDER BY __time while it reads segments, but the rows of a window function aren't in segments.
+        // toScanAndSortQuery sorts them, as it does for other columns.
+        return null;
+      }
     }
 
     // Deduplicate column list

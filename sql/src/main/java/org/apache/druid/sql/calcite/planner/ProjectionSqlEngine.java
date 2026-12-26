@@ -94,6 +94,7 @@ public class ProjectionSqlEngine implements SqlEngine
       case SCAN_ORDER_BY_NON_TIME:
       case WINDOW_FUNCTIONS:
       case WINDOW_LEAF_OPERATOR:
+      case WINDOW_KEEPS_ORDER:
       case UNNEST:
       case ALLOW_BROADCAST_RIGHTY_JOIN:
       case ALLOW_TOP_LEVEL_UNION_ALL:
