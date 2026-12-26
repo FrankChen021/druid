@@ -29,7 +29,6 @@ import org.apache.calcite.rel.core.JoinRelType;
 import org.apache.calcite.rel.rules.FilterJoinRule;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexCall;
-import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.rex.RexUtil;
 import org.apache.calcite.sql.SqlKind;
@@ -86,7 +85,7 @@ public class DruidJoinRule extends ConverterRule
   }
 
   /**
-   * Replaces equalities of two columns of the same input by equalities of a left and a right column, because a join can only evaluate those.
+   * Replaces equalities within one input by equalities of a left and a right value, because a join can only evaluate those.
    * <p>
    * {@link FilterJoinRule} creates such conditions: it turns {@code l.a = r.c AND l.b = r.c} into {@code l.a = l.b AND l.a = r.c}.
    * In an inner join, {@code l.a = l.b} becomes a filter on the left input.
@@ -101,25 +100,25 @@ public class DruidJoinRule extends ConverterRule
     final RexBuilder rexBuilder = join.getCluster().getRexBuilder();
     final List<RexNode> conditions = RelOptUtil.conjunctions(join.getCondition());
 
-    // For the columns that are compared with the other input: the column that they are compared with.
-    final Map<RexNode, RexNode> matchingColumns = new HashMap<>();
+    // For the values that are compared with the other input: the value that they are compared with.
+    final Map<RexNode, RexNode> matchingValues = new HashMap<>();
     for (final RexNode condition : conditions) {
-      if (isColumnEquality(condition) && !isWithinInput(condition, numLeftFields)) {
-        final List<RexNode> columns = ((RexCall) condition).getOperands();
-        matchingColumns.put(columns.get(0), columns.get(1));
-        matchingColumns.put(columns.get(1), columns.get(0));
+      if (isEquality(condition) && !isWithinInput(condition, numLeftFields)) {
+        final List<RexNode> values = ((RexCall) condition).getOperands();
+        matchingValues.put(values.get(0), values.get(1));
+        matchingValues.put(values.get(1), values.get(0));
       }
     }
 
     conditions.replaceAll(condition -> {
-      if (isColumnEquality(condition) && isWithinInput(condition, numLeftFields)) {
+      if (isEquality(condition) && isWithinInput(condition, numLeftFields)) {
         final RexCall equality = (RexCall) condition;
         final RexNode first = equality.getOperands().get(0);
         final RexNode second = equality.getOperands().get(1);
-        if (matchingColumns.containsKey(first)) {
-          return rexBuilder.makeCall(equality.getOperator(), matchingColumns.get(first), second);
-        } else if (matchingColumns.containsKey(second)) {
-          return rexBuilder.makeCall(equality.getOperator(), first, matchingColumns.get(second));
+        if (matchingValues.containsKey(first)) {
+          return rexBuilder.makeCall(equality.getOperator(), matchingValues.get(first), second);
+        } else if (matchingValues.containsKey(second)) {
+          return rexBuilder.makeCall(equality.getOperator(), first, matchingValues.get(second));
         }
       }
       return condition;
@@ -127,17 +126,23 @@ public class DruidJoinRule extends ConverterRule
     return RexUtil.composeConjunction(rexBuilder, conditions);
   }
 
-  private static boolean isColumnEquality(final RexNode condition)
+  private static boolean isEquality(final RexNode condition)
   {
-    return (condition.isA(SqlKind.EQUALS) || condition.isA(SqlKind.IS_NOT_DISTINCT_FROM))
-           && ((RexCall) condition).getOperands().stream().allMatch(operand -> operand instanceof RexInputRef);
+    return condition.isA(SqlKind.EQUALS) || condition.isA(SqlKind.IS_NOT_DISTINCT_FROM);
   }
 
-  private static boolean isWithinInput(final RexNode columnEquality, final int numLeftFields)
+  private static boolean isWithinInput(final RexNode equality, final int numLeftFields)
   {
-    final List<RexNode> columns = ((RexCall) columnEquality).getOperands();
-    return (((RexInputRef) columns.get(0)).getIndex() < numLeftFields)
-           == (((RexInputRef) columns.get(1)).getIndex() < numLeftFields);
+    final List<RexNode> values = ((RexCall) equality).getOperands();
+    return isLeftValue(values.get(0), numLeftFields) == isLeftValue(values.get(1), numLeftFields);
+  }
+
+  /**
+   * Whether a value belongs to the left input. Constants do, because a join can compare them with a right column.
+   */
+  private static boolean isLeftValue(final RexNode value, final int numLeftFields)
+  {
+    return RelOptUtil.InputFinder.bits(value).length() <= numLeftFields;
   }
 
   /**

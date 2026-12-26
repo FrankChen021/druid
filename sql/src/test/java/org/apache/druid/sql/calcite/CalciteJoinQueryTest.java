@@ -3179,6 +3179,27 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
+  @Test
+  public void testLeftJoinOnColumnAndConstant()
+  {
+    assumeTrue(testBuilder().isDecoupledMode(), "Only the decoupled planner supports this condition.");
+    assumeFalse(isSortBasedJoin(), "Sort-merge joins can't check a condition on one table.");
+    testJoinOfPairs(
+        """
+            SELECT l.id, r.id
+            FROM pairs l
+            LEFT JOIN pairs r ON l.x = r.x AND l.x = 'abc'
+            WHERE l.id > 1""",
+        new Object[]{2, null},
+        new Object[]{3, 3},
+        new Object[]{3, 4},
+        new Object[]{4, 3},
+        new Object[]{4, 4},
+        new Object[]{5, null},
+        new Object[]{6, null}
+    );
+  }
+
   private void assumePlannerSupportsLeftJoinOnSameColumnTwice()
   {
     assumeFalse(
