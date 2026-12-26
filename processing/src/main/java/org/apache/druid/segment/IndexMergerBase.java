@@ -396,8 +396,6 @@ public abstract class IndexMergerBase implements IndexMerger
       @Nullable SegmentWriteOutMediumFactory segmentWriteOutMediumFactory
   ) throws IOException
   {
-    final List<String> mergedDimensionsWithTime = IndexMerger.getMergedDimensionsWithTime(indexes, dimensionsSpec);
-
     final List<String> mergedMetrics = IndexMerger.mergeIndexed(
         indexes.stream().map(IndexableAdapter::getMetricNames).collect(Collectors.toList())
     );
@@ -460,6 +458,12 @@ public abstract class IndexMergerBase implements IndexMerger
           ColumnHolder.TIME_COLUMN_NAME
       );
     }
+
+    final List<String> mergedDimensionsWithTime = IndexMerger.getMergedDimensionsWithTime(
+        indexes,
+        dimensionsSpec,
+        segmentMetadata == null ? null : segmentMetadata.getOrdering()
+    );
 
     return makeIndexFiles(
         indexes,
