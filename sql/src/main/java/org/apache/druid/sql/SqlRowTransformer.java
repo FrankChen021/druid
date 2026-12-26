@@ -21,9 +21,8 @@ package org.apache.druid.sql;
 
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.sql.type.SqlTypeName;
-import org.apache.druid.sql.calcite.planner.Calcites;
+import org.apache.druid.java.util.common.DateTimes;
 import org.joda.time.DateTimeZone;
-import org.joda.time.format.ISODateTimeFormat;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
@@ -74,13 +73,9 @@ public class SqlRowTransformer
     if (row[i] == null) {
       return null;
     } else if (timeColumns[i]) {
-      return ISODateTimeFormat.dateTime().print(
-          Calcites.calciteTimestampToJoda((long) row[i], timeZone)
-      );
+      return DateTimes.printLocalMillis((long) row[i], timeZone);
     } else if (dateColumns[i]) {
-      return ISODateTimeFormat.dateTime().print(
-          Calcites.calciteDateToJoda((int) row[i], timeZone)
-      );
+      return DateTimes.printLocalDays((int) row[i], timeZone);
     } else {
       return row[i];
     }
