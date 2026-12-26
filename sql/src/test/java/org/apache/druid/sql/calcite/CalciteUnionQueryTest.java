@@ -138,6 +138,43 @@ public class CalciteUnionQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testJoinUnionAllOrderByNonTimeColumn()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT t.dim1, t.m1
+                FROM (
+                  SELECT
+                    dim1,
+                    m1
+                  FROM foo
+                  UNION ALL
+                  SELECT
+                    dim1,
+                    m1
+                  FROM numfoo
+                ) t
+                INNER JOIN (
+                  SELECT DISTINCT dim1
+                  FROM foo
+                  WHERE dim1 <> 'abc'
+                ) s ON t.dim1 = s.dim1
+                ORDER BY t.m1 DESC
+                LIMIT 3"""
+        )
+        .skipVectorize()
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"def", 5.0f},
+                new Object[]{"def", 5.0f},
+                new Object[]{"1", 4.0f}
+            )
+        )
+        .run();
+  }
+
+  @Test
   public void testUnionAllTablesWithFilters()
   {
     // Each arm has its own filter, which becomes a FilteredDataSource so the arms can stay in the UnionDataSource

@@ -26,6 +26,9 @@ import org.apache.druid.java.util.common.Intervals;
 import org.apache.druid.query.InlineDataSource;
 import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.TableDataSource;
+import org.apache.druid.query.rowsandcols.MapOfColumnsRowsAndColumns;
+import org.apache.druid.query.rowsandcols.RowsAndColumns;
+import org.apache.druid.query.rowsandcols.column.IntArrayColumn;
 import org.apache.druid.query.spec.LegacySegmentSpec;
 import org.apache.druid.query.spec.MultipleIntervalSegmentSpec;
 import org.apache.druid.query.spec.QuerySegmentSpec;
@@ -93,6 +96,14 @@ public class WindowOperatorQueryTest
   public void getType()
   {
     Assertions.assertEquals("windowOperator", query.getType());
+  }
+
+  @Test
+  public void getResultOrdering()
+  {
+    final RowsAndColumns left = MapOfColumnsRowsAndColumns.of("a", new IntArrayColumn(new int[]{1}));
+    final RowsAndColumns right = MapOfColumnsRowsAndColumns.of("a", new IntArrayColumn(new int[]{2}));
+    Assertions.assertEquals(0, query.getResultOrdering().compare(left, right));
   }
 
   @Test
