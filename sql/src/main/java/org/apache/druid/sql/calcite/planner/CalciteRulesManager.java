@@ -342,11 +342,14 @@ public class CalciteRulesManager
     builder.addMatchLimit(CalciteRulesManager.HEP_DEFAULT_MATCH_LIMIT);
     final List<RelOptRule> baseRules = new ArrayList<>(baseRuleSet(plannerContext, false));
     Collections.replaceAll(baseRules, CoreRules.SORT_PROJECT_TRANSPOSE, DruidSortProjectTransposeRule.INSTANCE);
+    final List<RelOptRule> pruneEmptyRules = new ArrayList<>(DECOUPLED_PRUNE_EMPTY_RULES);
     if (isIngestion(plannerContext.getSqlNode())) {
       // The sort keys come from CLUSTERED BY, which also decides on the shard spec and on the order of the columns in the segments.
       baseRules.remove(CoreRules.SORT_REMOVE_CONSTANT_KEYS);
     } else {
       Collections.replaceAll(baseRules, CoreRules.SORT_REMOVE_CONSTANT_KEYS, DruidSortRemoveConstantKeysRule.INSTANCE);
+      // If one side of an outer join is empty, its columns become constants, and sorts above the join may use them.
+      pruneEmptyRules.add(DruidSortRemoveConstantKeysRule.INSTANCE);
     }
     builder.addRuleCollection(baseRules);
     builder.addRuleInstance(CoreRules.UNION_MERGE);
@@ -356,7 +359,7 @@ public class CalciteRulesManager
     builder.addRuleInstance(FilterIntoJoinRuleConfig.DEFAULT.withPredicate(DruidJoinRule::isSupportedPredicate).toRule());
     builder.addRuleInstance(filterProjectTransposeRule(plannerContext));
     // LogicalUnnestRule rejects an UNNEST if a filter that is never true has replaced its array by an empty input.
-    builder.addRuleCollection(DECOUPLED_PRUNE_EMPTY_RULES);
+    builder.addRuleCollection(pruneEmptyRules);
     builder.addRuleInstance(new LogicalUnnestRule());
     builder.addRuleInstance(new UnnestInputCleanupRule());
     builder.addRuleInstance(projectMergeRule(plannerContext));
@@ -366,7 +369,7 @@ public class CalciteRulesManager
     cleanupRules.addRuleInstance(filterProjectTransposeRule(plannerContext));
     // Some filters turn out to be never true only at this point, for example after AGGREGATE_REMOVE.
     // The native engine can't sort the empty input that is left of them.
-    cleanupRules.addRuleCollection(DECOUPLED_PRUNE_EMPTY_RULES);
+    cleanupRules.addRuleCollection(pruneEmptyRules);
     cleanupRules.addRuleInstance(projectMergeRule(plannerContext));
     cleanupRules.addRuleInstance(AggregateProjectMergeRule.Config.DEFAULT.toRule());
     return Programs.sequence(
