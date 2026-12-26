@@ -284,6 +284,11 @@ public class Windowing
         priorPartitionColumns = group.getPartitionColumns();
       } else if (!group.getPartitionColumns().equals(priorPartitionColumns)) {
         // Sort order doesn't need to change, but partitioning does. Only repartition.
+        if (priorPartitionColumns != null && !group.getPartitionColumns().containsAll(priorPartitionColumns)) {
+          // The partitioning operator can split the current partitions, but it can't combine them.
+          // So combine them with a sort first, which keeps the order of the rows.
+          ops.add(new NaiveSortOperatorFactory(new ArrayList<>(priorSortColumns)));
+        }
         ops.add(new NaivePartitioningOperatorFactory(group.getPartitionColumns()));
         priorPartitionColumns = group.getPartitionColumns();
       }
