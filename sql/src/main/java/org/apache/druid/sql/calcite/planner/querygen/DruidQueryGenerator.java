@@ -286,9 +286,13 @@ public class DruidQueryGenerator
       return sourceDesc.dataSource instanceof QueryDataSource;
     }
 
+    /**
+     * Whether the source may contain the filter of its rows.
+     * A window can't read such a source, see {@link #canReadWithWindow}.
+     */
     boolean filteredDatasourceAllowed()
     {
-      return joinType == JoinPosition.NONE;
+      return joinType == JoinPosition.NONE && !windowInput;
     }
 
     boolean finalizeSubQuery()

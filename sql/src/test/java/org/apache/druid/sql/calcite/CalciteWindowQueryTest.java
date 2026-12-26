@@ -383,6 +383,65 @@ public class CalciteWindowQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testFilterOnLimitedSubqueryBelowWindow()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, m1, ROW_NUMBER() OVER (ORDER BY m1 DESC)
+                FROM (
+                  SELECT
+                    dim1,
+                    m1
+                  FROM foo
+                  GROUP BY dim1, m1
+                  ORDER BY m1
+                  LIMIT 5
+                )
+                WHERE m1 > 2"""
+        )
+        .queryContext(DEFAULT_QUERY_CONTEXT)
+        .skipVectorize()
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"def", 5.0f, 1L},
+                new Object[]{"1", 4.0f, 2L},
+                new Object[]{"2", 3.0f, 3L}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testFilterBetweenWindows()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim2, m1, COUNT(*) OVER ()
+                FROM (
+                  SELECT
+                    dim2,
+                    m1,
+                    ROW_NUMBER() OVER (PARTITION BY dim2 ORDER BY m1) AS rn
+                  FROM foo
+                )
+                WHERE rn = 1"""
+        )
+        .queryContext(DEFAULT_QUERY_CONTEXT)
+        .skipVectorize()
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, 2.0f, 4L},
+                new Object[]{"", 3.0f, 4L},
+                new Object[]{"a", 1.0f, 4L},
+                new Object[]{"abc", 5.0f, 4L}
+            )
+        )
+        .run();
+  }
+
+  @Test
   public void testWindowOverAllColumnsOfLookup()
   {
     testBuilder()
