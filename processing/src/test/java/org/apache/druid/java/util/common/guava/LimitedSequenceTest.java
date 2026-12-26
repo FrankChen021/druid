@@ -67,6 +67,21 @@ public class LimitedSequenceTest
   }
 
   @Test
+  public void testConcat() throws Exception
+  {
+    for (int limit = 1; limit <= NUMS.size() + 1; limit++) {
+      final List<Integer> expected = Lists.newArrayList(Iterables.limit(NUMS, limit));
+      expected.addAll(NUMS);
+
+      SequenceTestHelper.testAll(
+          "limit[" + limit + "]",
+          Sequences.concat(Sequences.simple(NUMS).limit(limit), Sequences.simple(NUMS)),
+          expected
+      );
+    }
+  }
+
+  @Test
   public void testWithYieldingSequence()
   {
     // Regression test for https://github.com/apache/druid/issues/9291.

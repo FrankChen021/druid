@@ -67,6 +67,12 @@ final class LimitedSequence<T> extends YieldingSequenceBase<T>
     {
       this.subYielder = subYielder;
       this.limitedAccumulator = limitedAccumulator;
+
+      if (isDone()) {
+        // Callers may check whether their accumulator has yielded instead of calling isDone(), like ConcatSequence.
+        // So clear the previous yield, or the one that only stopped the base sequence at the limit.
+        limitedAccumulator.reset();
+      }
     }
 
     @Override
@@ -79,7 +85,7 @@ final class LimitedSequence<T> extends YieldingSequenceBase<T>
     public Yielder<OutType> next(OutType initValue)
     {
       if (!limitedAccumulator.withinThreshold()) {
-        return Yielders.done(initValue, subYielder);
+        return new LimitedYielder<>(Yielders.done(initValue, subYielder), limitedAccumulator);
       }
 
       Yielder<OutType> next = subYielder.next(initValue);

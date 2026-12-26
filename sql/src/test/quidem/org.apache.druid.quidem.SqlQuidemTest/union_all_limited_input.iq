@@ -1,0 +1,18 @@
+!use druidtest:///
+!set outputformat mysql
+
+# The first input is a limited sequence, since a GROUP BY with a LIMIT needs no sort if there is no ORDER BY.
+(SELECT dim2, dim1, SUM(cnt) AS cnt FROM foo GROUP BY dim2, dim1 LIMIT 2)
+UNION ALL
+SELECT dim1, dim2, SUM(cnt) AS cnt FROM foo WHERE m1 > 4 GROUP BY dim1, dim2;
++------+------+-----+
+| dim2 | dim1 | cnt |
++------+------+-----+
+| abc  |      |   1 |
+| def  | abc  |   1 |
+|      | 10.1 |   1 |
+|      | abc  |   1 |
++------+------+-----+
+(4 rows)
+
+!ok
