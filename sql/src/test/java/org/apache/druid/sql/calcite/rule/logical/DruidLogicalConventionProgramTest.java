@@ -30,18 +30,23 @@ import org.apache.calcite.rel.RelCollationTraitDef;
 import org.apache.calcite.rel.RelCollations;
 import org.apache.calcite.rel.RelFieldCollation;
 import org.apache.calcite.rel.RelNode;
+import org.apache.calcite.rel.core.Window;
 import org.apache.calcite.rel.logical.LogicalFilter;
 import org.apache.calcite.rel.logical.LogicalProject;
 import org.apache.calcite.rel.logical.LogicalSort;
 import org.apache.calcite.rel.logical.LogicalValues;
+import org.apache.calcite.rel.logical.LogicalWindow;
 import org.apache.calcite.rel.rules.CoreRules;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.rex.RexLiteral;
 import org.apache.calcite.rex.RexNode;
+import org.apache.calcite.rex.RexWindowBounds;
+import org.apache.calcite.rex.RexWindowExclusion;
 import org.apache.calcite.sql.fun.SqlStdOperatorTable;
 import org.apache.calcite.sql.type.SqlTypeName;
+import org.apache.calcite.util.ImmutableBitSet;
 import org.apache.druid.sql.calcite.planner.DruidTypeSystem;
 import org.apache.druid.sql.calcite.rel.logical.DruidLogicalConvention;
 import org.apache.druid.testing.InitializedNullHandlingTest;
@@ -180,18 +185,8 @@ public class DruidLogicalConventionProgramTest extends InitializedNullHandlingTe
   @Test
   public void test_run_sortOfSortedRows()
   {
-    final RelNode project = project(
-        sort(input, 2, asc(0), asc(1)),
-        X,
-        REX_BUILDER.makeCall(SqlStdOperatorTable.FLOOR, Y)
-    );
-    final RelNode sorted = LogicalFilter.create(
-        project,
-        REX_BUILDER.makeCall(
-            SqlStdOperatorTable.LESS_THAN,
-            RexInputRef.of(0, project.getRowType()),
-            RexInputRef.of(1, project.getRowType())
-        )
+    final RelNode sorted = filter(
+        project(sort(input, 2, asc(0), asc(1)), X, REX_BUILDER.makeCall(SqlStdOperatorTable.FLOOR, Y))
     );
     Assertions.assertEquals(
         """
@@ -215,6 +210,97 @@ public class DruidLogicalConventionProgramTest extends InitializedNullHandlingTe
     );
   }
 
+  /**
+   * The window function sorts the rows by another column, so the sort of its result must stay.
+   */
+  @Test
+  public void test_run_sortOfWindowResult()
+  {
+    final RelNode window = rowNumber(sort(input, 2, asc(0), asc(1)), desc(1));
+    Assertions.assertEquals(
+        """
+            DruidSort(sort0=[$0], dir0=[ASC], druid=[logical])
+              DruidFilter(condition=[<($0, $1)])
+                DruidWindow(window#0=[window(order by [1 DESC] rows between UNBOUNDED PRECEDING and CURRENT ROW aggs [ROW_NUMBER()])])
+                  DruidSort(sort0=[$0], sort1=[$1], dir0=[ASC], dir1=[ASC], fetch=[2], druid=[logical])
+                    DruidValues(tuples=[[{ 2, 1.5E0 }, { 1, 2.7E0 }, { 1, 2.5E0 }]])
+            """,
+        run(sort(filter(window), null, asc(0)), asc(0))
+    );
+  }
+
+  /**
+   * After the window function, the rows are still sorted by the first key, but no longer by the second one.
+   */
+  @Test
+  public void test_run_sortOfWindowResultByFirstKey()
+  {
+    final RelNode window = rowNumber(sort(input, 2, asc(0), asc(1)), asc(0), desc(1));
+    Assertions.assertEquals(
+        """
+            DruidWindow(window#0=[window(order by [0, 1 DESC] rows between UNBOUNDED PRECEDING and CURRENT ROW aggs [ROW_NUMBER()])])
+              DruidSort(sort0=[$0], sort1=[$1], dir0=[ASC], dir1=[ASC], fetch=[2], druid=[logical])
+                DruidValues(tuples=[[{ 2, 1.5E0 }, { 1, 2.7E0 }, { 1, 2.5E0 }]])
+            """,
+        run(sort(window, null, asc(0)), asc(0))
+    );
+    Assertions.assertEquals(
+        """
+            DruidSort(sort0=[$0], sort1=[$1], dir0=[ASC], dir1=[ASC], druid=[logical])
+              DruidWindow(window#0=[window(order by [0, 1 DESC] rows between UNBOUNDED PRECEDING and CURRENT ROW aggs [ROW_NUMBER()])])
+                DruidSort(sort0=[$0], sort1=[$1], dir0=[ASC], dir1=[ASC], fetch=[2], druid=[logical])
+                  DruidValues(tuples=[[{ 2, 1.5E0 }, { 1, 2.7E0 }, { 1, 2.5E0 }]])
+            """,
+        run(sort(window, null, asc(0), asc(1)), asc(0), asc(1))
+    );
+  }
+
+  /**
+   * The rows stay in the order of the input if the window function doesn't need another one and the engine doesn't shuffle them.
+   */
+  @Test
+  public void test_run_sortOfWindowResultInInputOrder()
+  {
+    final RelNode window = rowNumber(sort(input, 2, asc(0), asc(1)));
+    Assertions.assertEquals(
+        """
+            DruidWindow(window#0=[window(rows between UNBOUNDED PRECEDING and CURRENT ROW aggs [ROW_NUMBER()])])
+              DruidSort(sort0=[$0], sort1=[$1], dir0=[ASC], dir1=[ASC], fetch=[2], druid=[logical])
+                DruidValues(tuples=[[{ 2, 1.5E0 }, { 1, 2.7E0 }, { 1, 2.5E0 }]])
+            """,
+        run(true, sort(window, null, asc(0)), asc(0))
+    );
+    Assertions.assertEquals(
+        """
+            DruidSort(sort0=[$0], dir0=[ASC], druid=[logical])
+              DruidWindow(window#0=[window(rows between UNBOUNDED PRECEDING and CURRENT ROW aggs [ROW_NUMBER()])])
+                DruidSort(sort0=[$0], sort1=[$1], dir0=[ASC], dir1=[ASC], fetch=[2], druid=[logical])
+                  DruidValues(tuples=[[{ 2, 1.5E0 }, { 1, 2.7E0 }, { 1, 2.5E0 }]])
+            """,
+        run(false, sort(window, null, asc(0)), asc(0))
+    );
+  }
+
+  /**
+   * Calcite claims the order of the whole projection for the window functions in it, and there the columns can have other positions.
+   */
+  @Test
+  public void test_run_windowClaimsOrderOfOtherColumn()
+  {
+    final RelNode window = rowNumber(sort(input, 2, asc(0)));
+    final RelNode windowWithWrongClaim =
+        window.copy(window.getTraitSet().replace(RelCollations.of(asc(1))), window.getInputs());
+    Assertions.assertEquals(
+        """
+            DruidSort(sort0=[$1], dir0=[ASC], druid=[logical])
+              DruidWindow(window#0=[window(rows between UNBOUNDED PRECEDING and CURRENT ROW aggs [ROW_NUMBER()])])
+                DruidSort(sort0=[$0], dir0=[ASC], fetch=[2], druid=[logical])
+                  DruidValues(tuples=[[{ 2, 1.5E0 }, { 1, 2.7E0 }, { 1, 2.5E0 }]])
+            """,
+        run(sort(windowWithWrongClaim, null, asc(1)), asc(1))
+    );
+  }
+
   private static void assertCannotPlan(final RelNode rel, final RelFieldCollation... order)
   {
     Assertions.assertThrows(RelOptPlanner.CannotPlanException.class, () -> run(rel, order));
@@ -222,11 +308,17 @@ public class DruidLogicalConventionProgramTest extends InitializedNullHandlingTe
 
   private static String run(final RelNode rel, final RelFieldCollation... order)
   {
+    return run(true, rel, order);
+  }
+
+  private static String run(final boolean windowKeepsOrder, final RelNode rel, final RelFieldCollation... order)
+  {
     final DruidLogicalConventionProgram program = new DruidLogicalConventionProgram(
         ImmutableList.<RelOptRule>builder()
                      .add(CoreRules.SORT_REMOVE)
                      .addAll(new DruidLogicalRules(null).rules())
-                     .build()
+                     .build(),
+        windowKeepsOrder
     );
     final RelNode result = program.run(
         rel.getCluster().getPlanner(),
@@ -249,6 +341,39 @@ public class DruidLogicalConventionProgramTest extends InitializedNullHandlingTe
         null,
         limit == null ? null : REX_BUILDER.makeExactLiteral(BigDecimal.valueOf(limit))
     );
+  }
+
+  private static RelNode filter(final RelNode input)
+  {
+    return LogicalFilter.create(
+        input,
+        REX_BUILDER.makeCall(
+            SqlStdOperatorTable.LESS_THAN,
+            RexInputRef.of(0, input.getRowType()),
+            RexInputRef.of(1, input.getRowType())
+        )
+    );
+  }
+
+  /**
+   * Adds the column {@code ROW_NUMBER() OVER (ORDER BY ...)}, and claims that the rows are still in the order of the input, as Calcite does.
+   */
+  private static RelNode rowNumber(final RelNode input, final RelFieldCollation... orderKeys)
+  {
+    final Window.Group group = new Window.Group(
+        ImmutableBitSet.of(),
+        true,
+        RexWindowBounds.UNBOUNDED_PRECEDING,
+        RexWindowBounds.CURRENT_ROW,
+        RexWindowExclusion.EXCLUDE_NO_OTHER,
+        RelCollations.of(orderKeys),
+        List.of(new Window.RexWinAggCall(SqlStdOperatorTable.ROW_NUMBER, X.getType(), List.of(), 0, false, false))
+    );
+    final RelDataType rowType = DruidTypeSystem.TYPE_FACTORY.builder()
+                                                            .addAll(input.getRowType().getFieldList())
+                                                            .add("rn", X.getType())
+                                                            .build();
+    return LogicalWindow.create(input.getTraitSet(), input, List.of(), rowType, List.of(group));
   }
 
   private static RelNode project(final RelNode input, final RexNode... projects)
