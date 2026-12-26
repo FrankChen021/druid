@@ -3329,6 +3329,47 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testArrayConcatAggDistinctWithoutApproximateCountDistinct()
+  {
+    // DISTINCT is about the elements of the arrays, so the planner must not remove duplicate arrays with a GROUP BY instead.
+    cannotVectorize();
+    testQuery(
+        PLANNER_CONFIG_NO_HLL,
+        "SELECT ARRAY_CONCAT_AGG(DISTINCT arrayLongNulls) FROM arrays",
+        CalciteTests.REGULAR_USER_AUTH_RESULT,
+        ImmutableList.of(
+            Druids.newTimeseriesQueryBuilder()
+                  .dataSource(CalciteTests.ARRAYS_DATASOURCE)
+                  .intervals(querySegmentSpec(Filtration.eternity()))
+                  .granularity(Granularities.ALL)
+                  .aggregators(
+                      new ExpressionLambdaAggregatorFactory(
+                          "a0",
+                          ImmutableSet.of("arrayLongNulls"),
+                          "__acc",
+                          "ARRAY<LONG>[]",
+                          "ARRAY<LONG>[]",
+                          true,
+                          false,
+                          false,
+                          "array_set_add_all(\"__acc\", \"arrayLongNulls\")",
+                          "array_set_add_all(\"__acc\", \"a0\")",
+                          null,
+                          null,
+                          ExpressionLambdaAggregatorFactory.DEFAULT_MAX_SIZE_BYTES,
+                          TestExprMacroTable.INSTANCE
+                      )
+                  )
+                  .context(QUERY_CONTEXT_DEFAULT)
+                  .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"[null,1,2,3,9]"}
+        )
+    );
+  }
+
+  @Test
   public void testArrayAggToString()
   {
     cannotVectorize();
