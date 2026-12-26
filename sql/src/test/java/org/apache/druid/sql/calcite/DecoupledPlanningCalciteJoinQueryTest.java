@@ -19,7 +19,11 @@
 
 package org.apache.druid.sql.calcite;
 
+import com.google.common.collect.ImmutableList;
+import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -49,5 +53,55 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
   {
     assertNotNull(queryFrameworkRule.getAnnotation(DecoupledTestConfig.class));
     assertNotNull(queryContext);
+  }
+
+  /**
+   * The Broker reads the left input as a subquery, so the limit of the join must limit it as well.
+   */
+  @Test
+  public void testLimitOfLeftSubquery()
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 2))
+        .sql(
+            """
+                SELECT sub.dim1, sub.cnt, lookyloo.v
+                FROM (SELECT dim1, COUNT(*) AS cnt FROM foo GROUP BY dim1) sub
+                LEFT JOIN lookup.lookyloo ON sub.dim1 = lookyloo.k
+                ORDER BY sub.dim1 DESC
+                LIMIT 2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"def", 1L, null},
+                new Object[]{"abc", 1L, "xabc"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The right table of a join is always a subquery, and the data servers can sort it by time.
+   */
+  @Test
+  public void testLimitOfRightTable()
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 2))
+        .sql(
+            """
+                SELECT foo.dim1, lookyloo.v
+                FROM lookup.lookyloo
+                RIGHT JOIN foo ON lookyloo.k = foo.dim2
+                ORDER BY foo.__time
+                LIMIT 2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", "xa"},
+                new Object[]{"10.1", null}
+            )
+        )
+        .run();
   }
 }
