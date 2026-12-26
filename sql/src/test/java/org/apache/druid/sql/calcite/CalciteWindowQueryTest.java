@@ -127,12 +127,15 @@ public class CalciteWindowQueryTest extends BaseCalciteQueryTest
       if (results.exception != null) {
         throw new RE(results.exception, "Failed to execute because of exception.");
       }
-      Assertions.assertEquals(1, results.recordedQueries.size());
-
       maybeDumpActualResults(results.results);
-      if (input.expectedOperators != null) {
-        final WindowOperatorQuery query = getWindowOperatorQuery(results.recordedQueries);
-        validateOperators(input.expectedOperators, query.getOperators());
+
+      // MSQ engines run stages instead of native queries.
+      if (!isRunningMSQ()) {
+        Assertions.assertEquals(1, results.recordedQueries.size());
+        if (input.expectedOperators != null) {
+          final WindowOperatorQuery query = getWindowOperatorQuery(results.recordedQueries);
+          validateOperators(input.expectedOperators, query.getOperators());
+        }
       }
 
       final RowSignature outputSignature = results.signature;
@@ -300,8 +303,8 @@ public class CalciteWindowQueryTest extends BaseCalciteQueryTest
     );
 
     assertEquals(
-        "Encountered a multi value column [v0]. Window processing does not support MVDs. "
-        + "Consider using UNNEST or MV_TO_ARRAY.",
+        "Encountered a multi value column" + (isRunningMSQ() ? "" : " [v0]") + ". "
+        + "Window processing does not support MVDs. Consider using UNNEST or MV_TO_ARRAY.",
         e.getMessage()
     );
 

@@ -29,6 +29,7 @@ import org.apache.druid.msq.logical.stages.OffsetLimitStage;
 import org.apache.druid.msq.logical.stages.ReadStage;
 import org.apache.druid.msq.logical.stages.SortStage;
 import org.apache.druid.msq.logical.stages.UnnestStage;
+import org.apache.druid.msq.logical.stages.WindowStages;
 import org.apache.druid.query.groupby.orderby.OrderByColumnSpec;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.querygen.DruidQueryGenerator.DruidNodeStack;
@@ -36,6 +37,7 @@ import org.apache.druid.sql.calcite.rel.DruidQuery;
 import org.apache.druid.sql.calcite.rel.logical.DruidJoin;
 import org.apache.druid.sql.calcite.rel.logical.DruidLogicalNode;
 import org.apache.druid.sql.calcite.rel.logical.DruidSort;
+import org.apache.druid.sql.calcite.rel.logical.DruidWindow;
 import org.apache.druid.sql.calcite.rule.logical.DruidUnnest;
 
 import java.util.ArrayList;
@@ -134,6 +136,9 @@ public class DruidLogicalToQueryDefinitionTranslator
     }
     if (stack.getNode() instanceof DruidUnnest) {
       return UnnestStage.buildUnnestStage(inputStage, stack);
+    }
+    if (stack.getNode() instanceof DruidWindow) {
+      return WindowStages.buildStages(inputStage, stack);
     }
     return new ReadStage(inputStage.getLogicalRowSignature(), LogicalInputSpec.of(inputStage)).extendWith(stack);
   }
