@@ -83,6 +83,8 @@ public class ScanQueryStageProcessor extends BaseLeafStageProcessor
         .virtualColumns(virtualColumns)
         .columns(signature.getColumnNames())
         .columnTypes(signature.getColumnTypes())
+        // The servers with realtime data must return rows in the format that ScanQueryFrameProcessor#mappingFunction expects.
+        .resultFormat(ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST)
         .build();
     return new ScanQueryStageProcessor(scanQuery);
   }

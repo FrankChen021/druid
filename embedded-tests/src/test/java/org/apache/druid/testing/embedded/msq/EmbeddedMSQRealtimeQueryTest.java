@@ -24,6 +24,7 @@ import org.apache.druid.indexer.TaskState;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.msq.indexing.report.MSQTaskReportPayload;
 import org.apache.druid.query.DruidMetrics;
+import org.apache.druid.query.QueryContexts.PlannerStrategy;
 import org.apache.druid.query.http.SqlTaskStatus;
 import org.apache.druid.segment.TestIndex;
 import org.apache.druid.segment.metadata.Metric;
@@ -40,6 +41,8 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.util.Collections;
 import java.util.List;
@@ -251,6 +254,34 @@ public class EmbeddedMSQRealtimeQueryTest extends BaseRealtimeQueryTest
     );
   }
 
+  /**
+   * Unlike the default planner, the decoupled one reads the realtime data in a stage of its own.
+   * So the join only reads the results of other stages.
+   */
+  @Test
+  @Timeout(60)
+  public void test_selectBroadcastJoin_dart_decoupled()
+  {
+    final long selectedCount = Long.parseLong(
+        msqApis.runDartSql(
+            PlannerStrategy.DECOUPLED,
+            "SELECT COUNT(*) FROM \"%s\"\n"
+            + "WHERE countryName IN (\n"
+            + "  SELECT countryName\n"
+            + "  FROM \"%s\"\n"
+            + "  WHERE countryName IS NOT NULL\n"
+            + "  GROUP BY 1\n"
+            + "  ORDER BY COUNT(*) DESC\n"
+            + "  LIMIT 1\n"
+            + ")",
+            dataSource,
+            dataSource
+        )
+    );
+
+    Assertions.assertEquals(528, selectedCount);
+  }
+
   @Test
   @Timeout(60)
   public void test_selectBroadcastJoin_task_withRealtime()
@@ -323,12 +354,14 @@ public class EmbeddedMSQRealtimeQueryTest extends BaseRealtimeQueryTest
     );
   }
 
-  @Test
+  @ParameterizedTest
+  @EnumSource(PlannerStrategy.class)
   @Timeout(60)
-  public void test_selectSortMergeJoin_dart()
+  public void test_selectSortMergeJoin_dart(PlannerStrategy plannerStrategy)
   {
     final long selectedCount = Long.parseLong(
         msqApis.runDartSql(
+            plannerStrategy,
             "SET sqlJoinAlgorithm = 'sortMerge';\n"
             + "SELECT COUNT(*) FROM \"%s\"\n"
             + "WHERE countryName IN (\n"
@@ -378,9 +411,10 @@ public class EmbeddedMSQRealtimeQueryTest extends BaseRealtimeQueryTest
     );
   }
 
-  @Test
+  @ParameterizedTest
+  @EnumSource(PlannerStrategy.class)
   @Timeout(60)
-  public void test_selectJoinWithLookup_dart()
+  public void test_selectJoinWithLookup_dart(PlannerStrategy plannerStrategy)
   {
     final String sql = StringUtils.format(
         "SELECT \n"
@@ -393,7 +427,7 @@ public class EmbeddedMSQRealtimeQueryTest extends BaseRealtimeQueryTest
         LOOKUP_TABLE
     );
 
-    final String result = msqApis.runDartSql(sql);
+    final String result = msqApis.runDartSql(plannerStrategy, sql);
 
     Assertions.assertEquals(
         "English,3045299\n"
@@ -452,9 +486,10 @@ public class EmbeddedMSQRealtimeQueryTest extends BaseRealtimeQueryTest
     Assertions.assertEquals(0, channelSums.bytes()); // Realtime queries do not report bytes
   }
 
-  @Test
+  @ParameterizedTest
+  @EnumSource(PlannerStrategy.class)
   @Timeout(60)
-  public void test_selectJoinWithConcatVirtualDimension_dart()
+  public void test_selectJoinWithConcatVirtualDimension_dart(PlannerStrategy plannerStrategy)
   {
     final String sql = StringUtils.format(
         "SELECT\n"
@@ -472,7 +507,7 @@ public class EmbeddedMSQRealtimeQueryTest extends BaseRealtimeQueryTest
         LOOKUP_TABLE
     );
 
-    final String results = msqApis.runDartSql(sql);
+    final String results = msqApis.runDartSql(plannerStrategy, sql);
 
     Assertions.assertEquals(
         "#en.wikipedia,GB,London: English,78.145.31.93\n"
@@ -506,9 +541,10 @@ public class EmbeddedMSQRealtimeQueryTest extends BaseRealtimeQueryTest
     );
   }
 
-  @Test
+  @ParameterizedTest
+  @EnumSource(PlannerStrategy.class)
   @Timeout(60)
-  public void test_scanWithFilter_dart()
+  public void test_scanWithFilter_dart(PlannerStrategy plannerStrategy)
   {
     final String sql = StringUtils.format(
         "SELECT \"channel\", \"page\", \"user\", \"deleted\"\n"
@@ -517,7 +553,7 @@ public class EmbeddedMSQRealtimeQueryTest extends BaseRealtimeQueryTest
         dataSource
     );
 
-    final String result = msqApis.runDartSql(sql);
+    final String result = msqApis.runDartSql(plannerStrategy, sql);
 
     Assertions.assertEquals(
         "#en.wikipedia,Coca-Cola formula,124.169.17.234,0\n#en.wikipedia,List of Harry Potter characters,121.211.82.121,0",
@@ -599,9 +635,10 @@ public class EmbeddedMSQRealtimeQueryTest extends BaseRealtimeQueryTest
     );
   }
 
-  @Test
+  @ParameterizedTest
+  @EnumSource(PlannerStrategy.class)
   @Timeout(60)
-  public void test_scanWithFilterAfterJoin_dart()
+  public void test_scanWithFilterAfterJoin_dart(PlannerStrategy plannerStrategy)
   {
     final String sql = StringUtils.format(
         "SELECT \n"
@@ -615,7 +652,7 @@ public class EmbeddedMSQRealtimeQueryTest extends BaseRealtimeQueryTest
         LOOKUP_TABLE
     );
 
-    final String result = msqApis.runDartSql(sql);
+    final String result = msqApis.runDartSql(plannerStrategy, sql);
 
     Assertions.assertEquals(
         "Andy Wilman,109.156.217.121,0\nAngharad Rees,89.240.46.182,578\nChazz Palminteri,81.178.229.60,10",

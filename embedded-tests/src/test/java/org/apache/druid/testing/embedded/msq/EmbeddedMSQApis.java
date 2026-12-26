@@ -34,6 +34,7 @@ import org.apache.druid.msq.dart.controller.sql.DartSqlEngine;
 import org.apache.druid.msq.indexing.report.MSQTaskReport;
 import org.apache.druid.msq.indexing.report.MSQTaskReportPayload;
 import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.QueryContexts.PlannerStrategy;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.http.ClientSqlQuery;
 import org.apache.druid.query.http.SqlTaskStatus;
@@ -90,6 +91,14 @@ public class EmbeddedMSQApis
             )
         )
     ).trim();
+  }
+
+  /**
+   * Same as {@link #runDartSql(String, Object...)}, but plans the query with the given {@link PlannerStrategy}.
+   */
+  public String runDartSql(PlannerStrategy plannerStrategy, String sql, Object... args)
+  {
+    return runDartSql(StringUtils.format("SET plannerStrategy = '%s';\n", plannerStrategy) + sql, args);
   }
 
   /**
