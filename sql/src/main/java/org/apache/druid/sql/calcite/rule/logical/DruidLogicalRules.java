@@ -22,6 +22,8 @@ package org.apache.druid.sql.calcite.rule.logical;
 import com.google.common.collect.ImmutableList;
 import org.apache.calcite.plan.Convention;
 import org.apache.calcite.plan.RelOptRule;
+import org.apache.calcite.rel.core.Uncollect;
+import org.apache.calcite.rel.core.Values;
 import org.apache.calcite.rel.core.Window;
 import org.apache.calcite.rel.logical.LogicalAggregate;
 import org.apache.calcite.rel.logical.LogicalFilter;
@@ -31,6 +33,8 @@ import org.apache.calcite.rel.logical.LogicalSort;
 import org.apache.calcite.rel.logical.LogicalTableScan;
 import org.apache.calcite.rel.logical.LogicalUnion;
 import org.apache.calcite.rel.logical.LogicalValues;
+import org.apache.calcite.rel.rules.PruneEmptyRules.RemoveEmptySingleRule.RemoveEmptySingleRuleConfig;
+import org.apache.calcite.rex.RexLiteral;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.rel.logical.DruidLogicalConvention;
 import org.apache.druid.sql.calcite.rule.DruidConstantUnnestRule;
@@ -42,6 +46,24 @@ import java.util.List;
 
 public class DruidLogicalRules
 {
+  /**
+   * Replaces an UNNEST of a NULL array by an empty {@link Values}.
+   *
+   * {@link DruidConstantUnnestRule} doesn't match it:
+   * Calcite already moved the NULL from the {@link LogicalProject} into the {@link Values}.
+   */
+  private static final RelOptRule UNNEST_NULL_ARRAY_RULE =
+      RemoveEmptySingleRuleConfig.PROJECT
+          .withDescription("PruneUnnestOfNullArray")
+          .withOperandSupplier(
+              b0 -> b0.operand(Uncollect.class).oneInput(
+                  b1 -> b1.operand(Values.class)
+                          .predicate(v -> v.getTuples().stream().flatMap(List::stream).allMatch(RexLiteral::isNullLiteral))
+                          .noInputs()
+              )
+          )
+          .toRule();
+
   private final PlannerContext plannerContext;
 
   public DruidLogicalRules(PlannerContext plannerContext)
@@ -114,6 +136,7 @@ public class DruidLogicalRules
     );
     if (plannerContext.featureAvailable(EngineFeature.UNNEST)) {
       rules.add(new DruidConstantUnnestRule(plannerContext));
+      rules.add(UNNEST_NULL_ARRAY_RULE);
     }
     return rules;
   }

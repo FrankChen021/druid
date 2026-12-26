@@ -32,7 +32,6 @@ import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.rex.RexShuttle;
 import org.apache.calcite.tools.RelBuilder;
 import org.apache.calcite.util.ImmutableBitSet;
-import org.apache.druid.error.DruidException;
 import org.immutables.value.Value;
 
 import java.util.ArrayList;
@@ -65,9 +64,6 @@ public class UnnestInputCleanupRule extends RelRule<UnnestInputCleanupRule.Confi
     Project oldProject = call.rel(1);
 
     ImmutableBitSet input = InputFinder.analyze(unnest.unnestExpr).build();
-    if (input.isEmpty()) {
-      throw DruidException.defensive("Found an unbound unnest expression.");
-    }
 
     if (!(unnest.unnestExpr instanceof RexInputRef)) {
       // could be supported; but is there a need?

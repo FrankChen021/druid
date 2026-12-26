@@ -25,6 +25,7 @@ import org.apache.calcite.rel.core.Project;
 import org.apache.calcite.rel.core.Uncollect;
 import org.apache.calcite.rel.core.Values;
 import org.apache.calcite.rex.RexUtil;
+import org.apache.druid.error.InvalidSqlInput;
 import org.apache.druid.query.InlineDataSource;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.rel.logical.DruidInlineScan;
@@ -59,13 +60,11 @@ public class DruidConstantUnnestRule extends RelRule<DruidConstantUnnestRule.Con
   @Override
   public boolean matches(final RelOptRuleCall call)
   {
-    final Uncollect uncollect = call.rel(0);
     final Project project = call.rel(1);
     final Values values = call.rel(2);
 
     // Calcite evaluates the expression to unnest over a single dummy row.
-    return !uncollect.withOrdinality
-           && project.getProjects().size() == 1
+    return project.getProjects().size() == 1
            && values.getTuples().size() == 1
            && RexUtil.isConstant(project.getProjects().get(0));
   }
@@ -75,6 +74,11 @@ public class DruidConstantUnnestRule extends RelRule<DruidConstantUnnestRule.Con
   {
     final Uncollect uncollect = call.rel(0);
     final Project project = call.rel(1);
+
+    if (uncollect.withOrdinality) {
+      throw InvalidSqlInput.exception("UNNEST WITH ORDINALITY is not supported");
+    }
+
     final InlineDataSource inlineDataSource = DruidUnnestRule.toInlineDataSource(
         uncollect,
         project.getProjects().get(0),
