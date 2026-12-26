@@ -130,13 +130,12 @@ public class JoinFilterCorrelations
     Map<String, List<JoinFilterColumnCorrelationAnalysis>> correlationsByDirectFilteringColumn = new LinkedHashMap<>();
     for (RhsRewriteCandidate rhsRewriteCandidate : rhsRewriteCandidates.getRhsRewriteCandidates()) {
       if (rhsRewriteCandidate.isDirectRewrite()) {
-        List<JoinFilterColumnCorrelationAnalysis> perColumnCorrelations =
-            correlationsByDirectFilteringColumn.computeIfAbsent(
-                rhsRewriteCandidate.getRhsColumn(),
-                (rhsCol) -> new ArrayList<>()
-            );
-        perColumnCorrelations.add(
-            directRewriteCorrelations.get(rhsRewriteCandidate.getRhsColumn()).get()
+        // Without a correlation, the filter can't be rewritten for the base table. It is only applied after the join.
+        directRewriteCorrelations.get(rhsRewriteCandidate.getRhsColumn()).ifPresent(
+            correlation ->
+                correlationsByDirectFilteringColumn
+                    .computeIfAbsent(rhsRewriteCandidate.getRhsColumn(), rhsCol -> new ArrayList<>())
+                    .add(correlation)
         );
         continue;
       }
