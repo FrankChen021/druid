@@ -55,6 +55,14 @@ public class DruidUnnest extends Unnest implements DruidLogicalNode, SourceDescP
     return new DruidUnnest(getCluster(), traitSet, input, unnestExpr, unnestFieldType, filter);
   }
 
+  /**
+   * Returns a copy of this node that unnests another expression of another input.
+   */
+  public DruidUnnest withUnnestExpr(final RelNode newInput, final RexNode newUnnestExpr)
+  {
+    return new DruidUnnest(getCluster(), getTraitSet(), newInput, newUnnestExpr, unnestFieldType, filter);
+  }
+
   @Override
   public SourceDesc getSourceDesc(PlannerContext plannerContext, List<SourceDesc> sources)
   {

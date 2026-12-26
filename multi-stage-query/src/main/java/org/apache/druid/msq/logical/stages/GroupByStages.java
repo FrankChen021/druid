@@ -27,13 +27,18 @@ import org.apache.druid.msq.logical.LogicalInputSpec;
 import org.apache.druid.msq.logical.StageMaker;
 import org.apache.druid.msq.querykit.groupby.GroupByPostShuffleStageProcessor;
 import org.apache.druid.msq.querykit.groupby.GroupByPreShuffleStageProcessor;
+import org.apache.druid.query.aggregation.PostAggregator;
 import org.apache.druid.query.groupby.GroupByQuery;
 import org.apache.druid.query.spec.QuerySegmentSpec;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.segment.column.RowSignature.Finalization;
 import org.apache.druid.sql.calcite.aggregation.DimensionExpression;
+import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.querygen.DruidQueryGenerator.DruidNodeStack;
+import org.apache.druid.sql.calcite.planner.querygen.PostAggregatorRewriter;
 import org.apache.druid.sql.calcite.rel.Grouping;
+import org.apache.druid.sql.calcite.rel.Projection;
+import org.apache.druid.sql.calcite.rel.logical.DruidProject;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -71,10 +76,12 @@ public class GroupByStages
 
     public PostShuffleStage(LogicalStage inputStage, GroupByQuery groupByQuery, RowSignature logicalSignature)
     {
-      super(
-          withRealTypes(logicalSignature, groupByQuery.getResultRowSignature(Finalization.YES)),
-          LogicalInputSpec.of(inputStage)
-      );
+      this(List.of(LogicalInputSpec.of(inputStage)), groupByQuery, logicalSignature);
+    }
+
+    private PostShuffleStage(List<LogicalInputSpec> inputs, GroupByQuery groupByQuery, RowSignature logicalSignature)
+    {
+      super(withRealTypes(logicalSignature, groupByQuery.getResultRowSignature(Finalization.YES)), inputs);
       this.groupByQuery = groupByQuery;
       this.logicalSignature = logicalSignature;
     }
@@ -85,9 +92,24 @@ public class GroupByStages
       return logicalSignature;
     }
 
+    /**
+     * Takes projections with functions that need the sketches of this stage, see {@link PostAggregatorRewriter}.
+     */
     @Override
     public LogicalStage extendWith(DruidNodeStack stack)
     {
+      final PlannerContext plannerContext = stack.getPlannerContext();
+      if (stack.getNode() instanceof DruidProject project
+          && PostAggregatorRewriter.hasPostAggregators(plannerContext, logicalSignature, project)) {
+        final Projection projection = Projection.postAggregation(project, plannerContext, logicalSignature, "p");
+        final List<PostAggregator> postAggregators = new ArrayList<>(groupByQuery.getPostAggregatorSpecs());
+        postAggregators.addAll(projection.getPostAggregators());
+        return new PostShuffleStage(
+            inputSpecs,
+            groupByQuery.withPostAggregatorSpecs(postAggregators),
+            projection.getOutputRowSignature()
+        );
+      }
       return null;
     }
 
