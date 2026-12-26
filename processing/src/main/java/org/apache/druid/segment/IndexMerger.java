@@ -20,13 +20,20 @@
 package org.apache.druid.segment;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.collect.HashMultiset;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.Iterators;
 import com.google.common.collect.Lists;
+import com.google.common.collect.Multiset;
+import com.google.common.collect.PeekingIterator;
+import com.google.common.collect.TreeMultiset;
 import com.google.inject.ImplementedBy;
 import org.apache.druid.common.utils.SerializerUtils;
 import org.apache.druid.data.input.impl.DimensionsSpec;
 import org.apache.druid.java.util.common.guava.Comparators;
 import org.apache.druid.java.util.common.logger.Logger;
+import org.apache.druid.query.Order;
+import org.apache.druid.query.OrderBy;
 import org.apache.druid.query.aggregation.AggregatorFactory;
 import org.apache.druid.segment.column.ColumnHolder;
 import org.apache.druid.segment.incremental.IncrementalIndex;
@@ -39,6 +46,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
@@ -61,7 +69,8 @@ public interface IndexMerger
       @Nullable DimensionsSpec dimensionsSpec
   )
   {
-    return getMergedDimensionsWithTime(toIndexableAdapters(indexes), dimensionsSpec)
+    final List<OrderBy> ordering = Metadata.mergeOrderings(Lists.transform(indexes, QueryableIndex::getOrdering));
+    return getMergedDimensionsWithTime(toIndexableAdapters(indexes), dimensionsSpec, ordering)
         .stream()
         .filter(column -> !ColumnHolder.TIME_COLUMN_NAME.equals(column))
         .collect(Collectors.toList());
@@ -75,14 +84,21 @@ public interface IndexMerger
   /**
    * Returns a merged list of dimensions, including {@link ColumnHolder#TIME_COLUMN_NAME}, that will be used
    * to build {@link TimeAndDimsPointer}.
+   *
+   * @param ordering sort order that the merged segment claims in its metadata, see {@link Metadata#mergeOrderings}.
+   *                 Null means that it is sorted by {@link ColumnHolder#TIME_COLUMN_NAME} first.
    */
   static List<String> getMergedDimensionsWithTime(
       List<IndexableAdapter> indexes,
-      @Nullable DimensionsSpec dimensionsSpec
+      @Nullable DimensionsSpec dimensionsSpec,
+      @Nullable List<OrderBy> ordering
   )
   {
     if (indexes.isEmpty()) {
       return ImmutableList.of();
+    }
+    if (ordering != null && Cursors.getTimeOrdering(ordering) == Order.NONE) {
+      return getMergedDimensionsInSortOrder(indexes, ordering);
     }
     List<String> commonDimOrder = getLongestSharedDimOrder(indexes, dimensionsSpec);
     if (commonDimOrder == null) {
@@ -92,6 +108,56 @@ public interface IndexMerger
     } else {
       return commonDimOrder;
     }
+  }
+
+  /**
+   * Does the same as {@link #getMergedDimensionsWithTime}, for a merged segment that isn't sorted by time first.
+   *
+   * The list starts with the columns of {@code ordering}, so the merged rows are always sorted by them.
+   * After that, columns stay in the order that they have in each index.
+   * Then the rows of each index are already sorted by the whole list,
+   * and merging puts rows with equal dimensions next to each other, which rollup needs.
+   * If two indexes have the same columns in opposite orders, there is no such list, and some rows may not be rolled up.
+   */
+  private static List<String> getMergedDimensionsInSortOrder(List<IndexableAdapter> indexes, List<OrderBy> ordering)
+  {
+    final List<PeekingIterator<String>> remainingColumns = new ArrayList<>(indexes.size());
+    final Multiset<String> allColumns = HashMultiset.create();
+    for (final IndexableAdapter index : indexes) {
+      final List<String> columns = index.getDimensionNames(true);
+      remainingColumns.add(Iterators.peekingIterator(columns.iterator()));
+      allColumns.addAll(columns);
+    }
+
+    final Set<String> merged = new LinkedHashSet<>();
+    for (final OrderBy orderBy : ordering) {
+      // Some sort columns may not exist in any index, for example if they are omitted due to being 100% nulls.
+      if (allColumns.contains(orderBy.getColumnName())) {
+        merged.add(orderBy.getColumnName());
+      }
+    }
+
+    while (merged.size() < allColumns.elementSet().size()) {
+      // Collect the next column of each index. They are sorted by name, so the result doesn't depend on the order of the indexes.
+      final Multiset<String> nextColumns = TreeMultiset.create();
+      for (final PeekingIterator<String> columns : remainingColumns) {
+        while (columns.hasNext() && merged.contains(columns.peek())) {
+          columns.next();
+        }
+        if (columns.hasNext()) {
+          nextColumns.add(columns.peek());
+        }
+      }
+      // Take one that is next in every index that has it. If there is none, the indexes have opposite orders.
+      merged.add(
+          nextColumns.elementSet()
+                     .stream()
+                     .filter(column -> nextColumns.count(column) == allColumns.count(column))
+                     .findFirst()
+                     .orElseGet(() -> nextColumns.iterator().next())
+      );
+    }
+    return ImmutableList.copyOf(merged);
   }
 
   /**
