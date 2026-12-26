@@ -86,6 +86,7 @@ import org.apache.druid.sql.calcite.rule.logical.DruidJoinRule;
 import org.apache.druid.sql.calcite.rule.logical.DruidLogicalConventionProgram;
 import org.apache.druid.sql.calcite.rule.logical.DruidLogicalRules;
 import org.apache.druid.sql.calcite.rule.logical.DruidSortProjectTransposeRule;
+import org.apache.druid.sql.calcite.rule.logical.DruidSortRemoveConstantKeysRule;
 import org.apache.druid.sql.calcite.rule.logical.LogicalUnnestRule;
 import org.apache.druid.sql.calcite.rule.logical.UnnestInputCleanupRule;
 import org.apache.druid.sql.calcite.run.EngineFeature;
@@ -309,6 +310,8 @@ public class CalciteRulesManager
     if (isIngestion(plannerContext.getSqlNode())) {
       // The sort keys come from CLUSTERED BY, which also decides on the shard spec and on the order of the columns in the segments.
       baseRules.remove(CoreRules.SORT_REMOVE_CONSTANT_KEYS);
+    } else {
+      Collections.replaceAll(baseRules, CoreRules.SORT_REMOVE_CONSTANT_KEYS, DruidSortRemoveConstantKeysRule.INSTANCE);
     }
     builder.addRuleCollection(baseRules);
     builder.addRuleInstance(CoreRules.UNION_MERGE);

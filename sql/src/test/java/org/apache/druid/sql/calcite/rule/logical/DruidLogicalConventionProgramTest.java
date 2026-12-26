@@ -166,6 +166,12 @@ public class DruidLogicalConventionProgramTest extends InitializedNullHandlingTe
     assertCannotPlan(sort(input, null, asc(0)), asc(0), asc(1));
     assertCannotPlan(sort(input, null, asc(0)), desc(0));
     assertCannotPlan(sort(input, null, asc(1), asc(0)), asc(0), asc(1));
+    // STRING_TO_MV returns several values in one row, and the planner can't tell it from other string functions.
+    assertCannotPlan(
+        project(sort(input, null, asc(0)), REX_BUILDER.makeCall(SqlStdOperatorTable.UPPER, CONSTANT), X),
+        asc(0),
+        asc(1)
+    );
   }
 
   /**

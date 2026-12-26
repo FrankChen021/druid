@@ -24,7 +24,6 @@ import com.google.common.collect.Iterables;
 import org.apache.calcite.plan.RelOptLattice;
 import org.apache.calcite.plan.RelOptMaterialization;
 import org.apache.calcite.plan.RelOptPlanner;
-import org.apache.calcite.plan.RelOptPredicateList;
 import org.apache.calcite.plan.RelOptRule;
 import org.apache.calcite.plan.RelTraitSet;
 import org.apache.calcite.plan.volcano.VolcanoPlanner;
@@ -95,7 +94,7 @@ public class DruidLogicalConventionProgram implements Program
   @VisibleForTesting
   static boolean isSorted(final RelNode rel, final List<RelFieldCollation> keys)
   {
-    final List<RelFieldCollation> neededKeys = removeConstantKeys(rel, keys);
+    final List<RelFieldCollation> neededKeys = DruidSortRemoveConstantKeysRule.removeConstantKeys(rel, keys);
     if (neededKeys.isEmpty()) {
       return true;
     }
@@ -104,19 +103,14 @@ public class DruidLogicalConventionProgram implements Program
         final List<RelFieldCollation> inputKeys = DruidSortProjectTransposeRule.toInputKeys(project, neededKeys);
         yield inputKeys != null && isSorted(project.getInput(), inputKeys);
       }
-      case Sort sort -> Util.startsWith(removeConstantKeys(sort, sort.getCollation().getFieldCollations()), neededKeys);
+      case Sort sort -> Util.startsWith(
+          DruidSortRemoveConstantKeysRule.removeConstantKeys(sort, sort.getCollation().getFieldCollations()),
+          neededKeys
+      );
       // An empty result is in every order.
       case Values values -> values.getTuples().isEmpty();
       default -> false;
     };
-  }
-
-  private static List<RelFieldCollation> removeConstantKeys(final RelNode rel, final List<RelFieldCollation> keys)
-  {
-    final RelOptPredicateList predicates = rel.getCluster().getMetadataQuery().getPulledUpPredicates(rel);
-    return keys.stream()
-               .filter(key -> !predicates.constantMap.containsKey(RexInputRef.of(key.getFieldIndex(), rel.getRowType())))
-               .toList();
   }
 
   /**

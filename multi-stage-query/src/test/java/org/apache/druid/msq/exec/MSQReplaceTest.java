@@ -1985,13 +1985,14 @@ public class MSQReplaceTest extends MSQTestBase
                                                   .build();
 
     testIngestQuery().setSql(
-                         "REPLACE INTO foo1\n"
-                         + "OVERWRITE ALL\n"
-                         + "SELECT dim1, 'a' AS tenant, COUNT(*) AS cnt\n"
-                         + "FROM foo\n"
-                         + "GROUP BY dim1\n"
-                         + "PARTITIONED BY ALL\n"
-                         + "CLUSTERED BY tenant, dim1"
+                         """
+                             REPLACE INTO foo1
+                             OVERWRITE ALL
+                             SELECT dim1, 'a' AS tenant, COUNT(*) AS cnt
+                             FROM foo
+                             GROUP BY dim1
+                             PARTITIONED BY ALL
+                             CLUSTERED BY tenant, dim1"""
                      )
                      .setExpectedDataSource("foo1")
                      .setExpectedShardSpec(DimensionRangeShardSpec.class)

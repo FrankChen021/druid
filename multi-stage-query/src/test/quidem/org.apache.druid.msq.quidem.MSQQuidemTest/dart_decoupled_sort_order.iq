@@ -37,6 +37,18 @@ SELECT COUNT(*) AS cnt FROM foo WHERE m1 > m1 ORDER BY 1 LIMIT 2;
 
 !ok
 
+# A filter doesn't make dim3 constant, because the rows that it finds have more values.
+SELECT dim3, m1 FROM foo WHERE dim3 = 'b' ORDER BY 1, 2 DESC;
++-----------+-----+
+| dim3      | m1  |
++-----------+-----+
+| ["a","b"] | 1.0 |
+| ["b","c"] | 2.0 |
++-----------+-----+
+(2 rows)
+
+!ok
+
 # A sort by a cast becomes a sort by the column below it, if that leads to the same order.
 
 SELECT dim2, CAST(m1 AS BIGINT) AS m FROM foo ORDER BY 1, 2 DESC;
