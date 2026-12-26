@@ -33,7 +33,6 @@ import org.apache.calcite.sql.SqlNode;
 import org.apache.calcite.util.CancelFlag;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.error.InvalidInput;
-import org.apache.druid.error.InvalidSqlInput;
 import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.ISE;
 import org.apache.druid.java.util.common.Intervals;
@@ -618,12 +617,12 @@ public class PlannerContext
    * to a native query. This error is often a hint and thus should be phrased as such. Also, the final plan can
    * be very different from SQL that user has written. So again, the error should be phrased to indicate this gap
    * clearly.
+   * <p>
+   * This method only records the error, planning goes on. A caller that can't go on must return null or throw an
+   * exception afterwards, so that the query isn't run without the part that can't be translated.
    */
   public void setPlanningError(String formatText, Object... arguments)
   {
-    if (queryContext().isDecoupledMode()) {
-      throw InvalidSqlInput.exception(formatText, arguments);
-    }
     planningError = StringUtils.nonStrictFormat(formatText, arguments);
   }
 

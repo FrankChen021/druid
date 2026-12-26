@@ -26,7 +26,7 @@ import org.apache.calcite.rel.convert.ConverterRule;
 import org.apache.calcite.rel.core.Join;
 import org.apache.calcite.rel.core.JoinRelType;
 import org.apache.calcite.rex.RexNode;
-import org.apache.druid.error.InvalidSqlInput;
+import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.rel.logical.DruidJoin;
 import org.apache.druid.sql.calcite.rel.logical.DruidLogicalConvention;
 import org.apache.druid.sql.calcite.rule.DruidJoinRule.ConditionAnalysis;
@@ -34,10 +34,18 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 public class DruidJoinRule extends ConverterRule
 {
+  private final PlannerContext plannerContext;
 
-  public DruidJoinRule(Class<? extends RelNode> clazz, RelTrait in, RelTrait out, String descriptionPrefix)
+  public DruidJoinRule(
+      Class<? extends RelNode> clazz,
+      RelTrait in,
+      RelTrait out,
+      String descriptionPrefix,
+      PlannerContext plannerContext
+  )
   {
     super(Config.INSTANCE.withConversion(clazz, in, out, descriptionPrefix));
+    this.plannerContext = plannerContext;
   }
 
   @Override
@@ -54,7 +62,8 @@ public class DruidJoinRule extends ConverterRule
 
     if (analysis.errorStr != null) {
       // reject the query in case the anaysis detected any issues
-      throw InvalidSqlInput.exception(analysis.errorStr);
+      plannerContext.setPlanningError("%s", analysis.errorStr);
+      return null;
     }
     return new DruidJoin(
         join.getCluster(),

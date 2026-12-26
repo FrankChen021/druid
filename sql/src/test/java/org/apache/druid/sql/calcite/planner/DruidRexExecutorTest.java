@@ -43,6 +43,8 @@ import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.QueryContexts.PlannerStrategy;
+import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.policy.NoopPolicyEnforcer;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
@@ -67,6 +69,8 @@ import org.easymock.EasyMock;
 import org.joda.time.DateTimeZone;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.math.BigDecimal;
 import java.nio.charset.Charset;
@@ -119,16 +123,7 @@ public class DruidRexExecutorTest extends InitializedNullHandlingTest
       NoopPolicyEnforcer.instance(),
       new DruidHookDispatcher()
   );
-  private static final PlannerContext PLANNER_CONTEXT = PlannerContext.create(
-      PLANNER_TOOLBOX,
-      "SELECT 1", // The actual query isn't important for this test
-      null, /* Don't need a SQL node */
-      null, /* Don't need an engine */
-      null, /* Don't need an authentication result */
-      Collections.emptySet(),
-      QueryContext.empty(),
-      null
-  );
+  private static final PlannerContext PLANNER_CONTEXT = createPlannerContext(QueryContext.empty());
 
   private final RexBuilder rexBuilder = new RexBuilder(new JavaTypeFactoryImpl());
 
@@ -223,6 +218,25 @@ public class DruidRexExecutorTest extends InitializedNullHandlingTest
     Assertions.assertEquals(1, reduced.size());
     Assertions.assertEquals(SqlKind.LITERAL, reduced.get(0).getKind());
     Assertions.assertTrue(RexLiteral.isNullLiteral(reduced.get(0)));
+  }
+
+  @EnumSource(PlannerStrategy.class)
+  @ParameterizedTest
+  public void testUnsupportedOperatorNotReduced(final PlannerStrategy plannerStrategy)
+  {
+    // ROW(1, 2), Druid has no expression for it.
+    final RexNode call = rexBuilder.makeCall(
+        SqlStdOperatorTable.ROW,
+        rexBuilder.makeExactLiteral(BigDecimal.ONE),
+        rexBuilder.makeExactLiteral(BigDecimal.TWO)
+    );
+
+    final DruidRexExecutor rexy = new DruidRexExecutor(
+        createPlannerContext(QueryContext.of(QueryContextParameters.PLANNER_STRATEGY, plannerStrategy))
+    );
+    final List<RexNode> reduced = new ArrayList<>();
+    rexy.reduce(rexBuilder, ImmutableList.of(call), reduced);
+    Assertions.assertEquals(ImmutableList.of(call), reduced);
   }
 
   @Test
@@ -561,6 +575,20 @@ public class DruidRexExecutorTest extends InitializedNullHandlingTest
             RowSignature.builder().build(),
             reduced.get(0)
         )
+    );
+  }
+
+  private static PlannerContext createPlannerContext(final QueryContext queryContext)
+  {
+    return PlannerContext.create(
+        PLANNER_TOOLBOX,
+        "SELECT 1", // The actual query isn't important for this test
+        null, /* Don't need a SQL node */
+        null, /* Don't need an engine */
+        null, /* Don't need an authentication result */
+        Collections.emptySet(),
+        queryContext,
+        null
     );
   }
 }
