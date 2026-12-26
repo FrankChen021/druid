@@ -46,11 +46,16 @@ public interface LogicalStage
    * Real row signature this stage will return.
    *
    * This might have been reordered and may have additional technical columns.
+   * The type of an array or a sketch can differ from the SQL type.
+   * For example, ARRAY_AGG over a FLOAT column is a FLOAT ARRAY in SQL, but Druid returns an ARRAY&lt;DOUBLE&gt;.
    */
   RowSignature getRowSignature();
 
   /**
    * Logical row signature this node supposed to be producing.
+   *
+   * It has the SQL types. A stage that combines several inputs, such as a join, must use these types,
+   * because the real types of its inputs can differ.
    */
   RowSignature getLogicalRowSignature();
 
