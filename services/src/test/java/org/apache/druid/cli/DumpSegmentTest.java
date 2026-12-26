@@ -28,6 +28,8 @@ import com.google.inject.name.Names;
 import org.apache.druid.collections.bitmap.BitmapFactory;
 import org.apache.druid.collections.bitmap.ImmutableBitmap;
 import org.apache.druid.collections.bitmap.RoaringBitmapFactory;
+import org.apache.druid.data.input.InputRow;
+import org.apache.druid.data.input.MapBasedInputRow;
 import org.apache.druid.data.input.ResourceInputSource;
 import org.apache.druid.data.input.impl.DimensionsSpec;
 import org.apache.druid.data.input.impl.TimestampSpec;
@@ -50,6 +52,7 @@ import org.apache.druid.query.QueryRunnerFactory;
 import org.apache.druid.query.QueryRunnerFactoryConglomerate;
 import org.apache.druid.query.context.QueryContextParameter;
 import org.apache.druid.query.expression.TestExprMacroTable;
+import org.apache.druid.segment.AutoTypeColumnSchema;
 import org.apache.druid.segment.DefaultColumnFormatConfig;
 import org.apache.druid.segment.IndexBuilder;
 import org.apache.druid.segment.IndexIO;
@@ -77,6 +80,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 public class DumpSegmentTest extends InitializedNullHandlingTest
 {
@@ -261,6 +265,51 @@ public class DumpSegmentTest extends InitializedNullHandlingTest
         "{\"bitmapSerdeFactory\":{\"type\":\"roaring\"},\"nest\":{\"$.x\":{\"types\":[\"LONG\"],\"dictionary\":[{\"localId\":0,\"globalId\":0,\"value\":null,\"rows\":[4]},{\"localId\":1,\"globalId\":3,\"value\":\"100\",\"rows\":[3]},{\"localId\":2,\"globalId\":4,\"value\":\"200\",\"rows\":[0,2]},{\"localId\":3,\"globalId\":5,\"value\":\"400\",\"rows\":[1]}],\"column\":[{\"row\":0,\"raw\":{\"x\":200,\"y\":2.2},\"fieldId\":2,\"fieldValue\":\"200\"},{\"row\":1,\"raw\":{\"x\":400,\"y\":1.1,\"z\":\"a\"},\"fieldId\":3,\"fieldValue\":\"400\"},{\"row\":2,\"raw\":{\"x\":200,\"z\":\"b\"},\"fieldId\":2,\"fieldValue\":\"200\"},{\"row\":3,\"raw\":{\"x\":100,\"y\":1.1,\"z\":\"a\"},\"fieldId\":1,\"fieldValue\":\"100\"},{\"row\":4,\"raw\":{\"y\":3.3,\"z\":\"b\"},\"fieldId\":0,\"fieldValue\":null}]}}}",
         output
     );
+  }
+
+  /**
+   * An array of only strings is stored in the field of the array, not in the fields of its elements.
+   * The dump shows only what is stored in the field of the element.
+   */
+  @Test
+  public void testDumpNestedColumnPathOfArrayElement() throws Exception
+  {
+    final Injector injector = Mockito.mock(Injector.class);
+    final ObjectMapper mapper = TestHelper.makeJsonMapper();
+    mapper.registerModules(BuiltInTypesModule.getJacksonModulesList());
+    Mockito.when(injector.getInstance(Key.get(ObjectMapper.class, Json.class))).thenReturn(mapper);
+
+    final QueryableIndex queryableIndex = closer.register(
+        IndexBuilder.create()
+                    .tmpDir(tempFolder.newFolder())
+                    .schema(
+                        IncrementalIndexSchema.builder()
+                                              .withDimensionsSpec(
+                                                  new DimensionsSpec(List.of(AutoTypeColumnSchema.of("nest")))
+                                              )
+                                              .withRollup(false)
+                                              .build()
+                    )
+                    .rows(
+                        List.of(
+                            makeNestedRow(0, List.of("y", "z")),
+                            makeNestedRow(1, List.of("x", Map.of("c", 1)))
+                        )
+                    )
+                    .buildMMappedIndex()
+    );
+
+    final File outputFile = tempFolder.newFile();
+    DumpSegment.runDumpNestedColumnPath(injector, outputFile.getPath(), queryableIndex, "nest", "$.a[0]");
+    Assertions.assertEquals(
+        "{\"bitmapSerdeFactory\":{\"type\":\"roaring\"},\"nest\":{\"$.a[0]\":{\"types\":[\"STRING\"],\"dictionary\":[{\"localId\":0,\"globalId\":0,\"value\":null,\"rows\":[0]},{\"localId\":1,\"globalId\":1,\"value\":\"x\",\"rows\":[1]}],\"column\":[{\"row\":0,\"raw\":{\"a\":[\"y\",\"z\"]},\"fieldId\":0,\"fieldValue\":null},{\"row\":1,\"raw\":{\"a\":[\"x\",{\"c\":1}]},\"fieldId\":1,\"fieldValue\":\"x\"}]}}}",
+        StringUtils.fromUtf8(Files.readAllBytes(outputFile.toPath()))
+    );
+  }
+
+  private static InputRow makeNestedRow(long timestamp, List<?> array)
+  {
+    return new MapBasedInputRow(timestamp, List.of("nest"), Map.of("nest", Map.of("a", array)));
   }
 
   @Test

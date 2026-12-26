@@ -600,17 +600,15 @@ public class DumpSegment extends GuiceRunnable
                 Preconditions.checkArgument(column instanceof CompressedNestedDataComplexColumn);
                 final CompressedNestedDataComplexColumn nestedDataColumn = (CompressedNestedDataComplexColumn) column;
                 final List<NestedPathPart> pathParts = NestedPathFinder.parseJsonPath(path);
-                final ColumnIndexSupplier indexSupplier = nestedDataColumn.getColumnIndexSupplier(pathParts);
-
                 final ColumnHolder nestedPathColumnHolder = nestedDataColumn.getColumnHolder(pathParts);
+                final ColumnIndexSupplier indexSupplier = nestedPathColumnHolder.getIndexSupplier();
                 final NestedFieldDictionaryEncodedColumn<?> nestedPathColumn =
                     (NestedFieldDictionaryEncodedColumn<?>) nestedPathColumnHolder.getColumn();
                 final FixedIndexed<Integer> nestedPathDictionary = nestedPathColumn.getDictionary();
 
                 SimpleAscendingOffset offset = new SimpleAscendingOffset(index.getNumRows());
                 final ColumnValueSelector rawSelector = nestedDataColumn.makeColumnValueSelector(offset);
-                final DimensionSelector fieldSelector =
-                    nestedDataColumn.makeDimensionSelector(pathParts, null, null, offset);
+                final DimensionSelector fieldSelector = nestedPathColumn.makeDimensionSelector(offset, null);
                 if (indexSupplier == null) {
                   jg.writeNullField(path);
                 } else {
