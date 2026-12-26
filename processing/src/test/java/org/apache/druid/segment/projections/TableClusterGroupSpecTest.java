@@ -323,7 +323,7 @@ class TableClusterGroupSpecTest
         null
     );
     EqualsVerifier.forClass(TableClusterGroupSpec.class)
-                  .withIgnoredFields("summary", "numRows", "bundleName")
+                  .withIgnoredFields("summary", "bundleName")
                   .withPrefabValues(ClusteredValueGroupsBaseTableSchema.class, redSummary, blueSummary)
                   .suppress(Warning.NONFINAL_FIELDS)
                   .usingGetClass()

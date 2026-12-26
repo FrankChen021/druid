@@ -168,14 +168,15 @@ public class TableClusterGroupSpec
       return false;
     }
     TableClusterGroupSpec that = (TableClusterGroupSpec) o;
-    // Specs are only compared within a single segment context, where segment-local IDs uniquely identify a tuple.
-    return Objects.equals(clusteringValueIds, that.clusteringValueIds);
+    // ProjectionMetadata interns the enclosing schema across segments,
+    // so groups with the same clustering values but different row counts must not be equal.
+    return numRows == that.numRows && Objects.equals(clusteringValueIds, that.clusteringValueIds);
   }
 
   @Override
   public int hashCode()
   {
-    return Objects.hashCode(clusteringValueIds);
+    return Objects.hash(clusteringValueIds, numRows);
   }
 
   @Override
