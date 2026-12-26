@@ -143,6 +143,11 @@ class IndexMergerV10ClusteredTest extends InitializedNullHandlingTest
     return out;
   }
 
+  private static List<Integer> getGroupRowCounts(QueryableIndex index)
+  {
+    return index.getClusterGroupSchemas().stream().map(TableClusterGroupSpec::getNumRows).toList();
+  }
+
   private static InputRow tagsRow(long ts, String tenant, Object tags)
   {
     return new MapBasedInputRow(ts, List.of("tenant", "tags"), Map.of("ts", ts, "tenant", tenant, "tags", tags));
@@ -716,6 +721,53 @@ class IndexMergerV10ClusteredTest extends InitializedNullHandlingTest
         ),
         scanTenantRegion(mergedIndex)
     );
+  }
+
+  @Test
+  void testMergeClusteredSegmentsWithSameClusteringValuesAddsUpRowCounts() throws Exception
+  {
+    // Like the persisted parts of a segment that is published: the inputs stay loaded during the merge,
+    // and the merged segment has the same tenants as each of them.
+    final QueryableIndex segment1 = buildSegment(
+        "same-tenants-input-1",
+        List.of(
+            row(T0, "acme", "us-east-1"),
+            row(T0 + 1, "globex", "eu-west-1")
+        )
+    );
+    final QueryableIndex segment2 = buildSegment(
+        "same-tenants-input-2",
+        List.of(
+            row(T0 + 2, "acme", "us-west-1"),
+            row(T0 + 3, "acme", "us-west-2"),
+            row(T0 + 4, "globex", "eu-west-2")
+        )
+    );
+
+    final IndexBuilder builderForMerger = IndexBuilder.create().useV10();
+    final IndexIO indexIO = builderForMerger.getIndexIO();
+    final IndexMergerV10 merger = new IndexMergerV10(
+        TestHelper.makeJsonMapper(),
+        indexIO,
+        OffHeapMemorySegmentWriteOutMediumFactory.instance()
+    );
+
+    final File mergedDir = new File(tempDir, "merged-same-tenants");
+    merger.mergeQueryableIndex(
+        List.of(segment1, segment2),
+        false,
+        new AggregatorFactory[0],
+        mergedDir,
+        IndexSpec.getDefault(),
+        OffHeapMemorySegmentWriteOutMediumFactory.instance(),
+        -1
+    );
+    final QueryableIndex mergedIndex = indexIO.loadIndex(mergedDir);
+
+    Assertions.assertEquals(List.of(1, 1), getGroupRowCounts(segment1));
+    Assertions.assertEquals(List.of(2, 1), getGroupRowCounts(segment2));
+    Assertions.assertEquals(List.of(3, 2), getGroupRowCounts(mergedIndex));
+    Assertions.assertEquals(5, mergedIndex.getNumRows());
   }
 
   @Test
