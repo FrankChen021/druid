@@ -23,6 +23,8 @@ import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableSet;
+import org.apache.druid.metadata.DefaultPasswordProvider;
+import org.apache.druid.metadata.PasswordProvider;
 
 import java.security.KeyStore;
 import java.util.Arrays;
@@ -50,7 +52,7 @@ public class InfluxdbEmitterConfig
   @JsonProperty
   private final String trustStoreType;
   @JsonProperty
-  private final String trustStorePassword;
+  private final PasswordProvider trustStorePassword;
   @JsonProperty
   private final String databaseName;
   @JsonProperty
@@ -62,25 +64,61 @@ public class InfluxdbEmitterConfig
   @JsonProperty
   private final String influxdbUserName;
   @JsonProperty
-  private final String influxdbPassword;
+  private final PasswordProvider influxdbPassword;
   @JsonProperty
   private final ImmutableSet<String> dimensionWhitelist;
 
 
-  @JsonCreator
   public InfluxdbEmitterConfig(
+      String hostname,
+      Integer port,
+      String protocol,
+      String trustStorePath,
+      String trustStoreType,
+      String trustStorePassword,
+      String databaseName,
+      Integer maxQueueSize,
+      Integer flushPeriod,
+      Integer flushDelay,
+      String influxdbUserName,
+      String influxdbPassword,
+      Set<String> dimensionWhitelist
+  )
+  {
+    this(
+        hostname,
+        port,
+        protocol,
+        trustStorePath,
+        trustStoreType,
+        trustStorePassword == null ? null : new DefaultPasswordProvider(trustStorePassword),
+        databaseName,
+        maxQueueSize,
+        flushPeriod,
+        flushDelay,
+        influxdbUserName,
+        influxdbPassword == null ? null : new DefaultPasswordProvider(influxdbPassword),
+        dimensionWhitelist
+    );
+  }
+
+  /**
+   * Reads the configuration, whose passwords may be given by any {@link PasswordProvider}.
+   */
+  @JsonCreator
+  private InfluxdbEmitterConfig(
       @JsonProperty("hostname") String hostname,
       @JsonProperty("port") Integer port,
       @JsonProperty("protocol") String protocol,
       @JsonProperty("trustStorePath") String trustStorePath,
       @JsonProperty("trustStoreType") String trustStoreType,
-      @JsonProperty("trustStorePassword") String trustStorePassword,
+      @JsonProperty("trustStorePassword") PasswordProvider trustStorePassword,
       @JsonProperty("databaseName") String databaseName,
       @JsonProperty("maxQueueSize") Integer maxQueueSize,
       @JsonProperty("flushPeriod") Integer flushPeriod,
       @JsonProperty("flushDelay") Integer flushDelay,
       @JsonProperty("influxdbUserName") String influxdbUserName,
-      @JsonProperty("influxdbPassword") String influxdbPassword,
+      @JsonProperty("influxdbPassword") PasswordProvider influxdbPassword,
       @JsonProperty("dimensionWhitelist") Set<String> dimensionWhitelist
   )
   {
@@ -132,7 +170,7 @@ public class InfluxdbEmitterConfig
     if (!getInfluxdbUserName().equals(that.getInfluxdbUserName())) {
       return false;
     }
-    if (!getInfluxdbPassword().equals(that.getInfluxdbPassword())) {
+    if (!influxdbPassword.equals(that.influxdbPassword)) {
       return false;
     }
     if (!getDimensionWhitelist().equals(that.getDimensionWhitelist())) {
@@ -147,7 +185,7 @@ public class InfluxdbEmitterConfig
     if (!getTrustStoreType().equals(that.getTrustStoreType())) {
       return false;
     }
-    if (getTrustStorePassword() != null ? !getTrustStorePassword().equals(that.getTrustStorePassword()) : that.getTrustStorePassword() != null) {
+    if (!Objects.equals(trustStorePassword, that.trustStorePassword)) {
       return false;
     }
     return true;
@@ -195,7 +233,7 @@ public class InfluxdbEmitterConfig
   @JsonProperty
   public String getTrustStorePassword()
   {
-    return trustStorePassword;
+    return trustStorePassword == null ? null : trustStorePassword.getPassword();
   }
 
   @JsonProperty
@@ -231,7 +269,7 @@ public class InfluxdbEmitterConfig
   @JsonProperty
   public String getInfluxdbPassword()
   {
-    return influxdbPassword;
+    return influxdbPassword == null ? null : influxdbPassword.getPassword();
   }
 
   @JsonProperty

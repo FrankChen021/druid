@@ -35,6 +35,7 @@ import org.apache.druid.rpc.indexing.OverlordClient;
 import org.apache.druid.server.security.AuthConfig;
 import org.apache.druid.server.security.AuthenticationResult;
 import org.apache.druid.server.security.AuthorizerMapper;
+import org.apache.druid.server.system.table.ConfigurationTableDescriptor;
 import org.apache.druid.server.system.table.SegmentsTableDescriptor;
 import org.apache.druid.server.system.table.ServerSegmentsTableDescriptor;
 import org.apache.druid.sql.calcite.planner.PlannerConfig;
@@ -132,6 +133,7 @@ public class SystemSchemaProvider implements SchemaProvider
     allTableNames.add(SystemSchema.SUPERVISOR_TABLE);
     allTableNames.add(SystemServerPropertiesTable.TABLE_NAME);
     allTableNames.add(SystemQueryContextParametersTable.TABLE_NAME);
+    allTableNames.add(ConfigurationTableDescriptor.TABLE_NAME);
 
     if (plannerConfig.isEnableSysQueriesTable()) {
       allTableNames.add(SystemSchema.QUERIES_TABLE);

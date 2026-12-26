@@ -22,9 +22,12 @@ package org.apache.druid.emitter.ambari.metrics;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.google.common.base.Preconditions;
+import org.apache.druid.metadata.DefaultPasswordProvider;
+import org.apache.druid.metadata.PasswordProvider;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
 public class AmbariMetricsEmitterConfig
@@ -50,7 +53,7 @@ public class AmbariMetricsEmitterConfig
   private final String trustStoreType;
 
   @JsonProperty
-  private final String trustStorePassword;
+  private final PasswordProvider trustStorePassword;
 
   @JsonProperty
   private final int batchSize;
@@ -74,14 +77,50 @@ public class AmbariMetricsEmitterConfig
   @JsonProperty
   private final long waitForEventTime;
 
-  @JsonCreator
   public AmbariMetricsEmitterConfig(
+      String hostname,
+      Integer port,
+      String protocol,
+      String trustStorePath,
+      String trustStoreType,
+      String trustStorePassword,
+      Integer batchSize,
+      Long flushPeriod,
+      Integer maxQueueSize,
+      DruidToTimelineMetricConverter druidToTimelineEventConverter,
+      List<String> alertEmitters,
+      Long emitWaitTime,
+      Long waitForEventTime
+  )
+  {
+    this(
+        hostname,
+        port,
+        protocol,
+        trustStorePath,
+        trustStoreType,
+        trustStorePassword == null ? null : new DefaultPasswordProvider(trustStorePassword),
+        batchSize,
+        flushPeriod,
+        maxQueueSize,
+        druidToTimelineEventConverter,
+        alertEmitters,
+        emitWaitTime,
+        waitForEventTime
+    );
+  }
+
+  /**
+   * Reads the configuration, whose trust store password may be given by any {@link PasswordProvider}.
+   */
+  @JsonCreator
+  private AmbariMetricsEmitterConfig(
       @JsonProperty("hostname") String hostname,
       @JsonProperty("port") Integer port,
       @JsonProperty("protocol") String protocol,
       @JsonProperty("trustStorePath") String trustStorePath,
       @JsonProperty("trustStoreType") String trustStoreType,
-      @JsonProperty("trustStorePassword") String trustStorePassword,
+      @JsonProperty("trustStorePassword") PasswordProvider trustStorePassword,
       @JsonProperty("batchSize") Integer batchSize,
       @JsonProperty("flushPeriod") Long flushPeriod,
       @JsonProperty("maxQueueSize") Integer maxQueueSize,
@@ -142,7 +181,7 @@ public class AmbariMetricsEmitterConfig
   @JsonProperty
   public String getTrustStorePassword()
   {
-    return trustStorePassword;
+    return trustStorePassword == null ? null : trustStorePassword.getPassword();
   }
 
   @JsonProperty
@@ -229,9 +268,7 @@ public class AmbariMetricsEmitterConfig
     if (trustStoreType != null ? !trustStoreType.equals(that.trustStoreType) : that.trustStoreType != null) {
       return false;
     }
-    if (trustStorePassword != null
-        ? !trustStorePassword.equals(that.trustStorePassword)
-        : that.trustStorePassword != null) {
+    if (!Objects.equals(getTrustStorePassword(), that.getTrustStorePassword())) {
       return false;
     }
     if (!druidToTimelineEventConverter.equals(that.druidToTimelineEventConverter)) {
@@ -249,7 +286,7 @@ public class AmbariMetricsEmitterConfig
     result = 31 * result + protocol.hashCode();
     result = 31 * result + (trustStorePath != null ? trustStorePath.hashCode() : 0);
     result = 31 * result + (trustStoreType != null ? trustStoreType.hashCode() : 0);
-    result = 31 * result + (trustStorePassword != null ? trustStorePassword.hashCode() : 0);
+    result = 31 * result + Objects.hashCode(getTrustStorePassword());
     result = 31 * result + batchSize;
     result = 31 * result + (int) (flushPeriod ^ (flushPeriod >>> 32));
     result = 31 * result + maxQueueSize;

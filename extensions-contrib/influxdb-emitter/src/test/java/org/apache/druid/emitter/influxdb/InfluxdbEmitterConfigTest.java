@@ -24,6 +24,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableSet;
 import nl.jqno.equalsverifier.EqualsVerifier;
 import org.apache.druid.jackson.DefaultObjectMapper;
+import org.apache.druid.metadata.DefaultPasswordProvider;
+import org.apache.druid.metadata.PasswordProvider;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -291,6 +293,10 @@ public class InfluxdbEmitterConfigTest
         com.google.common.collect.ImmutableSet.class,
         com.google.common.collect.ImmutableSet.of("a"),
         com.google.common.collect.ImmutableSet.of("b")
+    ).withPrefabValues(
+        PasswordProvider.class,
+        new DefaultPasswordProvider("a"),
+        new DefaultPasswordProvider("b")
     ).usingGetClass().verify();
   }
 

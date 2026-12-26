@@ -35,8 +35,10 @@ public class BasicHTTPEscalator implements Escalator
 {
   private static final Logger LOG = new Logger(BasicHTTPEscalator.class);
 
+  @JsonProperty
   private final String internalClientUsername;
   private final PasswordProvider internalClientPassword;
+  @JsonProperty
   private final String authorizerName;
 
   @JsonCreator
