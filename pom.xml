@@ -87,7 +87,7 @@
         <avatica.version>1.30.0</avatica.version>
         <avro.version>1.12.2</avro.version>
         <parquet.version>1.18.2</parquet.version>
-        <tsfile.version>2.5.0</tsfile.version>
+        <tsfile.version>2.5.1</tsfile.version>
         <bytebuddy.version>1.18.17</bytebuddy.version>
         <!--
             The base calcite parser was copied into the project; when updating Calcite run dev/upgrade-calcite-parser to adopt upstream changes
@@ -141,10 +141,10 @@
         <httpcore5.version>5.5.1</httpcore5.version>
         <okhttp.version>5.5.1</okhttp.version>
         <kubernetes.client.version>25.0.0-legacy</kubernetes.client.version>
-        <zookeeper.version>3.9.7</zookeeper.version>
+        <zookeeper.version>3.10.0</zookeeper.version>
         <checkerframework.version>4.5.0</checkerframework.version>
         <com.google.apis.compute.version>v1-rev20230606-2.0.0</com.google.apis.compute.version>
-        <com.google.cloud.libraries-bom.version>26.95.0</com.google.cloud.libraries-bom.version>
+        <com.google.cloud.libraries-bom.version>26.96.0</com.google.cloud.libraries-bom.version>
         <jdk.strong.encapsulation.argLine>
             <!-- Strong encapsulation parameters -->
             <!-- When updating this list, update all four locations: -->
@@ -733,12 +733,12 @@
             <dependency>
                 <groupId>org.mozilla</groupId>
                 <artifactId>rhino</artifactId>
-                <version>1.9.2</version>
+                <version>1.9.3</version>
             </dependency>
             <dependency>
                 <groupId>org.mozilla</groupId>
                 <artifactId>rhino-engine</artifactId>
-                <version>1.9.2</version>
+                <version>1.9.3</version>
             </dependency>
             <dependency>
                 <groupId>org.apache.commons</groupId>
@@ -1080,7 +1080,7 @@
             <dependency>
                 <groupId>at.yawk.lz4</groupId>
                 <artifactId>lz4-java</artifactId>
-                <version>1.15.0</version>
+                <version>1.16.0</version>
             </dependency>
             <dependency>
                 <groupId>org.xerial.snappy</groupId>
@@ -1996,7 +1996,7 @@
             <plugin>
                 <groupId>io.github.git-commit-id</groupId>
                 <artifactId>git-commit-id-maven-plugin</artifactId>
-                <version>10.0.2</version>
+                <version>10.1.0</version>
                 <executions>
                     <execution>
                         <goals>
@@ -2134,7 +2134,7 @@
               <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-surefire-plugin</artifactId>
-                    <version>3.6.1</version>
+                    <version>3.7.0</version>
                     <configuration>
                         <!-- locale settings must be set on the command line before startup -->
                         <!-- set default options -->
