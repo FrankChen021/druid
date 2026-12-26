@@ -19,6 +19,7 @@
 
 package org.apache.druid.msq.dart.controller.sql;
 
+import com.google.common.base.Supplier;
 import org.apache.druid.msq.exec.QueryKitBasedMSQPlanner;
 import org.apache.druid.msq.exec.ResultsContext;
 import org.apache.druid.msq.indexing.LegacyMSQSpec;
@@ -61,7 +62,7 @@ class PrePlannedDartQueryMaker implements QueryMaker, QueryMaker.FromDruidLogica
   }
 
   @Override
-  public QueryResponse<Object[]> runQuery(DruidLogicalNode rootRel)
+  public Supplier<QueryResponse<Object[]>> planQuery(DruidLogicalNode rootRel)
   {
     if (!plannerContext.getAuthorizationResult().allowAccessWithNoRestriction()) {
       throw new ForbiddenException(plannerContext.getAuthorizationResult().getErrorMessage());
@@ -85,8 +86,7 @@ class PrePlannedDartQueryMaker implements QueryMaker, QueryMaker.FromDruidLogica
     ResultsContext resultsContext = MSQTaskQueryMaker.makeSimpleResultContext(
         querySpec.getQueryDef(), rootRel.getRowType(), dartQueryMaker.fieldMapping, plannerContext
     );
-    QueryResponse<Object[]> response = dartQueryMaker.runQueryDefMSQSpec(querySpec, context, resultsContext);
-    return response;
+    return () -> dartQueryMaker.runQueryDefMSQSpec(querySpec, context, resultsContext);
   }
 
   @Override

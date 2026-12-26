@@ -64,6 +64,7 @@ import org.apache.druid.msq.test.MSQTestOverlordServiceClient;
 import org.apache.druid.query.DefaultQueryConfig;
 import org.apache.druid.query.DruidMetrics;
 import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.QueryContexts;
 import org.apache.druid.query.context.QueryContextConfig;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.policy.NoopPolicyEnforcer;
@@ -536,6 +537,50 @@ public class DartSqlResourceTest extends MSQTestBase
     Assertions.assertNull(sqlResource.doPost(sqlQuery, httpServletRequest));
     Assertions.assertEquals(Response.Status.OK.getStatusCode(), asyncResponse.getStatus());
     Assertions.assertEquals("[[2]]\n", StringUtils.fromUtf8(asyncResponse.baos.toByteArray()));
+  }
+
+  /**
+   * Test that EXPLAIN returns nothing but the plan, and doesn't start a controller.
+   */
+  @Test
+  public void test_doPost_regularUser_explain_decoupled()
+  {
+    final MockAsyncContext asyncContext = new MockAsyncContext();
+    final MockHttpServletResponse asyncResponse = new MockHttpServletResponse();
+    asyncContext.response = asyncResponse;
+
+    Mockito.when(httpServletRequest.getAttribute(AuthConfig.DRUID_AUTHENTICATION_RESULT))
+           .thenReturn(makeAuthenticationResult(REGULAR_USER_NAME));
+    Mockito.when(httpServletRequest.startAsync())
+           .thenReturn(asyncContext);
+
+    final SqlQuery sqlQuery = new SqlQuery(
+        "EXPLAIN PLAN FOR SELECT dim1 FROM foo",
+        ResultFormat.ARRAY,
+        true,
+        true,
+        true,
+        QueryContext.ofMap(
+            QueryContextParameters.ENGINE,
+            DartSqlEngine.NAME,
+            QueryContextParameters.PLANNER_STRATEGY,
+            QueryContexts.PlannerStrategy.DECOUPLED
+        ),
+        Collections.emptyList()
+    );
+
+    Assertions.assertNull(sqlResource.doPost(sqlQuery, httpServletRequest));
+    Assertions.assertEquals(Response.Status.OK.getStatusCode(), asyncResponse.getStatus());
+    Assertions.assertEquals(
+        "[[\"PLAN\",\"RESOURCES\",\"ATTRIBUTES\"],"
+        + "[\"STRING\",\"STRING\",\"STRING\"],"
+        + "[\"VARCHAR\",\"VARCHAR\",\"VARCHAR\"],"
+        + "[\"DruidProject(dim1=[$1], druid=[logical])\\n  DruidTableScan(table=[[druid, foo]], druid=[logical])\\n\","
+        + "\"[{\\\"name\\\":\\\"foo\\\",\\\"type\\\":\\\"DATASOURCE\\\"}]\","
+        + "\"{\\\"statementType\\\":\\\"SELECT\\\"}\"]]\n",
+        StringUtils.fromUtf8(asyncResponse.baos.toByteArray())
+    );
+    Assertions.assertEquals(1, controllerRegistered.getCount(), "EXPLAIN must not start a controller");
   }
 
   @Test
