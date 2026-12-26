@@ -38,6 +38,15 @@ public class GroupByTestColumnSelectorFactory implements ColumnSelectorFactory
     this.row.set(row);
   }
 
+  /**
+   * Returns the row that was last set by the calling thread.
+   */
+  @Nullable
+  public Row getRow()
+  {
+    return row.get();
+  }
+
   @Override
   public DimensionSelector makeDimensionSelector(DimensionSpec dimensionSpec)
   {
