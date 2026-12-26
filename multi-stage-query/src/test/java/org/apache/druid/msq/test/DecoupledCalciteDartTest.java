@@ -75,7 +75,11 @@ public class DecoupledCalciteDartTest extends CalciteDartTest
   @Test
   public void testRestrictedByColumnNamedLikeVirtualColumn()
   {
-    final String sql = "SELECT CONCAT(dim1, '-', cnt) FROM foo WHERE m1 >= 5";
+    final String sql =
+        """
+            SELECT CONCAT(dim1, '-', cnt)
+            FROM foo
+            WHERE m1 >= 5""";
     final Policy policy = RowFilterPolicy.from(NullFilter.forColumn("v0"));
     final PlannerFactory plannerFactory =
         queryFramework().plannerFixture(new PlannerConfig(), new AuthConfig()).plannerFactory();

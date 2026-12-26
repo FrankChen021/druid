@@ -110,10 +110,13 @@ public abstract class DecoupledDartCalciteJoinQueryTest extends CalciteJoinQuery
   public void testJoinOnRestrictedBroadcast(Map<String, Object> queryContext)
   {
     final String sql =
-        "SELECT druid.restrictedBroadcastDatasource_m1_is_6.dim4, COUNT(*)\n"
-        + "FROM druid.numfoo\n"
-        + "INNER JOIN druid.restrictedBroadcastDatasource_m1_is_6 ON numfoo.dim4 = restrictedBroadcastDatasource_m1_is_6.dim4\n"
-        + "GROUP BY 1 ORDER BY 2 LIMIT 4";
+        """
+            SELECT druid.restrictedBroadcastDatasource_m1_is_6.dim4, COUNT(*)
+            FROM druid.numfoo
+            INNER JOIN druid.restrictedBroadcastDatasource_m1_is_6 ON numfoo.dim4 = restrictedBroadcastDatasource_m1_is_6.dim4
+            GROUP BY 1
+            ORDER BY 2
+            LIMIT 4""";
     testBuilder()
         .queryContext(queryContext)
         .authResult(CalciteTests.SUPER_USER_AUTH_RESULT)

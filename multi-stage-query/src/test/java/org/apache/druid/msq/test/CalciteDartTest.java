@@ -152,7 +152,9 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   public void testRestrictedAllColumns()
   {
     testRestricted(
-        "SELECT * FROM restrictedDatasource_m1_is_6",
+        """
+            SELECT *
+            FROM restrictedDatasource_m1_is_6""",
         ImmutableList.of(
             new Object[]{timestamp("2001-01-03"), "abc", null, null, 1L, 6.0f, 6.0, "\"AQAAAQAAAAEkAQ==\""}
         ),
@@ -171,7 +173,10 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   public void testRestrictedFilter()
   {
     testRestricted(
-        "SELECT dim1 FROM restrictedDatasource_m1_is_6 WHERE m1 >= 5",
+        """
+            SELECT dim1
+            FROM restrictedDatasource_m1_is_6
+            WHERE m1 >= 5""",
         ImmutableList.of(new Object[]{"abc"}),
         ImmutableList.of(new Object[]{"def"}, new Object[]{"abc"})
     );
@@ -181,7 +186,10 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   public void testRestrictedVirtualColumn()
   {
     testRestricted(
-        "SELECT CONCAT(dim1, '-', cnt) FROM restrictedDatasource_m1_is_6 WHERE m1 + 1 >= 6",
+        """
+            SELECT CONCAT(dim1, '-', cnt)
+            FROM restrictedDatasource_m1_is_6
+            WHERE m1 + 1 >= 6""",
         ImmutableList.of(new Object[]{"abc-1"}),
         ImmutableList.of(new Object[]{"def-1"}, new Object[]{"abc-1"})
     );
@@ -191,7 +199,10 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   public void testRestrictedGroupBy()
   {
     testRestricted(
-        "SELECT dim2, COUNT(*), SUM(m1) FROM restrictedDatasource_m1_is_6 GROUP BY dim2",
+        """
+            SELECT dim2, COUNT(*), SUM(m1)
+            FROM restrictedDatasource_m1_is_6
+            GROUP BY dim2""",
         ImmutableList.of(new Object[]{null, 1L, 6.0}),
         ImmutableList.of(
             new Object[]{null, 2L, 8.0},
@@ -206,7 +217,9 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   public void testRestrictedMinMaxTime()
   {
     testRestricted(
-        "SELECT MIN(__time), MAX(__time) FROM restrictedDatasource_m1_is_6",
+        """
+            SELECT MIN(__time), MAX(__time)
+            FROM restrictedDatasource_m1_is_6""",
         ImmutableList.of(new Object[]{timestamp("2001-01-03"), timestamp("2001-01-03")}),
         ImmutableList.of(new Object[]{timestamp("2000-01-01"), timestamp("2001-01-03")})
     );
@@ -216,7 +229,11 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   public void testRestrictedSortAndLimit()
   {
     testRestricted(
-        "SELECT dim1 FROM restrictedDatasource_m1_is_6 ORDER BY m1 LIMIT 2",
+        """
+            SELECT dim1
+            FROM restrictedDatasource_m1_is_6
+            ORDER BY m1
+            LIMIT 2""",
         ImmutableList.of(new Object[]{"abc"}),
         ImmutableList.of(new Object[]{""}, new Object[]{"10.1"})
     );
@@ -226,7 +243,9 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   public void testRestrictedUnnest()
   {
     testRestricted(
-        "SELECT m1, u.x FROM restrictedDatasource_m1_is_6, UNNEST(ARRAY[dim1]) AS u(x)",
+        """
+            SELECT m1, u.x
+            FROM restrictedDatasource_m1_is_6, UNNEST(ARRAY[dim1]) AS u(x)""",
         ImmutableList.of(new Object[]{6.0f, "abc"}),
         ImmutableList.of(
             new Object[]{1.0f, ""},
@@ -243,8 +262,10 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   public void testRestrictedSubquery()
   {
     testRestricted(
-        "SELECT dim1 FROM restrictedDatasource_m1_is_6\n"
-        + "WHERE m1 = (SELECT MIN(m1) FROM restrictedDatasource_m1_is_6)",
+        """
+            SELECT dim1
+            FROM restrictedDatasource_m1_is_6
+            WHERE m1 = (SELECT MIN(m1) FROM restrictedDatasource_m1_is_6)""",
         ImmutableList.of(new Object[]{"abc"}),
         ImmutableList.of(new Object[]{""})
     );
@@ -254,7 +275,10 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   public void testRestrictedGlobalTable()
   {
     testRestricted(
-        "SELECT dim4, COUNT(*) FROM restrictedBroadcastDatasource_m1_is_6 GROUP BY dim4",
+        """
+            SELECT dim4, COUNT(*)
+            FROM restrictedBroadcastDatasource_m1_is_6
+            GROUP BY dim4""",
         ImmutableList.of(new Object[]{"b", 1L}),
         ImmutableList.of(new Object[]{"a", 3L}, new Object[]{"b", 3L})
     );
@@ -266,7 +290,11 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   {
     testRestrictedJoin(
         joinAlgorithm,
-        "SELECT r.dim1, foo.dim1 FROM restrictedDatasource_m1_is_6 r LEFT JOIN foo ON r.dim1 = foo.dim2 ORDER BY 1",
+        """
+            SELECT r.dim1, foo.dim1
+            FROM restrictedDatasource_m1_is_6 r
+            LEFT JOIN foo ON r.dim1 = foo.dim2
+            ORDER BY 1""",
         ImmutableList.of(new Object[]{"abc", "def"}),
         ImmutableList.of(
             new Object[]{"", "2"},
@@ -285,7 +313,11 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   {
     testRestrictedJoin(
         joinAlgorithm,
-        "SELECT foo.dim1, r.dim1 FROM foo LEFT JOIN restrictedDatasource_m1_is_6 r ON foo.dim2 = r.dim1 ORDER BY 1",
+        """
+            SELECT foo.dim1, r.dim1
+            FROM foo
+            LEFT JOIN restrictedDatasource_m1_is_6 r ON foo.dim2 = r.dim1
+            ORDER BY 1""",
         ImmutableList.of(
             new Object[]{"", null},
             new Object[]{"1", null},
@@ -311,10 +343,12 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   {
     testRestrictedJoin(
         joinAlgorithm,
-        "SELECT l.dim1, r.dim1\n"
-        + "FROM restrictedDatasource_m1_is_6 l INNER JOIN restrictedDatasource_m1_is_6 r ON l.cnt = r.cnt\n"
-        + "WHERE l.m1 >= 5 AND r.m1 >= 5\n"
-        + "ORDER BY 1, 2",
+        """
+            SELECT l.dim1, r.dim1
+            FROM restrictedDatasource_m1_is_6 l
+            INNER JOIN restrictedDatasource_m1_is_6 r ON l.cnt = r.cnt
+            WHERE l.m1 >= 5 AND r.m1 >= 5
+            ORDER BY 1, 2""",
         ImmutableList.of(new Object[]{"abc", "abc"}),
         ImmutableList.of(
             new Object[]{"abc", "abc"},
@@ -330,9 +364,11 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   {
     testRestrictedJoin(
         JoinAlgorithm.SORT_MERGE,
-        "SELECT r.dim4, COUNT(*)\n"
-        + "FROM numfoo INNER JOIN restrictedBroadcastDatasource_m1_is_6 r ON numfoo.dim4 = r.dim4\n"
-        + "GROUP BY r.dim4",
+        """
+            SELECT r.dim4, COUNT(*)
+            FROM numfoo
+            INNER JOIN restrictedBroadcastDatasource_m1_is_6 r ON numfoo.dim4 = r.dim4
+            GROUP BY r.dim4""",
         ImmutableList.of(new Object[]{"b", 3L}),
         ImmutableList.of(new Object[]{"a", 9L}, new Object[]{"b", 9L})
     );
