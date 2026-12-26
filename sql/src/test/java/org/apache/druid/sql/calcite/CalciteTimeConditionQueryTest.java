@@ -185,7 +185,6 @@ public class CalciteTimeConditionQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported(Modes.DD_UNION)
   @Test
   public void testUnionDataSource()
   {

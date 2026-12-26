@@ -28,6 +28,7 @@ import org.apache.druid.msq.logical.stages.LogicalStage;
 import org.apache.druid.msq.logical.stages.OffsetLimitStage;
 import org.apache.druid.msq.logical.stages.ReadStage;
 import org.apache.druid.msq.logical.stages.SortStage;
+import org.apache.druid.msq.logical.stages.UnionStage;
 import org.apache.druid.msq.logical.stages.UnnestStage;
 import org.apache.druid.query.groupby.orderby.OrderByColumnSpec;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
@@ -36,6 +37,7 @@ import org.apache.druid.sql.calcite.rel.DruidQuery;
 import org.apache.druid.sql.calcite.rel.logical.DruidJoin;
 import org.apache.druid.sql.calcite.rel.logical.DruidLogicalNode;
 import org.apache.druid.sql.calcite.rel.logical.DruidSort;
+import org.apache.druid.sql.calcite.rel.logical.DruidUnion;
 import org.apache.druid.sql.calcite.rule.logical.DruidUnnest;
 
 import java.util.ArrayList;
@@ -112,6 +114,9 @@ public class DruidLogicalToQueryDefinitionTranslator
   {
     if (stack.getNode() instanceof DruidJoin) {
       return JoinStage.buildJoinStage(inputStages, stack);
+    }
+    if (stack.getNode() instanceof DruidUnion) {
+      return UnionStage.buildUnionStage(inputStages, stack);
     }
     return null;
   }
