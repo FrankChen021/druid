@@ -167,7 +167,8 @@ public class CalciteWindowOrderQueryTest extends BaseCalciteQueryTest
   }
 
   /**
-   * The native engine can only read segments in the order of __time, so it has to sort the rows of the window function.
+   * While the native engine reads segments, it can return the rows in the order of __time.
+   * But for the rows of a window function, it needs a sort.
    */
   @Test
   public void testOrderByTime()
@@ -323,7 +324,7 @@ public class CalciteWindowOrderQueryTest extends BaseCalciteQueryTest
   }
 
   /**
-   * Other engines only check the rows, see {@link QueryTestBuilder#verifyNativeQueries}.
+   * The native query is only checked on the native engine, see {@link QueryTestBuilder#verifyNativeQueries}.
    */
   private void assertRowsAndNativeQuery(
       final String sql,
