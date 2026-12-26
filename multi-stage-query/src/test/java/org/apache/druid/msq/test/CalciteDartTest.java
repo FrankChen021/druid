@@ -342,7 +342,13 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   public void testTableAppend()
   {
     testBuilder()
-        .sql("SELECT dim1, dim4, dbl1 FROM TABLE(APPEND('foo', 'numfoo')) WHERE dim1 IN ('2', 'abc') ORDER BY 2, 1")
+        .sql(
+            """
+                SELECT dim1, dim4, dbl1
+                FROM TABLE(APPEND('foo', 'numfoo'))
+                WHERE dim1 IN ('2', 'abc')
+                ORDER BY 2, 1"""
+        )
         .expectedResults(
             ImmutableList.of(
                 new Object[]{"2", null, null},
@@ -358,7 +364,12 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   public void testTableAppendGroupBy()
   {
     testBuilder()
-        .sql("SELECT dim4, COUNT(*), SUM(m1) FROM TABLE(APPEND('foo', 'numfoo', 'foo')) GROUP BY dim4")
+        .sql(
+            """
+                SELECT dim4, COUNT(*), SUM(m1)
+                FROM TABLE(APPEND('foo', 'numfoo', 'foo'))
+                GROUP BY dim4"""
+        )
         .expectedResults(
             ImmutableList.of(
                 new Object[]{null, 12L, 42.0},
@@ -376,10 +387,12 @@ public class CalciteDartTest extends BaseCalciteQueryTest
     testBuilder()
         .queryContext(QueryContext.ofMap(QueryContextParameters.SQL_JOIN_ALGORITHM, joinAlgorithm))
         .sql(
-            "SELECT l.dim1, l.dim4, r.dim4\n"
-            + "FROM TABLE(APPEND('foo', 'numfoo')) l INNER JOIN TABLE(APPEND('foo', 'numfoo')) r ON l.dim1 = r.dim1\n"
-            + "WHERE l.m1 = 6\n"
-            + "ORDER BY 2, 3"
+            """
+                SELECT l.dim1, l.dim4, r.dim4
+                FROM TABLE(APPEND('foo', 'numfoo')) l
+                INNER JOIN TABLE(APPEND('foo', 'numfoo')) r ON l.dim1 = r.dim1
+                WHERE l.m1 = 6
+                ORDER BY 2, 3"""
         )
         .expectedResults(
             ImmutableList.of(
@@ -402,10 +415,12 @@ public class CalciteDartTest extends BaseCalciteQueryTest
     testBuilder()
         .queryContext(QueryContext.ofMap(QueryContextParameters.SQL_TIME_CONDITION, "2001/2002"))
         .sql(
-            "SELECT r.dim1, COUNT(*)\n"
-            + "FROM foo INNER JOIN TABLE(APPEND('broadcast', 'numfoo')) r ON foo.cnt = r.cnt\n"
-            + "WHERE foo.dim1 = 'abc'\n"
-            + "GROUP BY r.dim1"
+            """
+                SELECT r.dim1, COUNT(*)
+                FROM foo
+                INNER JOIN TABLE(APPEND('broadcast', 'numfoo')) r ON foo.cnt = r.cnt
+                WHERE foo.dim1 = 'abc'
+                GROUP BY r.dim1"""
         )
         .expectedResults(
             ImmutableList.of(
@@ -421,7 +436,11 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   public void testTableAppendWithRestrictedTable()
   {
     testRestricted(
-        "SELECT dim4, m1 FROM TABLE(APPEND('numfoo', 'restrictedDatasource_m1_is_6', 'numfoo')) WHERE m1 >= 5 ORDER BY 2, 1",
+        """
+            SELECT dim4, m1
+            FROM TABLE(APPEND('numfoo', 'restrictedDatasource_m1_is_6', 'numfoo'))
+            WHERE m1 >= 5
+            ORDER BY 2, 1""",
         ImmutableList.of(
             new Object[]{"b", 5.0f},
             new Object[]{"b", 5.0f},
