@@ -120,10 +120,7 @@ public class UnnestInputCleanupRule extends RelRule<UnnestInputCleanupRule.Confi
     // this could happen in case the pulled out expression referenced
     // not-anymore referenced input columns beneath oldProject
     List<RexNode> projectFields = new ArrayList<>(builder.fields());
-    int hideCount = newProjects.size() - oldProject.getProjects().size();
-    for (int i = 0; i < hideCount; i++) {
-      projectFields.remove(unnest.getRowType().getFieldCount() - 2);
-    }
+    projectFields.subList(oldProject.getProjects().size(), newProjects.size()).clear();
 
     projectFields.set(
         inputIndex,
