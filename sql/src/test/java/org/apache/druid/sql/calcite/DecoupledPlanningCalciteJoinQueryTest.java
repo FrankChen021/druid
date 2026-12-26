@@ -19,7 +19,9 @@
 
 package org.apache.druid.sql.calcite;
 
+import com.google.common.collect.ImmutableList;
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -40,6 +42,31 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
   protected QueryTestBuilder testBuilder()
   {
     return decoupledExtension.testBuilder();
+  }
+
+  @Test
+  public void testFilterOnRightTableOfFirstLeftJoin()
+  {
+    // The filter turns the first LEFT JOIN into an INNER JOIN.
+    // Otherwise, the join couldn't check the condition on "a" only.
+    testBuilder()
+        .sql(
+            """
+                SELECT a.m1, b.m1, c.m1
+                FROM foo a
+                LEFT JOIN foo b ON a.dim1 = b.dim1 AND a.m1 > 2
+                LEFT JOIN foo c ON UPPER(b.dim2) = c.dim1
+                WHERE b.m1 IS NOT NULL"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{3.0f, 3.0f, 1.0f},
+                new Object[]{4.0f, 4.0f, null},
+                new Object[]{5.0f, 5.0f, null},
+                new Object[]{6.0f, 6.0f, null}
+            )
+        )
+        .run();
   }
 
   @MethodSource("provideQueryContexts")

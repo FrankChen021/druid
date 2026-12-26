@@ -302,8 +302,13 @@ public class CalciteRulesManager
     builder.addRuleInstance(FilterCorrelateRule.Config.DEFAULT.toRule());
     builder.addRuleInstance(filterProjectTransposeRule(plannerContext));
     builder.addRuleInstance(JoinExtractFilterRule.Config.DEFAULT.toRule());
-    builder.addRuleInstance(FilterIntoJoinRuleConfig.DEFAULT.withPredicate(DruidJoinRule::isSupportedPredicate).toRule());
-    builder.addRuleInstance(filterProjectTransposeRule(plannerContext));
+    // Run these two rules together, because a filter may have to pass several joins with projections between them.
+    builder.addRuleCollection(
+        ImmutableList.of(
+            FilterIntoJoinRuleConfig.DEFAULT.withPredicate(DruidJoinRule::isSupportedPredicate).toRule(),
+            filterProjectTransposeRule(plannerContext)
+        )
+    );
     builder.addRuleInstance(new LogicalUnnestRule());
     builder.addRuleInstance(new UnnestInputCleanupRule());
     builder.addRuleInstance(projectMergeRule(plannerContext));
