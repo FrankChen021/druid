@@ -34,7 +34,7 @@ import java.util.SortedMap;
 /**
  * Basic serializer implementation for the {@link NestedCommonFormatColumn} family of columns. The
  * {@link org.apache.druid.segment.AutoTypeColumnIndexer} catalogs the types and fields present in the data it processes
- * using a {@link StructuredDataProcessor}. When persisting and merging segments, the
+ * using a {@link NestedPathNode} for each path. When persisting and merging segments, the
  * {@link org.apache.druid.segment.AutoTypeColumnMerger} will choose the most appropriate serializer based on the data
  * which was processed as follows:
  *

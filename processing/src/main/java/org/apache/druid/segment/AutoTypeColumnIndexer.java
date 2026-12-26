@@ -19,6 +19,7 @@
 
 package org.apache.druid.segment;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.primitives.Doubles;
 import org.apache.druid.collections.bitmap.BitmapFactory;
 import org.apache.druid.collections.bitmap.MutableBitmap;
@@ -44,14 +45,13 @@ import org.apache.druid.segment.nested.FieldTypeInfo;
 import org.apache.druid.segment.nested.NestedCommonFormatColumn;
 import org.apache.druid.segment.nested.NestedCommonFormatColumnFormatSpec;
 import org.apache.druid.segment.nested.NestedPathFinder;
-import org.apache.druid.segment.nested.NestedPathPart;
+import org.apache.druid.segment.nested.NestedPathNode;
 import org.apache.druid.segment.nested.SortedValueDictionary;
 import org.apache.druid.segment.nested.StructuredData;
 import org.apache.druid.segment.nested.StructuredDataProcessor;
 import org.apache.druid.segment.nested.ValueDictionary;
 
 import javax.annotation.Nullable;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -62,12 +62,19 @@ import java.util.TreeMap;
 public class AutoTypeColumnIndexer implements DimensionIndexer<StructuredData, StructuredData, StructuredData>
 {
   /**
+   * If there are more paths than this in {@link #rootPath}, they are dropped, and it is filled again with the next rows.
+   * Objects can have different keys in each row, like ids, and the estimated size of a row doesn't include its paths.
+   */
+  @VisibleForTesting
+  static final int MAX_PATHS = 10_000;
+
+  /**
    * have we seen any null values?
    */
   protected volatile boolean hasNulls = false;
   /**
    * Have we seen any objects? Empty objects in particular are sneaky, they don't have any nested paths, so we also
-   * broadly track if we have processed any objects {@link StructuredDataProcessor.ProcessResults#hasObjects()}
+   * broadly track if we have processed any objects
    */
   protected volatile boolean hasNestedData = false;
   protected volatile boolean isConstant = true;
@@ -88,48 +95,16 @@ public class AutoTypeColumnIndexer implements DimensionIndexer<StructuredData, S
 
   private final NestedCommonFormatColumnFormatSpec columnFormatSpec;
 
-
-  protected final StructuredDataProcessor indexerProcessor = new StructuredDataProcessor()
-  {
-    @Override
-    public ProcessedValue<?> processField(ArrayList<NestedPathPart> fieldPath, @Nullable Object fieldValue)
-    {
-      // null value is always added to the global dictionary as id 0, so we can ignore them here
-      if (fieldValue != null) {
-        final String fieldName = NestedPathFinder.toNormalizedJsonPath(fieldPath);
-        ExprEval<?> eval = ExprEval.bestEffortOf(fieldValue);
-        FieldIndexer fieldIndexer = fieldIndexers.get(fieldName);
-        if (fieldIndexer == null) {
-          estimatedFieldKeySize += StructuredDataProcessor.estimateStringSize(fieldName);
-          fieldIndexer = new FieldIndexer(globalDictionary);
-          fieldIndexers.put(fieldName, fieldIndexer);
-        }
-        return fieldIndexer.processValue(eval);
-      }
-      return ProcessedValue.NULL_LITERAL;
-    }
-
-    @Nullable
-    @Override
-    public ProcessedValue<?> processArrayField(
-        ArrayList<NestedPathPart> fieldPath,
-        @Nullable List<?> array
-    )
-    {
-      final ExprEval<?> eval = ExprEval.bestEffortArray(array);
-      if (eval.type().isPrimitiveArray()) {
-        final String fieldName = NestedPathFinder.toNormalizedJsonPath(fieldPath);
-        FieldIndexer fieldIndexer = fieldIndexers.get(fieldName);
-        if (fieldIndexer == null) {
-          estimatedFieldKeySize += StructuredDataProcessor.estimateStringSize(fieldName);
-          fieldIndexer = new FieldIndexer(globalDictionary);
-          fieldIndexers.put(fieldName, fieldIndexer);
-        }
-        return fieldIndexer.processValue(eval);
-      }
-      return null;
-    }
-  };
+  /**
+   * The paths that were found, which are only kept to find their {@link FieldIndexer} faster.
+   */
+  private IndexedPath rootPath = new IndexedPath(NestedPathFinder.JSON_PATH_ROOT);
+  @VisibleForTesting
+  int numPaths = 0;
+  /**
+   * Whether {@link #processValue} has found an object in the current row.
+   */
+  private boolean foundObject = false;
 
   public AutoTypeColumnIndexer(String name, @Nullable ColumnType castToType, NestedCommonFormatColumnFormatSpec columnFormatSpec)
   {
@@ -180,14 +155,7 @@ public class AutoTypeColumnIndexer implements DimensionIndexer<StructuredData, S
       throw new ParseException(eval.asString(), invalidCast, "Cannot coerce column [%s] input to requested type [%s]", columnName, castToType);
     }
 
-    FieldIndexer fieldIndexer = fieldIndexers.get(NestedPathFinder.JSON_PATH_ROOT);
-    if (fieldIndexer == null) {
-      estimatedFieldKeySize += StructuredDataProcessor.estimateStringSize(NestedPathFinder.JSON_PATH_ROOT);
-      fieldIndexer = new FieldIndexer(globalDictionary);
-      fieldIndexers.put(NestedPathFinder.JSON_PATH_ROOT, fieldIndexer);
-    }
-    StructuredDataProcessor.ProcessedValue<?> rootValue = fieldIndexer.processValue(eval);
-    long effectiveSizeBytes = rootValue.getSize();
+    long effectiveSizeBytes = getFieldIndexer(rootPath).processValue(eval);
     // then, we add the delta of size change to the global dictionaries to account for any new space added by the
     // 'raw' data
     effectiveSizeBytes += (globalDictionary.sizeInBytes() - oldDictSizeInBytes);
@@ -196,9 +164,9 @@ public class AutoTypeColumnIndexer implements DimensionIndexer<StructuredData, S
   }
 
   /**
-   * Process potentially nested data using {@link #indexerProcessor}, a {@link StructuredDataProcessor} which visits
-   * all children to catalog values into the {@link #globalDictionary}, building {@link FieldIndexer} along the way
-   * for each primitive or array primitive value encountered.
+   * Process potentially nested data using {@link #processValue},
+   * which visits all children to catalog values into the {@link #globalDictionary},
+   * building {@link FieldIndexer} along the way for each primitive or array primitive value encountered.
    */
   private EncodedKeyComponent<StructuredData> processAuto(@Nullable Object dimValues)
   {
@@ -213,19 +181,76 @@ public class AutoTypeColumnIndexer implements DimensionIndexer<StructuredData, S
     } else {
       data = new StructuredData(dimValues);
     }
-    final StructuredDataProcessor.ProcessResults info = indexerProcessor.processFields(
-        data == null ? null : data.getValue()
-    );
-    if (info.hasObjects()) {
+    if (numPaths > MAX_PATHS) {
+      rootPath = new IndexedPath(NestedPathFinder.JSON_PATH_ROOT);
+      numPaths = 0;
+    }
+    foundObject = false;
+    // 'raw' data is currently preserved 'as-is', and not replaced with object references to the global dictionaries
+    long effectiveSizeBytes = processValue(rootPath, data == null ? null : data.getValue());
+    if (foundObject) {
       hasNestedData = true;
     }
-    // 'raw' data is currently preserved 'as-is', and not replaced with object references to the global dictionaries
-    long effectiveSizeBytes = info.getEstimatedSize();
     // then, we add the delta of size change to the global dictionaries to account for any new space added by the
     // 'raw' data
     effectiveSizeBytes += (globalDictionary.sizeInBytes() - oldDictSizeInBytes);
     effectiveSizeBytes += (estimatedFieldKeySize - oldFieldKeySize);
     return new EncodedKeyComponent<>(data, effectiveSizeBytes);
+  }
+
+  /**
+   * Adds the value at the given path, or the values below it, to the {@link FieldIndexer} of their paths.
+   *
+   * @return a rough estimation of the size of the value, without what is new in the {@link #globalDictionary}
+   */
+  private int processValue(IndexedPath path, @Nullable Object rawValue)
+  {
+    final Object value = StructuredData.unwrap(rawValue);
+    if (value instanceof Map) {
+      foundObject = true;
+      // just guessing a size for a Map as some constant, it might be bigger than this...
+      int size = 16;
+      for (Map.Entry<String, ?> entry : ((Map<String, ?>) value).entrySet()) {
+        // it could not be persisted, so don't accept the row
+        final String name = Objects.requireNonNull(entry.getKey(), "name of field must not be null");
+        size += StructuredDataProcessor.estimateStringSize(name);
+        if (entry.getValue() != null) {
+          size += processValue(path.getField(name), entry.getValue());
+        }
+      }
+      return size;
+    }
+    if (value instanceof List || value instanceof Object[]) {
+      // start with object reference, is probably a bit bigger than this...
+      int size = 8;
+      final List<?> array = value instanceof List ? (List<?>) value : Arrays.asList((Object[]) value);
+      final ExprEval<?> eval = ExprEval.bestEffortArray(array);
+      if (eval.type().isPrimitiveArray()) {
+        return size + getFieldIndexer(path).processValue(eval);
+      }
+      for (int i = 0; i < array.size(); i++) {
+        final Object element = array.get(i);
+        if (element != null) {
+          size += processValue(path.getElement(i), element);
+        }
+      }
+      return size;
+    }
+    // null value is always added to the global dictionary as id 0, so we can ignore them here
+    return value == null ? 0 : getFieldIndexer(path).processValue(ExprEval.bestEffortOf(value));
+  }
+
+  private FieldIndexer getFieldIndexer(IndexedPath path)
+  {
+    if (path.fieldIndexer == null) {
+      path.fieldIndexer = fieldIndexers.get(path.getPath());
+      if (path.fieldIndexer == null) {
+        estimatedFieldKeySize += StructuredDataProcessor.estimateStringSize(path.getPath());
+        path.fieldIndexer = new FieldIndexer(globalDictionary);
+        fieldIndexers.put(path.getPath(), path.fieldIndexer);
+      }
+    }
+    return path.fieldIndexer;
   }
 
   @Override
@@ -676,6 +701,27 @@ public class AutoTypeColumnIndexer implements DimensionIndexer<StructuredData, S
     };
   }
 
+  private class IndexedPath extends NestedPathNode<IndexedPath>
+  {
+    /**
+     * Null if all values at this path were null, or objects, or arrays that are not arrays of primitives.
+     */
+    @Nullable
+    private FieldIndexer fieldIndexer = null;
+
+    private IndexedPath(String path)
+    {
+      super(path);
+    }
+
+    @Override
+    protected IndexedPath makeNode(String path)
+    {
+      numPaths++;
+      return new IndexedPath(path);
+    }
+  }
+
   static class FieldIndexer
   {
     private final ValueDictionary valueDictionary;
@@ -687,19 +733,19 @@ public class AutoTypeColumnIndexer implements DimensionIndexer<StructuredData, S
       this.typeSet = new FieldTypeInfo.MutableTypeSet();
     }
 
-    private StructuredDataProcessor.ProcessedValue<?> processValue(ExprEval<?> eval)
+    /**
+     * Returns the estimated size of the value.
+     */
+    int processValue(ExprEval<?> eval)
     {
       final ExpressionType columnType = eval.type();
-      int sizeEstimate;
       switch (columnType.getType()) {
         case LONG:
           typeSet.add(ColumnType.LONG);
-          sizeEstimate = valueDictionary.addLongValue(eval.asLong());
-          return new StructuredDataProcessor.ProcessedValue<>(eval.asLong(), sizeEstimate);
+          return valueDictionary.addLongValue(eval.asLong());
         case DOUBLE:
           typeSet.add(ColumnType.DOUBLE);
-          sizeEstimate = valueDictionary.addDoubleValue(eval.asDouble());
-          return new StructuredDataProcessor.ProcessedValue<>(eval.asDouble(), sizeEstimate);
+          return valueDictionary.addDoubleValue(eval.asDouble());
         case ARRAY:
           // sanity check, this should never happen
           if (columnType.getElementType() == null) {
@@ -716,12 +762,10 @@ public class AutoTypeColumnIndexer implements DimensionIndexer<StructuredData, S
             switch (columnType.getElementType().getType()) {
               case LONG:
                 typeSet.add(ColumnType.LONG_ARRAY);
-                sizeEstimate = valueDictionary.addLongArray(theArray);
-                return new StructuredDataProcessor.ProcessedValue<>(theArray, sizeEstimate);
+                return valueDictionary.addLongArray(theArray);
               case DOUBLE:
                 typeSet.add(ColumnType.DOUBLE_ARRAY);
-                sizeEstimate = valueDictionary.addDoubleArray(theArray);
-                return new StructuredDataProcessor.ProcessedValue<>(theArray, sizeEstimate);
+                return valueDictionary.addDoubleArray(theArray);
               case STRING:
                 // empty arrays and arrays with all nulls are detected as string arrays, but don't count them as part of
                 // the type set yet, we'll handle that later when serializing
@@ -730,17 +774,14 @@ public class AutoTypeColumnIndexer implements DimensionIndexer<StructuredData, S
                 } else {
                   typeSet.add(ColumnType.STRING_ARRAY);
                 }
-                sizeEstimate = valueDictionary.addStringArray(theArray);
-                return new StructuredDataProcessor.ProcessedValue<>(theArray, sizeEstimate);
+                return valueDictionary.addStringArray(theArray);
               default:
                 throw new IAE("Unhandled type: %s", columnType);
             }
           }
         case STRING:
           typeSet.add(ColumnType.STRING);
-          final String asString = eval.asString();
-          sizeEstimate = valueDictionary.addStringValue(asString);
-          return new StructuredDataProcessor.ProcessedValue<>(asString, sizeEstimate);
+          return valueDictionary.addStringValue(eval.asString());
         default:
           throw new IAE("Unhandled type: %s", columnType);
       }

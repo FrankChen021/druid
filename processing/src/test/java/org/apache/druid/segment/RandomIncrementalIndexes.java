@@ -51,6 +51,7 @@ import org.apache.druid.segment.data.RoaringBitmapSerdeFactory;
 import org.apache.druid.segment.incremental.IncrementalIndex;
 import org.apache.druid.segment.incremental.IncrementalIndexSchema;
 import org.apache.druid.segment.incremental.OnheapIncrementalIndex;
+import org.apache.druid.segment.nested.RandomNestedData;
 import org.joda.time.DateTime;
 
 import java.util.ArrayList;
@@ -86,6 +87,7 @@ class RandomIncrementalIndexes
 
   private final boolean sortByTime;
   private final boolean fewDistinctRows;
+  private final Random nestedDataRandom;
 
   RandomIncrementalIndexes(long seed)
   {
@@ -93,6 +95,7 @@ class RandomIncrementalIndexes
     BuiltInTypesModule.registerHandlersAndSerde();
     // The first value of a Random is almost the same for all small seeds.
     random = new Random(new Random(seed).nextLong());
+    nestedDataRandom = new Random(seed);
     rollup = random.nextBoolean();
     sortByTime = random.nextInt(4) > 0;
     useProjection = random.nextInt(3) == 0;
@@ -291,6 +294,7 @@ class RandomIncrementalIndexes
     json.put("mixed", random.nextBoolean() ? random.nextInt(cardinality) + 0.5 : "value" + random.nextInt(3));
     json.put("object", Collections.singletonMap("long", nullOr(5, random.nextLong(cardinality))));
     json.put("objects", List.of(Collections.singletonMap("a", random.nextLong(cardinality)), Collections.emptyMap()));
+    json.put("random", new RandomNestedData(nestedDataRandom, cardinality).makeValue(2));
     json.keySet().removeIf(key -> random.nextInt(4) == 0);
     return json;
   }

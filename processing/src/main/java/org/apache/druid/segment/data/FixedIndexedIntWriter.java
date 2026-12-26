@@ -39,6 +39,7 @@ import java.nio.channels.WritableByteChannel;
 public final class FixedIndexedIntWriter implements Serializer
 {
   private static final int PAGE_SIZE = 4096;
+  private static final boolean IS_BIG_ENDIAN = ByteOrder.nativeOrder() == ByteOrder.BIG_ENDIAN;
   private final SegmentWriteOutMedium segmentWriteOutMedium;
   private final ByteBuffer scratch;
   private int numWritten;
@@ -68,10 +69,8 @@ public final class FixedIndexedIntWriter implements Serializer
 
   public void write(int objectToWrite) throws IOException
   {
-    scratch.clear();
-    scratch.putInt(objectToWrite);
-    scratch.flip();
-    Channels.writeFully(valuesOut, scratch);
+    // writeInt is big endian
+    valuesOut.writeInt(IS_BIG_ENDIAN ? objectToWrite : Integer.reverseBytes(objectToWrite));
     numWritten++;
   }
 
