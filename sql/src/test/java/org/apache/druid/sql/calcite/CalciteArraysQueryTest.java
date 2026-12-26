@@ -84,6 +84,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
 /**
  * Tests for array functions and array types
  */
@@ -7027,6 +7029,105 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
             new Object[]{"a", "xa", "xa"}
         )
     );
+  }
+
+  @Test
+  public void testUnnestWithContradictoryFilters()
+  {
+    assumeTrue(testBuilder().isDecoupledMode(), "Only the decoupled planner supports these filters.");
+    // The plan reads no table at all and can be vectorized.
+    skipVectorize();
+
+    testBuilder()
+        .sql(
+            """
+                SELECT m1, d3
+                FROM foo
+                CROSS JOIN UNNEST(MV_TO_ARRAY(dim3)) AS t(d3)
+                WHERE d3 = 'a' AND d3 = 'b'"""
+        )
+        .expectedResults(ImmutableList.of())
+        .run();
+  }
+
+  @Test
+  public void testUnnestOfTableWithContradictoryFilters()
+  {
+    assumeTrue(testBuilder().isDecoupledMode(), "Only the decoupled planner supports this on all engines.");
+    // The plan reads no table at all and can be vectorized.
+    skipVectorize();
+
+    testBuilder()
+        .sql(
+            """
+                SELECT m1, u
+                FROM foo
+                CROSS JOIN UNNEST(ARRAY[dim1, dim2]) AS t(u)
+                WHERE m1 > 5 AND m1 < 3
+                ORDER BY u"""
+        )
+        .expectedResults(ImmutableList.of())
+        .run();
+  }
+
+  @Test
+  public void testWindowOverUnnestWithContradictoryFilters()
+  {
+    // The plan reads no table at all and can be vectorized.
+    skipVectorize();
+
+    testBuilder()
+        .sql(
+            """
+                SELECT d3, ROW_NUMBER() OVER (ORDER BY d3) AS rn
+                FROM foo
+                CROSS JOIN UNNEST(MV_TO_ARRAY(dim3)) AS t(d3)
+                WHERE m1 > 5 AND m1 < 3"""
+        )
+        .expectedResults(ImmutableList.of())
+        .run();
+  }
+
+  @Test
+  public void testUnnestWithImpossibleHaving()
+  {
+    assumeTrue(testBuilder().isDecoupledMode(), "Only the decoupled planner supports this on all engines.");
+    // The plan reads no table at all and can be vectorized.
+    skipVectorize();
+
+    // Each value exists only once in the subquery, so COUNT(*) is always 1.
+    testBuilder()
+        .sql(
+            """
+                SELECT f.d, u
+                FROM (
+                  SELECT dim1 AS d
+                  FROM (SELECT DISTINCT dim1 FROM foo)
+                  GROUP BY dim1
+                  HAVING COUNT(*) > 1
+                ) f
+                CROSS JOIN UNNEST(ARRAY[f.d, 'x']) AS t(u)
+                ORDER BY u"""
+        )
+        .expectedResults(ImmutableList.of())
+        .run();
+  }
+
+  @Test
+  public void testUnnestOfInlineRowWithNullArray()
+  {
+    // The query has no table and can be vectorized.
+    skipVectorize();
+
+    testBuilder()
+        .sql(
+            """
+                SELECT x, TO_JSON_STRING(v)
+                FROM (SELECT 1 AS x, PARSE_JSON('{"a": [1, 2]}') AS j) t
+                CROSS JOIN UNNEST(JSON_QUERY_ARRAY(t.j, '$.missing')) AS u(v)"""
+        )
+        .expectedResults(ImmutableList.of())
+        .run();
   }
 
   @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.UNNEST_VC_USES_PROJECTED_CONSTANT)
