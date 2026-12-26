@@ -19,6 +19,7 @@
 
 package org.apache.druid.sql.calcite.rule;
 
+import org.apache.calcite.rel.core.Aggregate;
 import org.apache.calcite.rel.core.AggregateCall;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexNode;
@@ -47,6 +48,18 @@ public class GroupByRules
   private GroupByRules()
   {
     // No instantiation.
+  }
+
+  /**
+   * Whether an aggregate has a DISTINCT call that Druid can't compute exactly, such as {@code COUNT(DISTINCT x)}.
+   * To get an exact result, it has to be rewritten to nested aggregates, which remove the duplicates by grouping.
+   */
+  public static boolean needsDistinctRewrite(final Aggregate aggregate)
+  {
+    return aggregate.getAggCallList().stream().anyMatch(
+        call -> call.isDistinct()
+                && !call.getAggregation().getClass().isAnnotationPresent(NativelySupportsDistinct.class)
+    );
   }
 
   /**

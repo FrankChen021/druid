@@ -73,6 +73,7 @@ import org.apache.druid.sql.calcite.rule.FilterDecomposeCoalesceRule;
 import org.apache.druid.sql.calcite.rule.FilterDecomposeConcatRule;
 import org.apache.druid.sql.calcite.rule.FilterJoinExcludePushToChildRule;
 import org.apache.druid.sql.calcite.rule.FlattenConcatRule;
+import org.apache.druid.sql.calcite.rule.GroupByRules;
 import org.apache.druid.sql.calcite.rule.InlineValuesSubQueryRule;
 import org.apache.druid.sql.calcite.rule.ProjectAggregatePruneUnusedCallRule;
 import org.apache.druid.sql.calcite.rule.ReverseLookupRule;
@@ -297,7 +298,13 @@ public class CalciteRulesManager
     final HepProgramBuilder builder = HepProgram.builder();
     builder.addMatchOrder(HepMatchOrder.BOTTOM_UP);
     builder.addMatchLimit(CalciteRulesManager.HEP_DEFAULT_MATCH_LIMIT);
-    builder.addRuleCollection(baseRuleSet(plannerContext, false));
+    final List<RelOptRule> baseRules = new ArrayList<>(baseRuleSet(plannerContext, false));
+    baseRules.replaceAll(
+        rule -> rule instanceof AggregateExpandDistinctAggregatesRule expandDistinct
+                ? restrictToUnsupportedDistinct(expandDistinct)
+                : rule
+    );
+    builder.addRuleCollection(baseRules);
     builder.addRuleInstance(CoreRules.UNION_MERGE);
     builder.addRuleInstance(FilterCorrelateRule.Config.DEFAULT.toRule());
     builder.addRuleInstance(filterProjectTransposeRule(plannerContext));
@@ -318,6 +325,25 @@ public class CalciteRulesManager
         new DruidTrimFieldsProgram(),
         Programs.of(cleanupRules.build(), true, DefaultRelMetadataProvider.INSTANCE)
     );
+  }
+
+  /**
+   * Restricts a rule that rewrites DISTINCT calls to aggregates where this is necessary.
+   * <p>
+   * This isn't only faster. The rule removes duplicate arguments, which is wrong for {@code ARRAY_CONCAT_AGG(DISTINCT x)}:
+   * this function returns the distinct elements of all arrays.
+   * The default planner compares the costs of both ways, but the decoupled planner applies each rule that matches.
+   */
+  private static RelOptRule restrictToUnsupportedDistinct(final AggregateExpandDistinctAggregatesRule rule)
+  {
+    return rule.config
+        .withOperandSupplier(
+            b -> b.operand(Aggregate.class)
+                  .predicate(a -> rule.getOperand().matches(a) && GroupByRules.needsDistinctRewrite(a))
+                  .anyInputs()
+        )
+        .as(AggregateExpandDistinctAggregatesRule.Config.class)
+        .toRule();
   }
 
   /**
