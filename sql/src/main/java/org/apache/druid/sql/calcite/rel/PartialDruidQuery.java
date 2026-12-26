@@ -589,7 +589,8 @@ public class PartialDruidQuery
 
     // Constant rows can have several collations, don't use any of them.
     final List<RelCollation> scanCollations = scan.getTraitSet().getTraits(RelCollationTraitDef.INSTANCE);
-    RelCollation collation = scanCollations.size() == 1 ? scanCollations.get(0) : RelCollations.EMPTY;
+    RelCollation collation =
+        scanCollations != null && scanCollations.size() == 1 ? scanCollations.get(0) : RelCollations.EMPTY;
 
     if (window != null) {
       collation = Windowing.computeOutputCollation(window, collation);
