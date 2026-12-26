@@ -550,6 +550,20 @@ public class CoordinatorBasicAuthorizerMetadataStorageUpdater implements BasicAu
   }
 
   @Override
+  public void grantPermissions(String prefix, String roleName, List<ResourceAction> permissions)
+  {
+    Preconditions.checkState(lifecycleLock.awaitStarted(1, TimeUnit.MILLISECONDS));
+    updatePermissionsInternal(prefix, roleName, permissions, true);
+  }
+
+  @Override
+  public void revokePermissions(String prefix, String roleName, List<ResourceAction> permissions)
+  {
+    Preconditions.checkState(lifecycleLock.awaitStarted(1, TimeUnit.MILLISECONDS));
+    updatePermissionsInternal(prefix, roleName, permissions, false);
+  }
+
+  @Override
   @Nullable
   public Map<String, BasicAuthorizerUser> getCachedUserMap(String prefix)
   {
@@ -864,6 +878,31 @@ public class CoordinatorBasicAuthorizerMetadataStorageUpdater implements BasicAu
     throw new ISE("Could not set permissions for role [%s] due to concurrent update contention.", roleName);
   }
 
+  private void updatePermissionsInternal(
+      String prefix,
+      String roleName,
+      List<ResourceAction> permissions,
+      boolean grant
+  )
+  {
+    int attempts = 0;
+    while (attempts < numRetries) {
+      if (updatePermissionsOnce(prefix, roleName, permissions, grant)) {
+        return;
+      } else {
+        attempts++;
+      }
+      try {
+        Thread.sleep(ThreadLocalRandom.current().nextLong(UPDATE_RETRY_DELAY));
+      }
+      catch (InterruptedException ie) {
+        Thread.currentThread().interrupt();
+        throw new RuntimeException(ie);
+      }
+    }
+    throw new ISE("Could not update permissions for role [%s] due to concurrent update contention.", roleName);
+  }
+
   private boolean deleteUserOnce(String prefix, String userName)
   {
     byte[] oldValue = getCurrentUserMapBytes(prefix);
@@ -1135,6 +1174,51 @@ public class CoordinatorBasicAuthorizerMetadataStorageUpdater implements BasicAu
     );
     byte[] newRoleMapValue = BasicAuthUtils.serializeAuthorizerRoleMap(objectMapper, roleMap);
 
+    return tryUpdateRoleMap(prefix, roleMap, oldRoleMapValue, newRoleMapValue);
+  }
+
+  /**
+   * Adds permissions to a role, or removes them from it, starting from the permissions that the role has in the
+   * metadata store, so that a concurrent change to the role makes the update fail and be retried instead of being
+   * lost.
+   */
+  private boolean updatePermissionsOnce(
+      String prefix,
+      String roleName,
+      List<ResourceAction> permissions,
+      boolean grant
+  )
+  {
+    final byte[] oldRoleMapValue = getCurrentRoleMapBytes(prefix);
+    final Map<String, BasicAuthorizerRole> roleMap = BasicAuthUtils.deserializeAuthorizerRoleMap(
+        objectMapper,
+        oldRoleMapValue
+    );
+    final BasicAuthorizerRole role = roleMap.get(roleName);
+    if (role == null) {
+      throw new BasicSecurityDBResourceException("Role [%s] does not exist.", roleName);
+    }
+
+    final List<BasicAuthorizerPermission> changes = BasicAuthorizerPermission.makePermissionList(permissions);
+    final List<BasicAuthorizerPermission> current =
+        role.getPermissions() == null ? Collections.emptyList() : role.getPermissions();
+    final List<BasicAuthorizerPermission> updated = new ArrayList<>(current);
+    if (grant) {
+      for (final BasicAuthorizerPermission permission : changes) {
+        if (!updated.contains(permission)) {
+          updated.add(permission);
+        }
+      }
+    } else {
+      updated.removeAll(changes);
+    }
+    if (updated.equals(current)) {
+      // Nothing to change, such as when a permission that the role already has is granted again
+      return true;
+    }
+
+    roleMap.put(roleName, new BasicAuthorizerRole(roleName, updated));
+    final byte[] newRoleMapValue = BasicAuthUtils.serializeAuthorizerRoleMap(objectMapper, roleMap);
     return tryUpdateRoleMap(prefix, roleMap, oldRoleMapValue, newRoleMapValue);
   }
 

@@ -506,6 +506,101 @@ public class CoordinatorBasicAuthorizerMetadataStorageUpdaterTest
   }
 
   @Test
+  public void testGrantAndRevokePermissions()
+  {
+    updater.createRole(AUTHORIZER_NAME, "druidRole");
+    final ResourceAction readA = new ResourceAction(new Resource("A", ResourceType.DATASOURCE), Action.READ);
+    final ResourceAction writeA = new ResourceAction(new Resource("A", ResourceType.DATASOURCE), Action.WRITE);
+    final ResourceAction readAll = new ResourceAction(new Resource(".*", ResourceType.DATASOURCE), Action.READ);
+
+    // To a role without permissions
+    updater.grantPermissions(AUTHORIZER_NAME, "druidRole", ImmutableList.of(readA));
+    assertPermissions("druidRole", ImmutableList.of(readA));
+
+    // The permissions that the role has are kept, and one that it has is not added again
+    updater.grantPermissions(AUTHORIZER_NAME, "druidRole", ImmutableList.of(readA, writeA, readAll, writeA));
+    assertPermissions("druidRole", ImmutableList.of(readA, writeA, readAll));
+
+    // Granting what the role has changes nothing
+    updater.grantPermissions(AUTHORIZER_NAME, "druidRole", ImmutableList.of(writeA));
+    assertPermissions("druidRole", ImmutableList.of(readA, writeA, readAll));
+
+    // A resource name is not matched as a pattern: revoking READ on .* keeps READ on A
+    updater.revokePermissions(AUTHORIZER_NAME, "druidRole", ImmutableList.of(readAll));
+    assertPermissions("druidRole", ImmutableList.of(readA, writeA));
+
+    // A permission that the role does not have is ignored
+    updater.revokePermissions(AUTHORIZER_NAME, "druidRole", ImmutableList.of(readAll, writeA));
+    assertPermissions("druidRole", ImmutableList.of(readA));
+
+    updater.revokePermissions(AUTHORIZER_NAME, "druidRole", ImmutableList.of(readA));
+    assertPermissions("druidRole", ImmutableList.of());
+
+    // Other roles are not changed
+    final Map<String, BasicAuthorizerRole> roleMap = BasicAuthUtils.deserializeAuthorizerRoleMap(
+        objectMapper,
+        updater.getCurrentRoleMapBytes(AUTHORIZER_NAME)
+    );
+    Assertions.assertEquals(BASE_ROLE_MAP.get(BasicAuthUtils.ADMIN_NAME), roleMap.get(BasicAuthUtils.ADMIN_NAME));
+  }
+
+  @Test
+  public void testGrantAndRevokePermissionsOfNonExistentRole()
+  {
+    final List<ResourceAction> permissions = ImmutableList.of(
+        new ResourceAction(new Resource("A", ResourceType.DATASOURCE), Action.READ)
+    );
+
+    Throwable exception = assertThrows(
+        BasicSecurityDBResourceException.class,
+        () -> updater.grantPermissions(AUTHORIZER_NAME, "druidRole", permissions)
+    );
+    assertTrue(exception.getMessage().contains("Role [druidRole] does not exist."));
+
+    exception = assertThrows(
+        BasicSecurityDBResourceException.class,
+        () -> updater.revokePermissions(AUTHORIZER_NAME, "druidRole", permissions)
+    );
+    assertTrue(exception.getMessage().contains("Role [druidRole] does not exist."));
+  }
+
+  @Test
+  public void testGrantBadPermission()
+  {
+    updater.createRole(AUTHORIZER_NAME, "druidRole");
+
+    final Throwable exception = assertThrows(
+        BasicSecurityDBResourceException.class,
+        () -> updater.grantPermissions(
+            AUTHORIZER_NAME,
+            "druidRole",
+            ImmutableList.of(new ResourceAction(new Resource("??????????", ResourceType.DATASOURCE), Action.WRITE))
+        )
+    );
+    assertTrue(exception.getMessage().contains("does not compile"), exception.getMessage());
+    assertPermissions("druidRole", ImmutableList.of());
+  }
+
+  private void assertPermissions(String roleName, List<ResourceAction> expected)
+  {
+    final Map<String, BasicAuthorizerRole> roleMap = BasicAuthUtils.deserializeAuthorizerRoleMap(
+        objectMapper,
+        updater.getCurrentRoleMapBytes(AUTHORIZER_NAME)
+    );
+    final List<BasicAuthorizerPermission> actual = roleMap.get(roleName).getPermissions();
+    Assertions.assertEquals(
+        BasicAuthorizerPermission.makePermissionList(expected),
+        actual == null ? ImmutableList.of() : actual
+    );
+    // The copy that the Coordinator serves to other services is updated too
+    final List<BasicAuthorizerPermission> cached = updater.getCachedRoleMap(AUTHORIZER_NAME).get(roleName).getPermissions();
+    Assertions.assertEquals(
+        BasicAuthorizerPermission.makePermissionList(expected),
+        cached == null ? ImmutableList.of() : cached
+    );
+  }
+
+  @Test
   public void testAddPermissionToNonExistentRole()
   {
     Throwable exception = assertThrows(BasicSecurityDBResourceException.class, () -> {

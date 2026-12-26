@@ -169,6 +169,18 @@ public class DefaultBasicAuthorizerResourceHandler implements BasicAuthorizerRes
   }
 
   @Override
+  public Response grantRolePermissions(String authorizerName, String roleName, List<ResourceAction> permissions)
+  {
+    return NOT_FOUND_RESPONSE;
+  }
+
+  @Override
+  public Response revokeRolePermissions(String authorizerName, String roleName, List<ResourceAction> permissions)
+  {
+    return NOT_FOUND_RESPONSE;
+  }
+
+  @Override
   public Response getRolePermissions(String authorizerName, String roleName, boolean simplifyPermissions)
   {
     return NOT_FOUND_RESPONSE;

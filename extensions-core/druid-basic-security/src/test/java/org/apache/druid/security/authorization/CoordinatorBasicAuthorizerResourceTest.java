@@ -62,6 +62,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import javax.servlet.http.HttpServletRequest;
 import javax.ws.rs.core.Response;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -662,6 +663,75 @@ public class CoordinatorBasicAuthorizerResourceTest
     Assertions.assertEquals(200, response.getStatus());
     expectedRoleFull = new BasicAuthorizerRoleFull("druidRole", null, null, null);
     Assertions.assertEquals(expectedRoleFull, response.getEntity());
+  }
+
+  @Test
+  public void testGrantAndRevokeRolePermissions()
+  {
+    Response response = resource.createRole(req, AUTHORIZER_NAME, "druidRole");
+    Assertions.assertEquals(200, response.getStatus());
+
+    final ResourceAction readA = new ResourceAction(new Resource("A", ResourceType.DATASOURCE), Action.READ);
+    final ResourceAction writeB = new ResourceAction(new Resource("B", ResourceType.DATASOURCE), Action.WRITE);
+    final ResourceAction writeC = new ResourceAction(new Resource("C", ResourceType.CONFIG), Action.WRITE);
+
+    response = resource.setRolePermissions(req, AUTHORIZER_NAME, "druidRole", ImmutableList.of(readA));
+    Assertions.assertEquals(200, response.getStatus());
+
+    response = resource.grantRolePermissions(req, AUTHORIZER_NAME, "druidRole", ImmutableList.of(writeB, writeC));
+    Assertions.assertEquals(200, response.getStatus());
+    response = resource.getRole(req, AUTHORIZER_NAME, "druidRole", null);
+    Assertions.assertEquals(
+        new BasicAuthorizerRoleFull("druidRole", null, null, ImmutableList.of(readA, writeB, writeC)),
+        response.getEntity()
+    );
+
+    response = resource.revokeRolePermissions(req, AUTHORIZER_NAME, "druidRole", ImmutableList.of(readA, writeC));
+    Assertions.assertEquals(200, response.getStatus());
+    response = resource.getRole(req, AUTHORIZER_NAME, "druidRole", null);
+    Assertions.assertEquals(
+        new BasicAuthorizerRoleFull("druidRole", null, null, ImmutableList.of(writeB)),
+        response.getEntity()
+    );
+
+    response = resource.grantRolePermissions(req, AUTHORIZER_NAME, "wrongRole", ImmutableList.of(readA));
+    Assertions.assertEquals(400, response.getStatus());
+    Assertions.assertEquals(errorMapWithMsg("Role [wrongRole] does not exist."), response.getEntity());
+
+    response = resource.revokeRolePermissions(req, AUTHORIZER_NAME, "wrongRole", ImmutableList.of(readA));
+    Assertions.assertEquals(400, response.getStatus());
+    Assertions.assertEquals(errorMapWithMsg("Role [wrongRole] does not exist."), response.getEntity());
+  }
+
+  @Test
+  public void testGrantAndRevokeRolePermissionsRequireValidPermissions()
+  {
+    resource.createRole(req, AUTHORIZER_NAME, "druidRole");
+    final ResourceAction readA = new ResourceAction(new Resource("A", ResourceType.DATASOURCE), Action.READ);
+    resource.setRolePermissions(req, AUTHORIZER_NAME, "druidRole", ImmutableList.of(readA));
+
+    // Unlike setting the permissions, where no permissions means to clear them
+    Response response = resource.grantRolePermissions(req, AUTHORIZER_NAME, "druidRole", null);
+    Assertions.assertEquals(400, response.getStatus());
+    Assertions.assertEquals(errorMapWithMsg("At least one permission is required."), response.getEntity());
+
+    response = resource.revokeRolePermissions(req, AUTHORIZER_NAME, "druidRole", ImmutableList.of());
+    Assertions.assertEquals(400, response.getStatus());
+    Assertions.assertEquals(errorMapWithMsg("At least one permission is required."), response.getEntity());
+
+    response = resource.grantRolePermissions(
+        req,
+        AUTHORIZER_NAME,
+        "druidRole",
+        Collections.singletonList(new ResourceAction(new Resource("A", ResourceType.DATASOURCE), null))
+    );
+    Assertions.assertEquals(400, response.getStatus());
+
+    response = resource.getRole(req, AUTHORIZER_NAME, "druidRole", null);
+    Assertions.assertEquals(
+        new BasicAuthorizerRoleFull("druidRole", null, null, ImmutableList.of(readA)),
+        response.getEntity()
+    );
   }
 
   @Test

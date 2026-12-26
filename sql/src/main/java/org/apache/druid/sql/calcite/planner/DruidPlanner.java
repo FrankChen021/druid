@@ -37,8 +37,12 @@ import org.apache.druid.server.security.Resource;
 import org.apache.druid.server.security.ResourceAction;
 import org.apache.druid.sql.calcite.parser.DruidSqlAlterTable;
 import org.apache.druid.sql.calcite.parser.DruidSqlCreateTable;
+import org.apache.druid.sql.calcite.parser.DruidSqlGrant;
 import org.apache.druid.sql.calcite.parser.DruidSqlInsert;
 import org.apache.druid.sql.calcite.parser.DruidSqlReplace;
+import org.apache.druid.sql.calcite.parser.DruidSqlSecurityDdl;
+import org.apache.druid.sql.calcite.parser.DruidSqlShowGrants;
+import org.apache.druid.sql.calcite.parser.DruidSqlShowSecurity;
 import org.apache.druid.sql.calcite.run.SqlEngine;
 import org.joda.time.DateTimeZone;
 
@@ -150,6 +154,11 @@ public class DruidPlanner implements Closeable
       query = explain.getExplicandum();
     }
 
+    if (query instanceof DruidSqlShowGrants) {
+      // A shortcut for a query on sys.grants, which is planned, authorized and run in its place
+      query = ((DruidSqlShowGrants) query).toQuery();
+    }
+
     SqlStatementHandler.HandlerContext handlerContext = new HandlerContextImpl();
 
     if (query instanceof DruidSqlCreateTable || query instanceof DruidSqlAlterTable) {
@@ -159,6 +168,34 @@ public class DruidPlanner implements Closeable
         throw InvalidSqlInput.exception("EXPLAIN is not supported for [%s]", query.getKind());
       }
       return createDdlHandler(handlerContext, query);
+    }
+
+    if (query instanceof DruidSqlGrant) {
+      // The grammar does not admit EXPLAIN of GRANT or REVOKE; this guards the case anyway.
+      if (explain != null) {
+        throw InvalidSqlInput.exception("EXPLAIN is not supported for [%s]", ((DruidSqlGrant) query).operationName());
+      }
+      return new GrantHandler(handlerContext, (DruidSqlGrant) query);
+    }
+
+    if (query instanceof DruidSqlShowSecurity) {
+      if (explain != null) {
+        throw InvalidSqlInput.exception(
+            "EXPLAIN is not supported for [%s]",
+            ((DruidSqlShowSecurity) query).operationName()
+        );
+      }
+      return new ShowSecurityHandler(handlerContext, (DruidSqlShowSecurity) query);
+    }
+
+    if (query instanceof DruidSqlSecurityDdl) {
+      if (explain != null) {
+        throw InvalidSqlInput.exception(
+            "EXPLAIN is not supported for [%s]",
+            ((DruidSqlSecurityDdl) query).operationName()
+        );
+      }
+      return new SecurityDdlHandler(handlerContext, (DruidSqlSecurityDdl) query);
     }
 
     if (query.getKind() == SqlKind.INSERT) {
