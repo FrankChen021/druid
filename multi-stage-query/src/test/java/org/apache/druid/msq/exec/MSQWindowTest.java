@@ -2227,7 +2227,12 @@ public class MSQWindowTest extends MSQTestBase
     );
 
     testSelectQuery()
-        .setSql("SELECT m1, SUM(m1) OVER (ORDER BY m1) AS running_total FROM foo GROUP BY m1")
+        .setSql(
+            """
+                SELECT m1, SUM(m1) OVER (ORDER BY m1) AS running_total
+                FROM foo
+                GROUP BY m1"""
+        )
         .setQueryContext(context)
         .setExpectedMSQSpec(
             LegacyMSQSpec.builder()
