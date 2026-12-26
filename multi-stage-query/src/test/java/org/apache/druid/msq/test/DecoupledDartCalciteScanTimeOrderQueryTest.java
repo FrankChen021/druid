@@ -43,4 +43,14 @@ public class DecoupledDartCalciteScanTimeOrderQueryTest extends CalciteScanTimeO
   {
     return decoupledExtension.testBuilder();
   }
+
+  /**
+   * Skips nothing. The tests that call this have a union with an input that is not a table,
+   * which MSQ does not support with the coupled planner.
+   * Here, each input of a union has a stage of its own, so it can be any query.
+   */
+  @Override
+  protected void msqIncompatible()
+  {
+  }
 }
