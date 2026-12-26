@@ -390,6 +390,7 @@ public class VariantColumnSupplierTest extends InitializedNullHandlingTest
     DimensionSelector dimensionSelector =
         expectedLogicalType.isPrimitive() ? column.makeDimensionSelector(offset, null) : null;
     VectorObjectSelector vectorObjectSelector = column.makeVectorObjectSelector(vectorOffset);
+    final VectorObjectSelector vectorArraySelector = column.makeVectorArraySelector(vectorOffset);
     SingleValueDimensionVectorSelector dimensionVectorSelector =
         expectedLogicalType.isPrimitive() ? column.makeSingleValueDimensionVectorSelector(vectorOffset) : null;
 
@@ -416,9 +417,19 @@ public class VariantColumnSupplierTest extends InitializedNullHandlingTest
         fields.get(NestedPathFinder.JSON_PATH_ROOT)
     );
     final ExpressionType expressionType = ExpressionType.fromColumnTypeStrict(expectedLogicalType);
+    Assertions.assertEquals(
+        data.stream().anyMatch(row -> row != null && !(row instanceof List)),
+        column.hasScalars()
+    );
 
     for (int i = 0; i < data.size(); i++) {
       Object row = data.get(i);
+
+      // the array selector has the same arrays, but no other values
+      Assertions.assertArrayEquals(
+          row instanceof List ? (Object[]) vectorObjectSelector.getObjectVector()[0] : null,
+          (Object[]) vectorArraySelector.getObjectVector()[0]
+      );
 
       // in default value mode, even though the input row had an empty string, the selector spits out null, so we want
       // to take the null checking path

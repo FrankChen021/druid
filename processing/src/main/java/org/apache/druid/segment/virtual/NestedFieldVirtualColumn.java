@@ -529,6 +529,17 @@ public class NestedFieldVirtualColumn implements VirtualColumn
         // 2) If no nestedTypeInspector, nestedColumnSelectorFactory then that means this is a nested or array
         //    type that is not exposed as a nested column.
         // Either way, we read and process raw objects.
+        if (!fieldSpec.processFromRaw && isRootArrayElementPathAndArrayColumn(column)) {
+          // strings and numbers have no elements,
+          // but the selector of the column would turn them into arrays with one element
+          final VariantColumn<?> arrayColumn = (VariantColumn<?>) column;
+          final VectorObjectSelector arraySelector = arrayColumn.hasScalars()
+                                                     ? arrayColumn.makeVectorArraySelector(offset)
+                                                     : selectorFactory.makeObjectSelector(fieldSpec.columnName);
+          // same as in capabilities, an element without an expected type is a string
+          final ColumnType castTo = fieldSpec.expectedType == null ? ColumnType.STRING : fieldSpec.expectedType;
+          return new RawFieldVectorObjectSelector(arraySelector, fieldSpec.parts, castTo);
+        }
         return new RawFieldVectorObjectSelector(
             selectorFactory.makeObjectSelector(fieldSpec.columnName),
             fieldSpec.parts,
@@ -630,7 +641,7 @@ public class NestedFieldVirtualColumn implements VirtualColumn
       // array columns can also be handled if the path is a root level array element accessor
       if (isRootArrayElementPathAndArrayColumn(theColumn)) {
         final VariantColumn<?> arrayColumn = (VariantColumn<?>) theColumn;
-        VectorObjectSelector arraySelector = arrayColumn.makeVectorObjectSelector(offset);
+        final VectorObjectSelector arraySelector = arrayColumn.makeVectorArraySelector(offset);
         final int elementNumber = ((NestedPathArrayElement) fieldSpec.parts.get(0)).getIndex();
         if (elementNumber < 0) {
           throw new IAE("Cannot make array element selector, negative array index not supported");
@@ -1400,11 +1411,11 @@ public class NestedFieldVirtualColumn implements VirtualColumn
                 floats[i] = n.floatValue();
                 nulls[i] = false;
               } else {
-                Double d = anArray[elementNumber] instanceof String
-                           ? Doubles.tryParse((String) anArray[elementNumber])
-                           : null;
-                if (d != null) {
-                  floats[i] = d.floatValue();
+                final Number number = anArray[elementNumber] instanceof String
+                                      ? ExprEval.computeNumber((String) anArray[elementNumber])
+                                      : null;
+                if (number != null) {
+                  floats[i] = number.floatValue();
                   nulls[i] = false;
                 } else {
                   nullElement(i);
@@ -1487,11 +1498,11 @@ public class NestedFieldVirtualColumn implements VirtualColumn
                 doubles[i] = n.doubleValue();
                 nulls[i] = false;
               } else {
-                Double d = anArray[elementNumber] instanceof String
-                           ? Doubles.tryParse((String) anArray[elementNumber])
-                           : null;
-                if (d != null) {
-                  doubles[i] = d;
+                final Number number = anArray[elementNumber] instanceof String
+                                      ? ExprEval.computeNumber((String) anArray[elementNumber])
+                                      : null;
+                if (number != null) {
+                  doubles[i] = number.doubleValue();
                   nulls[i] = false;
                 } else {
                   nullElement(i);

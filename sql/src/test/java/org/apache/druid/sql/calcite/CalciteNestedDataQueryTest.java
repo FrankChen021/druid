@@ -2590,6 +2590,60 @@ public abstract class CalciteNestedDataQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
+  /**
+   * Only one row of this column is an array, the others are strings, numbers or null.
+   */
+  @Test
+  public void testGroupByRootVariantWithArraysElement()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  JSON_VALUE(variantWithArrays, '$[0]'),
+                  JSON_VALUE(variantWithArrays, '$[0]' RETURNING BIGINT),
+                  SUM(cnt)
+                FROM druid.all_auto
+                GROUP BY 1, 2"""
+        )
+        .queryContext(QUERY_CONTEXT_NO_STRINGIFY_ARRAY)
+        .expectedQueries(
+            ImmutableList.of(
+                GroupByQuery.builder()
+                            .setDataSource(DATA_SOURCE_ALL)
+                            .setInterval(querySegmentSpec(Filtration.eternity()))
+                            .setGranularity(Granularities.ALL)
+                            .setDimensions(
+                                dimensions(
+                                    new DefaultDimensionSpec("v0", "d0", ColumnType.STRING),
+                                    new DefaultDimensionSpec("v1", "d1", ColumnType.LONG)
+                                )
+                            )
+                            .setVirtualColumns(
+                                new NestedFieldVirtualColumn("variantWithArrays", "$[0]", "v0", ColumnType.STRING),
+                                new NestedFieldVirtualColumn("variantWithArrays", "$[0]", "v1", ColumnType.LONG)
+                            )
+                            .setAggregatorSpecs(aggregators(new LongSumAggregatorFactory("a0", "cnt")))
+                            .setContext(QUERY_CONTEXT_NO_STRINGIFY_ARRAY)
+                            .build()
+            )
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, null, 6L},
+                new Object[]{"51", 51L, 1L}
+            )
+        )
+        .expectedSignature(
+            RowSignature.builder()
+                        .add("EXPR$0", ColumnType.STRING)
+                        .add("EXPR$1", ColumnType.LONG)
+                        .add("EXPR$2", ColumnType.LONG)
+                        .build()
+        )
+        .run();
+  }
+
 
   @Test
   public void testGroupByJsonValues()
