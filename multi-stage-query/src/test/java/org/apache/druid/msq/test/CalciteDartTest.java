@@ -279,6 +279,124 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testSortMergeLeftJoinWithConditionOnRightTable()
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.SQL_JOIN_ALGORITHM, JoinAlgorithm.SORT_MERGE))
+        .sql("SELECT l.dim1, r.dim1, r.dim2 FROM foo l LEFT JOIN foo r ON l.dim1 = r.dim1 AND r.dim2 = 'a' ORDER BY 1, 2")
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", "", "a"},
+                new Object[]{"1", "1", "a"},
+                new Object[]{"10.1", null, null},
+                new Object[]{"2", null, null},
+                new Object[]{"abc", null, null},
+                new Object[]{"def", null, null}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testSortMergeRightJoinWithConditionOnRightTable()
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.SQL_JOIN_ALGORITHM, JoinAlgorithm.SORT_MERGE))
+        .sql("SELECT l.dim1, r.dim1, r.dim2 FROM foo l RIGHT JOIN foo r ON l.dim1 = r.dim1 AND r.dim2 = 'a' ORDER BY 1, 2")
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, "10.1", null},
+                new Object[]{null, "2", ""},
+                new Object[]{null, "abc", null},
+                new Object[]{null, "def", "abc"},
+                new Object[]{"", "", "a"},
+                new Object[]{"1", "1", "a"}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testSortMergeFullJoinWithConditionOnRightTable()
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.SQL_JOIN_ALGORITHM, JoinAlgorithm.SORT_MERGE))
+        .sql("SELECT l.dim1, r.dim1, r.dim2 FROM foo l FULL JOIN foo r ON l.dim1 = r.dim1 AND r.dim2 = 'a' ORDER BY 1, 2")
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, "10.1", null},
+                new Object[]{null, "2", ""},
+                new Object[]{null, "abc", null},
+                new Object[]{null, "def", "abc"},
+                new Object[]{"", "", "a"},
+                new Object[]{"1", "1", "a"},
+                new Object[]{"10.1", null, null},
+                new Object[]{"2", null, null},
+                new Object[]{"abc", null, null},
+                new Object[]{"def", null, null}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * No condition compares the two tables, so each left row matches all right rows with {@code dim2 IS NULL}.
+   */
+  @Test
+  public void testSortMergeFullJoinWithOnlyConditionOnRightTable()
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.SQL_JOIN_ALGORITHM, JoinAlgorithm.SORT_MERGE))
+        .sql("SELECT COUNT(l.dim1), r.dim1 FROM foo l FULL JOIN foo r ON r.dim2 IS NULL GROUP BY r.dim1")
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{0L, ""},
+                new Object[]{0L, "1"},
+                new Object[]{6L, "10.1"},
+                new Object[]{0L, "2"},
+                new Object[]{6L, "abc"},
+                new Object[]{0L, "def"}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testLeftJoinWithSortMergeHintAndConditionOnRightTable()
+  {
+    testBuilder()
+        .sql(
+            "SELECT /*+ sort_merge */ l.dim1, r.dim2\n"
+            + "FROM foo l LEFT JOIN foo r ON l.dim1 = r.dim1 AND r.dim2 = 'a'\n"
+            + "ORDER BY 1"
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", "a"},
+                new Object[]{"1", "a"},
+                new Object[]{"10.1", null},
+                new Object[]{"2", null},
+                new Object[]{"abc", null},
+                new Object[]{"def", null}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testLeftJoinWithBroadcastHintAndConditionOnRightTable()
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.SQL_JOIN_ALGORITHM, JoinAlgorithm.SORT_MERGE))
+        .sql(
+            "SELECT /*+ broadcast */ COUNT(*), COUNT(r.m1), SUM(r.m1)\n"
+            + "FROM foo l LEFT JOIN foo r ON l.dim1 = r.dim1 AND r.m1 > 4"
+        )
+        .expectedResults(ImmutableList.of(new Object[]{6L, 2L, 11.0d}))
+        .run();
+  }
+
+  @Test
   public void testSubQuery()
   {
     String sql = "SELECT dim1, COUNT(*) FROM druid.foo "
