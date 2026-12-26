@@ -19,6 +19,7 @@
 
 package org.apache.druid.segment.nested;
 
+import org.apache.druid.error.DruidException;
 import org.apache.druid.segment.AutoTypeColumnMerger;
 import org.apache.druid.segment.column.StringEncodingStrategies;
 import org.apache.druid.segment.column.StringEncodingStrategy;
@@ -26,6 +27,8 @@ import org.apache.druid.segment.column.TypeStrategies;
 import org.apache.druid.segment.data.DictionaryWriter;
 import org.apache.druid.segment.data.FixedIndexedWriter;
 import org.apache.druid.segment.data.FrontCodedIntArrayIndexedWriter;
+import org.apache.druid.segment.data.Indexed;
+import org.apache.druid.segment.writeout.OnHeapMemorySegmentWriteOutMedium;
 import org.apache.druid.segment.writeout.SegmentWriteOutMedium;
 import org.apache.druid.segment.writeout.TmpFileSegmentWriteOutMediumFactory;
 import org.apache.druid.testing.InitializedNullHandlingTest;
@@ -33,10 +36,14 @@ import org.apache.druid.testing.TemporaryFolderExtension;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.File;
 import java.io.IOException;
 import java.nio.ByteOrder;
+import java.util.Arrays;
+import java.util.List;
 
 public class DictionaryIdLookupTest extends InitializedNullHandlingTest
 {
@@ -157,5 +164,131 @@ public class DictionaryIdLookupTest extends InitializedNullHandlingTest
     // close it removes all the temp files
     idLookup.close();
     Assertions.assertEquals(0, tempDir.listFiles().length);
+  }
+
+  /**
+   * Looks up all values in the dictionary on the heap and in the memory mapped ones, which must have the same results.
+   * A null can be missing in the written dictionaries, or in the dictionary on the heap.
+   */
+  @ParameterizedTest
+  @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+  public void testHeapDictionary(boolean isNullWritten, boolean isNullOnHeap) throws IOException
+  {
+    final List<String> strings = Arrays.asList("world", "", "hello", "\u4e2d\u6587", "a\uD83D\uDE00");
+    final List<Long> longs = Arrays.asList(123L, -123L, 0L);
+    final List<Double> doubles = Arrays.asList(1.5, -1.5, 0.0, -0.0, Double.NaN, Double.POSITIVE_INFINITY);
+
+    final ValueDictionary dictionary = new ValueDictionary();
+    strings.forEach(dictionary::addStringValue);
+    if (isNullOnHeap) {
+      dictionary.addStringValue(null);
+      dictionary.addLongValue(null);
+      dictionary.addDoubleValue(null);
+    }
+    longs.forEach(dictionary::addLongValue);
+    doubles.forEach(dictionary::addDoubleValue);
+    final SortedValueDictionary heapDictionary = dictionary.getSortedCollector();
+    Assertions.assertTrue(heapDictionary.isOnHeap());
+
+    try (SegmentWriteOutMedium medium = new OnHeapMemorySegmentWriteOutMedium()) {
+      final DictionaryWriter<String> stringWriter =
+          StringEncodingStrategies.getStringDictionaryWriter(new StringEncodingStrategy.Utf8(), medium, "test");
+      final FixedIndexedWriter<Long> longWriter =
+          new FixedIndexedWriter<>(medium, TypeStrategies.LONG, ByteOrder.nativeOrder(), Long.BYTES, true);
+      final FixedIndexedWriter<Double> doubleWriter =
+          new FixedIndexedWriter<>(medium, TypeStrategies.DOUBLE, ByteOrder.nativeOrder(), Double.BYTES, true);
+      writeAll(stringWriter, heapDictionary.getSortedStrings(), isNullWritten);
+      writeAll(longWriter, heapDictionary.getSortedLongs(), isNullWritten);
+      writeAll(doubleWriter, heapDictionary.getSortedDoubles(), isNullWritten);
+
+      final File mappedDir = temporaryFolder.newFolder("mapped");
+      final File heapDir = temporaryFolder.newFolder("heap");
+      try (
+          DictionaryIdLookup mappedLookup =
+              new DictionaryIdLookup("test", mappedDir, stringWriter, longWriter, doubleWriter, null);
+          DictionaryIdLookup heapLookup =
+              new DictionaryIdLookup("test", heapDir, stringWriter, longWriter, doubleWriter, null)
+      ) {
+        heapLookup.setHeapDictionary(heapDictionary);
+
+        for (String value : strings) {
+          Assertions.assertEquals(mappedLookup.lookupString(value), heapLookup.lookupString(value));
+        }
+        for (Long value : longs) {
+          Assertions.assertEquals(mappedLookup.lookupLong(value), heapLookup.lookupLong(value));
+        }
+        for (Double value : doubles) {
+          Assertions.assertEquals(mappedLookup.lookupDouble(value), heapLookup.lookupDouble(value));
+        }
+        if (isNullWritten) {
+          Assertions.assertEquals(mappedLookup.lookupString(null), heapLookup.lookupString(null));
+          Assertions.assertEquals(mappedLookup.lookupLong(null), heapLookup.lookupLong(null));
+          Assertions.assertEquals(mappedLookup.lookupDouble(null), heapLookup.lookupDouble(null));
+        } else {
+          Assertions.assertThrows(DruidException.class, () -> heapLookup.lookupString(null));
+          Assertions.assertThrows(DruidException.class, () -> heapLookup.lookupLong(null));
+          Assertions.assertThrows(DruidException.class, () -> heapLookup.lookupDouble(null));
+        }
+
+        final int numValues = strings.size() + longs.size() + doubles.size() + (isNullWritten ? 3 : 0);
+        for (int id = 0; id < numValues; id++) {
+          Assertions.assertEquals(mappedLookup.getDictionaryValue(id), heapLookup.getDictionaryValue(id));
+        }
+
+        Assertions.assertThrows(DruidException.class, () -> heapLookup.lookupString("missing"));
+        Assertions.assertThrows(DruidException.class, () -> heapLookup.lookupLong(1L));
+        Assertions.assertThrows(DruidException.class, () -> heapLookup.lookupDouble(1.0));
+
+        Assertions.assertEquals(3, mappedDir.list().length);
+        Assertions.assertEquals(0, heapDir.list().length);
+      }
+    }
+  }
+
+  /**
+   * Half of a surrogate pair is written as '?', so different strings on the heap become the same one,
+   * and must have the id that readers find for it.
+   */
+  @Test
+  public void testHeapDictionaryWithUnpairedSurrogates() throws IOException
+  {
+    final ValueDictionary dictionary = new ValueDictionary();
+    Arrays.asList(null, "a", "b?", "b\uD83C", "b\uD83D", "c\uD83D\uDE00").forEach(dictionary::addStringValue);
+    final SortedValueDictionary heapDictionary = dictionary.getSortedCollector();
+
+    try (SegmentWriteOutMedium medium = new OnHeapMemorySegmentWriteOutMedium()) {
+      final DictionaryWriter<String> stringWriter =
+          StringEncodingStrategies.getStringDictionaryWriter(new StringEncodingStrategy.Utf8(), medium, "test");
+      writeAll(stringWriter, heapDictionary.getSortedStrings(), true);
+      try (
+          DictionaryIdLookup idLookup =
+              new DictionaryIdLookup("test", temporaryFolder.newFolder("dict"), stringWriter, null, null, null)
+      ) {
+        idLookup.setHeapDictionary(heapDictionary);
+
+        final int id = idLookup.lookupString("b?");
+        Assertions.assertEquals("b?", idLookup.getDictionaryValue(id));
+        Assertions.assertEquals(id, idLookup.lookupString("b\uD83C"));
+        Assertions.assertEquals(id, idLookup.lookupString("b\uD83D"));
+
+        Assertions.assertEquals(0, idLookup.lookupString(null));
+        Assertions.assertEquals(1, idLookup.lookupString("a"));
+        Assertions.assertEquals(5, idLookup.lookupString("c\uD83D\uDE00"));
+      }
+    }
+  }
+
+  private static <T> void writeAll(DictionaryWriter<T> writer, Indexed<T> values, boolean isNullWritten)
+      throws IOException
+  {
+    writer.open();
+    if (isNullWritten) {
+      writer.write(null);
+    }
+    for (T value : values) {
+      if (value != null) {
+        writer.write(value);
+      }
+    }
   }
 }

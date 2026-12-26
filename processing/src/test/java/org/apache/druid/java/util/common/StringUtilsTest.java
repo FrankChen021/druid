@@ -406,6 +406,25 @@ public class StringUtilsTest
     }
   }
 
+  @Test
+  public void testHasUnpairedSurrogate()
+  {
+    for (String string : COMPARE_TEST_STRINGS) {
+      Assertions.assertFalse(StringUtils.hasUnpairedSurrogate(string));
+    }
+    for (String string : List.of(
+        "\uD83D",
+        "\uDC4D",
+        "fo\uD83D",
+        "\uD83Dox",
+        "\uDC4D\uD83D",
+        "\uD83D\uD83D\uDC4D",
+        "\uD83D\uDC4D\uDC4D"
+    )) {
+      Assertions.assertTrue(StringUtils.hasUnpairedSurrogate(string));
+    }
+  }
+
   @Test()
   public void testNonStrictFormatWithNullMessage()
   {

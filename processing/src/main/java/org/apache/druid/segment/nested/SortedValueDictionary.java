@@ -40,6 +40,9 @@ public class SortedValueDictionary implements Closeable
   @Nullable
   private final Closeable closeable;
 
+  /**
+   * @param closeable closes the dictionaries, null if they are on the heap
+   */
   public SortedValueDictionary(
       Indexed<String> sortedStrings,
       Indexed<Long> sortedLongs,
@@ -53,6 +56,14 @@ public class SortedValueDictionary implements Closeable
     this.sortedDoubles = sortedDoubles;
     this.sortedArrays = sortedArrays;
     this.closeable = closeable;
+  }
+
+  /**
+   * Whether the dictionaries are on the heap. In this case it is cheap to find the index of a string, long or double.
+   */
+  public boolean isOnHeap()
+  {
+    return closeable == null;
   }
 
   public Indexed<String> getSortedStrings()
