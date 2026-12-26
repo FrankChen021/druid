@@ -120,14 +120,6 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 public class CalciteJoinQueryTest extends BaseCalciteQueryTest
 {
   /**
-   * Table for joins with several conditions: two columns with equal values, different values and NULLs.
-   */
-  private static final String WITH_PAIRS =
-      "WITH pairs (id, x, y) AS (\n"
-      + "  VALUES (1, 'a', 'a'), (2, 'a', 'abc'), (3, 'abc', 'abc'), (4, 'abc', NULL), (5, NULL, NULL), (6, 'b', 'b')\n"
-      + ")\n";
-
-  /**
    * Used by MSQ subclasses.
    * <p>
    * Necessary because results come in a different order when using sort-based join.
@@ -3033,9 +3025,11 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   {
     assumePlannerSupportsLeftJoinOnSameColumnTwice();
     testJoinOfPairs(
-        "SELECT l.id, r.id FROM pairs l\n"
-        + "LEFT JOIN pairs r ON l.x = r.x AND l.y = r.x\n"
-        + "WHERE l.id < 6",
+        """
+            SELECT l.id, r.id
+            FROM pairs l
+            LEFT JOIN pairs r ON l.x = r.x AND l.y = r.x
+            WHERE l.id < 6""",
         new Object[]{1, 1},
         new Object[]{1, 2},
         new Object[]{2, null},
@@ -3051,9 +3045,11 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   {
     assumePlannerSupportsLeftJoinOnSameColumnTwice();
     testJoinOfPairs(
-        "SELECT l.id, r.id FROM pairs l\n"
-        + "LEFT JOIN pairs r ON LOWER(l.x) = r.x AND LOWER(l.y) = r.x AND l.x IS NOT DISTINCT FROM r.y\n"
-        + "WHERE l.id < 6 AND (r.id IS NULL OR r.id > 1)",
+        """
+            SELECT l.id, r.id
+            FROM pairs l
+            LEFT JOIN pairs r ON LOWER(l.x) = r.x AND LOWER(l.y) = r.x AND l.x IS NOT DISTINCT FROM r.y
+            WHERE l.id < 6 AND (r.id IS NULL OR r.id > 1)""",
         new Object[]{2, null},
         new Object[]{3, 3},
         new Object[]{4, null},
@@ -3066,10 +3062,12 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   {
     assumePlannerSupportsLeftJoinOnSameColumnTwice();
     testJoinOfPairs(
-        "SELECT l.id, m.id, r.id FROM pairs l\n"
-        + "LEFT JOIN pairs m ON l.x = m.x AND l.y = m.x\n"
-        + "LEFT JOIN pairs r ON l.x = r.x AND m.y = r.x\n"
-        + "WHERE l.id < 6",
+        """
+            SELECT l.id, m.id, r.id
+            FROM pairs l
+            LEFT JOIN pairs m ON l.x = m.x AND l.y = m.x
+            LEFT JOIN pairs r ON l.x = r.x AND m.y = r.x
+            WHERE l.id < 6""",
         new Object[]{1, 1, 1},
         new Object[]{1, 1, 2},
         new Object[]{1, 2, null},
@@ -3086,9 +3084,11 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   public void testLeftJoinOnTwoLeftColumnsAndLookupKey()
   {
     testJoinOfPairs(
-        "SELECT l.id, lookyloo.v FROM pairs l\n"
-        + "LEFT JOIN lookup.lookyloo ON l.x = lookyloo.k AND l.y = lookyloo.k\n"
-        + "WHERE l.id < 6",
+        """
+            SELECT l.id, lookyloo.v
+            FROM pairs l
+            LEFT JOIN lookup.lookyloo ON l.x = lookyloo.k AND l.y = lookyloo.k
+            WHERE l.id < 6""",
         new Object[]{1, "xa"},
         new Object[]{2, null},
         new Object[]{3, "xabc"},
@@ -3102,9 +3102,11 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   {
     assumeFalse(isRunningMSQ() && isSortBasedJoin() == false, "MSQ refuses to do RIGHT join with broadcast.");
     testJoinOfPairs(
-        "SELECT l.id, r.id FROM pairs l\n"
-        + "RIGHT JOIN pairs r ON l.x = r.x AND l.x = r.y\n"
-        + "WHERE r.id < 6",
+        """
+            SELECT l.id, r.id
+            FROM pairs l
+            RIGHT JOIN pairs r ON l.x = r.x AND l.x = r.y
+            WHERE r.id < 6""",
         new Object[]{1, 1},
         new Object[]{2, 1},
         new Object[]{null, 2},
@@ -3121,9 +3123,11 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     assumeFalse(isRunningMSQ() && isSortBasedJoin() == false, "MSQ refuses to do FULL join with broadcast.");
     // The filter turns this into a RIGHT join.
     testJoinOfPairs(
-        "SELECT l.id, r.id FROM pairs l\n"
-        + "FULL JOIN pairs r ON l.x = r.x AND l.x = r.y\n"
-        + "WHERE r.id < 6",
+        """
+            SELECT l.id, r.id
+            FROM pairs l
+            FULL JOIN pairs r ON l.x = r.x AND l.x = r.y
+            WHERE r.id < 6""",
         new Object[]{1, 1},
         new Object[]{2, 1},
         new Object[]{null, 2},
@@ -3139,11 +3143,18 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   {
     assumePlannerSupportsLeftJoinOnSameColumnTwice();
     testJoinOfPairs(
-        "SELECT id, r_id FROM (\n"
-        + "  SELECT l.id, l.y, r.id AS r_id FROM pairs l\n"
-        + "  LEFT JOIN pairs r ON l.x = r.x AND l.y = r.x\n"
-        + "  WHERE l.x = 'a'\n"
-        + ") WHERE y = 'abc'",
+        """
+            SELECT id, r_id
+            FROM (
+              SELECT
+                l.id,
+                l.y,
+                r.id AS r_id
+              FROM pairs l
+              LEFT JOIN pairs r ON l.x = r.x AND l.y = r.x
+              WHERE l.x = 'a'
+            )
+            WHERE y = 'abc'""",
         new Object[]{2, null}
     );
   }
@@ -3153,9 +3164,11 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   {
     assumeTrue(testBuilder().isDecoupledMode(), "Only the decoupled planner supports this condition.");
     testJoinOfPairs(
-        "SELECT l.id, r.id FROM pairs l\n"
-        + "LEFT JOIN pairs r ON l.x IS NOT DISTINCT FROM r.x AND l.y IS NOT DISTINCT FROM l.x\n"
-        + "WHERE l.id < 6",
+        """
+            SELECT l.id, r.id
+            FROM pairs l
+            LEFT JOIN pairs r ON l.x IS NOT DISTINCT FROM r.x AND l.y IS NOT DISTINCT FROM l.x
+            WHERE l.id < 6""",
         new Object[]{1, 1},
         new Object[]{1, 2},
         new Object[]{2, null},
@@ -3174,10 +3187,22 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
+  /**
+   * Runs a query on the table {@code pairs}, which has two columns with equal values, different values and NULLs.
+   */
   private void testJoinOfPairs(final String sql, final Object[]... expectedResults)
   {
     testBuilder()
-        .sql(WITH_PAIRS + sql)
+        .sql(
+            StringUtils.format(
+                """
+                    WITH pairs (id, x, y) AS (
+                      VALUES (1, 'a', 'a'), (2, 'a', 'abc'), (3, 'abc', 'abc'), (4, 'abc', NULL), (5, NULL, NULL), (6, 'b', 'b')
+                    )
+                    %s""",
+                sql
+            )
+        )
         .expectedResults(new UnorderedResultsVerifier(Arrays.asList(expectedResults), ResultMatchMode.EQUALS, null))
         .run();
   }
