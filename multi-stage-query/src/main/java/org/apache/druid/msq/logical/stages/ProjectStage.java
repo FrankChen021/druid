@@ -21,6 +21,7 @@ package org.apache.druid.msq.logical.stages;
 
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.core.Project;
+import org.apache.druid.error.DruidException;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.sql.calcite.planner.querygen.DruidQueryGenerator.DruidNodeStack;
 import org.apache.druid.sql.calcite.rel.DruidQuery;
@@ -62,6 +63,15 @@ class ProjectStage extends FilterStage
           false
       );
 
+      if (grouping.getSubtotals().hasEffect(grouping.getDimensionSpecs())) {
+        // GroupByStages always groups by all dimensions together, which gives wrong rows for several grouping sets.
+        throw DruidException.forPersona(DruidException.Persona.USER)
+                            .ofCategory(DruidException.Category.UNSUPPORTED)
+                            .build(
+                                "GROUPING SETS, ROLLUP and CUBE are not supported by engine[%s].",
+                                stack.getPlannerContext().getEngine().name()
+                            );
+      }
       return GroupByStages.buildStages(this, grouping);
     }
     return null;
