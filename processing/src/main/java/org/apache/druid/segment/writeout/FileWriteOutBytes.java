@@ -19,7 +19,6 @@
 
 package org.apache.druid.segment.writeout;
 
-import com.google.common.io.ByteStreams;
 import org.apache.druid.io.Channels;
 import org.apache.druid.java.util.common.ByteBufferUtils;
 import org.apache.druid.java.util.common.IAE;
@@ -139,13 +138,8 @@ public final class FileWriteOutBytes extends WriteOutBytes
   @Override
   public void writeTo(WritableByteChannel channel) throws IOException
   {
-    flush();
-    ch.position(0);
-    try {
-      ByteStreams.copy(ch, channel);
-    }
-    finally {
-      ch.position(ch.size());
+    try (InputStream in = asInputStream()) {
+      Channels.copy(in, channel);
     }
   }
 

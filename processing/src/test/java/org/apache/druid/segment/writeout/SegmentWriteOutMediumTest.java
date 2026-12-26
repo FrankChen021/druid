@@ -30,6 +30,12 @@ import org.junit.jupiter.params.ParameterizedClass;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.ClosedByInterruptException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.WritableByteChannel;
+import java.nio.file.StandardOpenOption;
+import java.util.concurrent.atomic.AtomicInteger;
 
 @ParameterizedClass
 
@@ -40,6 +46,7 @@ public class SegmentWriteOutMediumTest
   {
     return ImmutableList.of(
         TmpFileSegmentWriteOutMediumFactory.instance(),
+        LegacyTmpFileSegmentWriteOutMediumFactory.instance(),
         OffHeapMemorySegmentWriteOutMediumFactory.instance(),
         OnHeapMemorySegmentWriteOutMediumFactory.instance()
     );
@@ -110,6 +117,82 @@ public class SegmentWriteOutMediumTest
 
     Assertions.assertFalse(bytes1.isOpen());
     Assertions.assertFalse(bytes2.isOpen());
+  }
+
+  @Test
+  public void testFailureOfWriteTo() throws IOException
+  {
+    final WriteOutBytes bytes = writeData(medium, 1);
+    final IOException failure = new IOException("no space left");
+    // This is what happens if a disk is full, and something else is deleted after the failure.
+    final AtomicInteger numWrites = new AtomicInteger();
+    final WritableByteChannel channel = makeChannel(src -> {
+      if (numWrites.incrementAndGet() == 3) {
+        throw failure;
+      }
+      final int length = Math.min(src.remaining(), 10_000);
+      src.position(src.position() + length);
+      return length;
+    });
+    Assertions.assertSame(failure, Assertions.assertThrows(IOException.class, () -> bytes.writeTo(channel)));
+    Assertions.assertEquals(3, numWrites.get());
+  }
+
+  @Test
+  public void testInterruptOfWriteTo() throws IOException
+  {
+    final WriteOutBytes bytes = writeData(medium, 1);
+    try (FileChannel file = FileChannel.open(temporaryFolder.newFile().toPath(), StandardOpenOption.WRITE)) {
+      final WritableByteChannel channel = makeChannel(src -> {
+        final int length = file.write(src);
+        Thread.currentThread().interrupt();
+        return length;
+      });
+      Assertions.assertThrows(ClosedByInterruptException.class, () -> bytes.writeTo(channel));
+    }
+    finally {
+      Thread.interrupted();
+    }
+  }
+
+  private interface Writer
+  {
+    int write(ByteBuffer src) throws IOException;
+  }
+
+  private static WritableByteChannel makeChannel(Writer writer)
+  {
+    return new WritableByteChannel()
+    {
+      @Override
+      public int write(ByteBuffer src) throws IOException
+      {
+        return writer.write(src);
+      }
+
+      @Override
+      public boolean isOpen()
+      {
+        return true;
+      }
+
+      @Override
+      public void close()
+      {
+      }
+    };
+  }
+
+  /**
+   * Writes so much that it isn't kept on the heap by any medium that uses files.
+   */
+  private static WriteOutBytes writeData(SegmentWriteOutMedium medium, int value) throws IOException
+  {
+    final WriteOutBytes bytes = medium.makeWriteOutBytes();
+    for (int i = 0; i < 50_000; i++) {
+      bytes.writeInt(value + i);
+    }
+    return bytes;
   }
 
   @Test
