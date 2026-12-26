@@ -321,16 +321,40 @@ public abstract class HyperLogLogCollector implements Comparable<HyperLogLogColl
 
   public void add(byte[] hashedValue)
   {
-    if (hashedValue.length < MIN_BYTES_REQUIRED) {
-      throw new IAE("Insufficient bytes, need[%d] got [%d]", MIN_BYTES_REQUIRED, hashedValue.length);
-    }
+    // Validates the length of hashedValue.
+    final short bucket = getBucket(hashedValue);
 
     estimatedCardinality = null;
 
-    final ByteBuffer buffer = ByteBuffer.wrap(hashedValue);
+    add(bucket, getPositionOf1(hashedValue));
+  }
 
-    short bucket = (short) (buffer.getShort(hashedValue.length - 2) & BUCKET_MASK);
+  /**
+   * Returns the bucket that {@link #add(byte[])} would use for a hashed value. Together with
+   * {@link #getPositionOf1(byte[])}, this allows callers to compute the arguments of {@link #add(short, byte)} once
+   * for a hashed value and reuse them, rather than re-hashing the same value repeatedly. Note that, unlike
+   * {@link #add(byte[])}, {@link #add(short, byte)} does not reset a cardinality estimate that has already been
+   * computed by this collector object, so it should be used on collectors that have not been estimated yet.
+   *
+   * @param hashedValue hashed value, which must be at least 10 bytes long
+   */
+  public static short getBucket(final byte[] hashedValue)
+  {
+    checkHashedValue(hashedValue);
+    final int length = hashedValue.length;
+    // Big-endian short from the last two bytes.
+    return (short) ((((hashedValue[length - 2] & 0xff) << 8) | (hashedValue[length - 1] & 0xff)) & BUCKET_MASK);
+  }
 
+  /**
+   * Returns the "position of 1" that {@link #add(byte[])} would use for a hashed value. See
+   * {@link #getBucket(byte[])}.
+   *
+   * @param hashedValue hashed value, which must be at least 10 bytes long
+   */
+  public static byte getPositionOf1(final byte[] hashedValue)
+  {
+    checkHashedValue(hashedValue);
     byte positionOf1 = 0;
 
     for (int i = 0; i < 8; ++i) {
@@ -346,7 +370,7 @@ public abstract class HyperLogLogCollector implements Comparable<HyperLogLogColl
       }
     }
 
-    add(bucket, positionOf1);
+    return positionOf1;
   }
 
   public void add(short bucket, byte positionOf1)
@@ -379,6 +403,13 @@ public abstract class HyperLogLogCollector implements Comparable<HyperLogLogColl
     if (numNonZeroRegisters == NUM_BUCKETS) {
       setRegisterOffset((byte) (registerOffset + 1));
       setNumNonZeroRegisters(decrementBuckets());
+    }
+  }
+
+  private static void checkHashedValue(final byte[] hashedValue)
+  {
+    if (hashedValue.length < MIN_BYTES_REQUIRED) {
+      throw new IAE("Insufficient bytes, need[%d] got [%d]", MIN_BYTES_REQUIRED, hashedValue.length);
     }
   }
 

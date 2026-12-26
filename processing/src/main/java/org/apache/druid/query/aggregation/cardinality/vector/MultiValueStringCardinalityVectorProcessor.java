@@ -31,9 +31,16 @@ public class MultiValueStringCardinalityVectorProcessor implements CardinalityVe
 {
   private final MultiValueDimensionVectorSelector selector;
 
+  /**
+   * Cache of hashes by dictionary id, or null if the selector does not have a dictionary that is known in advance.
+   */
+  @Nullable
+  private final StringCardinalityHashCache hashCache;
+
   public MultiValueStringCardinalityVectorProcessor(final MultiValueDimensionVectorSelector selector)
   {
     this.selector = selector;
+    this.hashCache = StringCardinalityHashCache.create(selector);
   }
 
   @Override
@@ -55,9 +62,15 @@ public class MultiValueStringCardinalityVectorProcessor implements CardinalityVe
         final IndexedInts ids = vector[i];
         final int sz = ids.size();
 
-        for (int j = 0; j < sz; j++) {
-          final String value = selector.lookupName(ids.get(j));
-          StringCardinalityAggregatorColumnSelectorStrategy.addStringToCollector(collector, value);
+        if (hashCache != null) {
+          for (int j = 0; j < sz; j++) {
+            hashCache.addToCollector(collector, ids.get(j));
+          }
+        } else {
+          for (int j = 0; j < sz; j++) {
+            final String value = selector.lookupName(ids.get(j));
+            StringCardinalityAggregatorColumnSelectorStrategy.addStringToCollector(collector, value);
+          }
         }
       }
     }
@@ -81,14 +94,27 @@ public class MultiValueStringCardinalityVectorProcessor implements CardinalityVe
         final IndexedInts ids = vector[rows != null ? rows[i] : i];
         final int sz = ids.size();
 
-        for (int j = 0; j < sz; j++) {
-          final String s = selector.lookupName(ids.get(j));
-          if (s != null) {
-            final int position = positions[i] + positionOffset;
-            buf.limit(position + HyperLogLogCollector.getLatestNumBytesForDenseStorage());
-            buf.position(position);
-            final HyperLogLogCollector collector = HyperLogLogCollector.makeCollector(buf);
-            StringCardinalityAggregatorColumnSelectorStrategy.addStringToCollector(collector, s);
+        if (hashCache != null) {
+          for (int j = 0; j < sz; j++) {
+            final int hash = hashCache.get(ids.get(j));
+            if (hash != StringCardinalityHashCache.NULL_VALUE) {
+              final int position = positions[i] + positionOffset;
+              buf.limit(position + HyperLogLogCollector.getLatestNumBytesForDenseStorage());
+              buf.position(position);
+              final HyperLogLogCollector collector = HyperLogLogCollector.makeCollector(buf);
+              collector.add(StringCardinalityHashCache.bucket(hash), StringCardinalityHashCache.positionOf1(hash));
+            }
+          }
+        } else {
+          for (int j = 0; j < sz; j++) {
+            final String s = selector.lookupName(ids.get(j));
+            if (s != null) {
+              final int position = positions[i] + positionOffset;
+              buf.limit(position + HyperLogLogCollector.getLatestNumBytesForDenseStorage());
+              buf.position(position);
+              final HyperLogLogCollector collector = HyperLogLogCollector.makeCollector(buf);
+              StringCardinalityAggregatorColumnSelectorStrategy.addStringToCollector(collector, s);
+            }
           }
         }
       }
