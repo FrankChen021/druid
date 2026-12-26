@@ -20,7 +20,6 @@
 package org.apache.druid.frame.read.columnar;
 
 import com.google.common.primitives.Ints;
-import org.apache.commons.lang3.ObjectUtils;
 import org.apache.datasketches.memory.Memory;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.error.InvalidInput;
@@ -29,6 +28,7 @@ import org.apache.druid.frame.read.FrameReaderUtils;
 import org.apache.druid.frame.write.FrameWriterUtils;
 import org.apache.druid.frame.write.columnar.FrameColumnWriters;
 import org.apache.druid.frame.write.columnar.StringFrameColumnWriter;
+import org.apache.druid.java.util.common.ByteBufferUtils;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.query.extraction.ExtractionFn;
 import org.apache.druid.query.filter.DruidPredicateFactory;
@@ -510,7 +510,7 @@ public class StringFrameColumnReader implements FrameColumnReader
     @Override
     public int compareRows(int rowNum1, int rowNum2)
     {
-      return ObjectUtils.compare(getStringUtf8(rowNum1), getStringUtf8(rowNum2));
+      return ByteBufferUtils.compareUtf8ByteBuffers(getStringUtf8(rowNum1), getStringUtf8(rowNum2));
     }
 
     /**
