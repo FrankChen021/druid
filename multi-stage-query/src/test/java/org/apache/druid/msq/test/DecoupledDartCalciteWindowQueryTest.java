@@ -59,16 +59,17 @@ public class DecoupledDartCalciteWindowQueryTest extends CalciteWindowQueryTest
     testBuilder()
         .queryContext(QueryContext.ofMap(QueryContextParameters.TARGET_PARTITIONS_PER_WORKER, targetPartitionsPerWorker))
         .sql(
-            "SELECT\n"
-            + "  dim2,\n"
-            + "  m1,\n"
-            + "  SUM(m1 + m2) OVER (PARTITION BY dim2 ORDER BY m1 DESC),\n"
-            + "  ROW_NUMBER() OVER (PARTITION BY 'a' ORDER BY 1, m1 DESC),\n"
-            + "  SUM(m1) OVER (ORDER BY m1 ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING),\n"
-            + "  COUNT(*) OVER ()\n"
-            + "FROM foo\n"
-            + "ORDER BY m1\n"
-            + "LIMIT 10"
+            """
+                SELECT
+                  dim2,
+                  m1,
+                  SUM(m1 + m2) OVER (PARTITION BY dim2 ORDER BY m1 DESC),
+                  ROW_NUMBER() OVER (PARTITION BY 'a' ORDER BY 1, m1 DESC),
+                  SUM(m1) OVER (ORDER BY m1 ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING),
+                  COUNT(*) OVER ()
+                FROM foo
+                ORDER BY m1
+                LIMIT 10"""
         )
         .expectedResults(
             ImmutableList.of(
@@ -93,14 +94,15 @@ public class DecoupledDartCalciteWindowQueryTest extends CalciteWindowQueryTest
     testBuilder()
         .queryContext(QueryContext.ofMap(QueryContextParameters.TARGET_PARTITIONS_PER_WORKER, targetPartitionsPerWorker))
         .sql(
-            "SELECT\n"
-            + "  dim2,\n"
-            + "  dim1,\n"
-            + "  SUM(m1) OVER (ORDER BY dim2, dim1),\n"
-            + "  SUM(m1) OVER (PARTITION BY dim2 ORDER BY dim1)\n"
-            + "FROM foo\n"
-            + "ORDER BY dim2, dim1\n"
-            + "LIMIT 10"
+            """
+                SELECT
+                  dim2,
+                  dim1,
+                  SUM(m1) OVER (ORDER BY dim2, dim1),
+                  SUM(m1) OVER (PARTITION BY dim2 ORDER BY dim1)
+                FROM foo
+                ORDER BY dim2, dim1
+                LIMIT 10"""
         )
         .expectedResults(
             ImmutableList.of(
@@ -122,10 +124,11 @@ public class DecoupledDartCalciteWindowQueryTest extends CalciteWindowQueryTest
     testBuilder()
         .queryContext(QueryContext.ofMap(QueryContextParameters.TARGET_PARTITIONS_PER_WORKER, targetPartitionsPerWorker))
         .sql(
-            "SELECT a, b, COUNT(*) OVER (PARTITION BY a, b), COUNT(*) OVER (PARTITION BY a)\n"
-            + "FROM (VALUES (1, 1), (1, 2), (1, 2), (2, 1)) AS t(a, b)\n"
-            + "ORDER BY a, b\n"
-            + "LIMIT 10"
+            """
+                SELECT a, b, COUNT(*) OVER (PARTITION BY a, b), COUNT(*) OVER (PARTITION BY a)
+                FROM (VALUES (1, 1), (1, 2), (1, 2), (2, 1)) AS t(a, b)
+                ORDER BY a, b
+                LIMIT 10"""
         )
         .expectedResults(
             ImmutableList.of(
@@ -145,10 +148,11 @@ public class DecoupledDartCalciteWindowQueryTest extends CalciteWindowQueryTest
     testBuilder()
         .queryContext(QueryContext.ofMap(QueryContextParameters.TARGET_PARTITIONS_PER_WORKER, targetPartitionsPerWorker))
         .sql(
-            "SELECT dim2, m1, SUM(2) OVER (PARTITION BY dim2 ORDER BY m1), SUM(3) OVER ()\n"
-            + "FROM foo\n"
-            + "ORDER BY m1\n"
-            + "LIMIT 10"
+            """
+                SELECT dim2, m1, SUM(2) OVER (PARTITION BY dim2 ORDER BY m1), SUM(3) OVER ()
+                FROM foo
+                ORDER BY m1
+                LIMIT 10"""
         )
         .expectedResults(
             ImmutableList.of(
@@ -170,11 +174,12 @@ public class DecoupledDartCalciteWindowQueryTest extends CalciteWindowQueryTest
     testBuilder()
         .queryContext(QueryContext.ofMap(QueryContextParameters.TARGET_PARTITIONS_PER_WORKER, targetPartitionsPerWorker))
         .sql(
-            "SELECT dim2, m1, total\n"
-            + "FROM (SELECT dim2, m1, SUM(m1) OVER (PARTITION BY dim2 ORDER BY m1) AS total FROM foo)\n"
-            + "WHERE total > 1\n"
-            + "ORDER BY total DESC, m1\n"
-            + "LIMIT 2 OFFSET 1"
+            """
+                SELECT dim2, m1, total
+                FROM (SELECT dim2, m1, SUM(m1) OVER (PARTITION BY dim2 ORDER BY m1) AS total FROM foo)
+                WHERE total > 1
+                ORDER BY total DESC, m1
+                LIMIT 2 OFFSET 1"""
         )
         .expectedResults(
             ImmutableList.of(
@@ -192,9 +197,10 @@ public class DecoupledDartCalciteWindowQueryTest extends CalciteWindowQueryTest
     testBuilder()
         .queryContext(QueryContext.ofMap(QueryContextParameters.TARGET_PARTITIONS_PER_WORKER, targetPartitionsPerWorker))
         .sql(
-            "SELECT dim2, COUNT(*) OVER (), SUM(m1) OVER (PARTITION BY dim2 ORDER BY m1)\n"
-            + "FROM foo\n"
-            + "WHERE dim1 = 'nonexistent'"
+            """
+                SELECT dim2, COUNT(*) OVER (), SUM(m1) OVER (PARTITION BY dim2 ORDER BY m1)
+                FROM foo
+                WHERE dim1 = 'nonexistent'"""
         )
         .expectedResults(ImmutableList.of())
         .run();
@@ -206,7 +212,11 @@ public class DecoupledDartCalciteWindowQueryTest extends CalciteWindowQueryTest
   {
     testBuilder()
         .queryContext(QueryContext.ofMap(QueryContextParameters.TARGET_PARTITIONS_PER_WORKER, targetPartitionsPerWorker))
-        .sql("SELECT COUNT(*) OVER () FROM foo")
+        .sql(
+            """
+                SELECT COUNT(*) OVER ()
+                FROM foo"""
+        )
         .expectedResults(
             ImmutableList.of(
                 new Object[]{6L},
@@ -230,17 +240,18 @@ public class DecoupledDartCalciteWindowQueryTest extends CalciteWindowQueryTest
     testBuilder()
         .queryContext(QueryContext.ofMap(QueryContextParameters.TARGET_PARTITIONS_PER_WORKER, targetPartitionsPerWorker))
         .sql(
-            "SELECT countryName, COUNT(*), MAX(rowNumber), MIN(total), MAX(total)\n"
-            + "FROM (\n"
-            + "  SELECT\n"
-            + "    countryName,\n"
-            + "    ROW_NUMBER() OVER (PARTITION BY countryName ORDER BY __time) AS rowNumber,\n"
-            + "    SUM(added) OVER (PARTITION BY countryName) AS total\n"
-            + "  FROM wikipedia\n"
-            + ")\n"
-            + "GROUP BY countryName\n"
-            + "ORDER BY 2 DESC\n"
-            + "LIMIT 3"
+            """
+                SELECT countryName, COUNT(*), MAX(rowNumber), MIN(total), MAX(total)
+                FROM (
+                  SELECT
+                    countryName,
+                    ROW_NUMBER() OVER (PARTITION BY countryName ORDER BY __time) AS rowNumber,
+                    SUM(added) OVER (PARTITION BY countryName) AS total
+                  FROM wikipedia
+                )
+                GROUP BY countryName
+                ORDER BY 2 DESC
+                LIMIT 3"""
         )
         .expectedResults(
             ImmutableList.of(
@@ -259,7 +270,11 @@ public class DecoupledDartCalciteWindowQueryTest extends CalciteWindowQueryTest
         DruidException.class,
         () -> testBuilder()
             .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_ROWS_MATERIALIZED_IN_WINDOW, 5))
-            .sql("SELECT dim2, SUM(m1) OVER () FROM foo")
+            .sql(
+                """
+                    SELECT dim2, SUM(m1) OVER ()
+                    FROM foo"""
+            )
             .run()
     );
 

@@ -67,14 +67,15 @@ public class DecoupledDartDrillWindowQueryTest extends DrillWindowQueryTest
   {
     testBuilder()
         .sql(
-            "SELECT\n"
-            + "  countryName, cityName, channel, added,\n"
-            + "  ROW_NUMBER() OVER () AS c1,\n"
-            + "  ROW_NUMBER() OVER (PARTITION BY countryName, cityName) AS c2,\n"
-            + "  ROW_NUMBER() OVER (PARTITION BY cityName, channel ORDER BY channel) AS c3\n"
-            + "FROM wikipedia\n"
-            + "WHERE countryName IN ('Guatemala', 'Austria')\n"
-            + "GROUP BY countryName, cityName, channel, added"
+            """
+                SELECT
+                  countryName, cityName, channel, added,
+                  ROW_NUMBER() OVER () AS c1,
+                  ROW_NUMBER() OVER (PARTITION BY countryName, cityName) AS c2,
+                  ROW_NUMBER() OVER (PARTITION BY cityName, channel ORDER BY channel) AS c3
+                FROM wikipedia
+                WHERE countryName IN ('Guatemala', 'Austria')
+                GROUP BY countryName, cityName, channel, added"""
         )
         .expectedResults(
             ImmutableList.of(
