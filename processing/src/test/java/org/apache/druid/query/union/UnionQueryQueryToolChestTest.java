@@ -37,6 +37,7 @@ import org.apache.druid.query.QuerySegmentWalker;
 import org.apache.druid.query.QueryToolChest;
 import org.apache.druid.query.QueryToolChestTestHelper;
 import org.apache.druid.query.TableDataSource;
+import org.apache.druid.query.context.ResponseContext;
 import org.apache.druid.query.scan.ScanQuery;
 import org.apache.druid.query.scan.ScanQueryQueryToolChest;
 import org.apache.druid.query.scan.ScanQueryQueryToolChestTest;
@@ -255,6 +256,44 @@ public class UnionQueryQueryToolChestTest
         ),
         results
     );
+  }
+
+  /**
+   * A query only starts after all rows of the previous one were read, and each query has its own response context.
+   */
+  @Test
+  void testQueriesRunOneAfterAnother()
+  {
+    final RowSignature signature = RowSignature.builder().add("a", ColumnType.STRING).build();
+    final TestScanQuery scan1 = new TestScanQuery("foo", signature).appendRow("a1");
+    final TestScanQuery scan2 = new TestScanQuery("bar", signature).appendRow("a2");
+    final UnionQuery query = new UnionQuery(List.of(scan1.query, scan2.query));
+
+    final List<String> events = new ArrayList<>();
+    final List<ResponseContext> responseContexts = new ArrayList<>();
+    final QuerySegmentWalker walker = Mockito.mock(QuerySegmentWalker.class);
+    for (final TestScanQuery scan : List.of(scan1, scan2)) {
+      Mockito.when(walker.getQueryRunnerForIntervals(argThat(scan::matchQuery), any()))
+             .thenReturn((queryPlus, responseContext) -> {
+               events.add("start " + scan.query.getDataSource());
+               responseContexts.add(responseContext);
+               return (Sequence) scan.makeResultSequence().withBaggage(() -> events.add("end " + scan.query.getDataSource()));
+             });
+    }
+
+    final ResponseContext responseContext = ResponseContext.createEmpty();
+    final Sequence<Object> results = queryLogic.entryPoint(query, walker).run(QueryPlus.wrap(query), responseContext);
+    Assertions.assertEquals(List.of(), events);
+
+    final List<Object> rows = results.toList();
+    Assertions.assertEquals(2, rows.size());
+    Assertions.assertArrayEquals(new Object[]{"a1"}, (Object[]) rows.get(0));
+    Assertions.assertArrayEquals(new Object[]{"a2"}, (Object[]) rows.get(1));
+    Assertions.assertEquals(List.of("start foo", "end foo", "start bar", "end bar"), events);
+
+    Assertions.assertEquals(2, responseContexts.size());
+    Assertions.assertNotSame(responseContexts.get(0), responseContexts.get(1));
+    Assertions.assertFalse(responseContexts.contains(responseContext));
   }
 
   @Test
