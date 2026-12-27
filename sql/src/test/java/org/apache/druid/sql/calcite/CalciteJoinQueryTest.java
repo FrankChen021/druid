@@ -2964,6 +2964,181 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testNotInCorrelatedSubqueryOverLeftJoin()
+  {
+    // The subquery reads the join with the distinct values of dim2, which can't be vectorized.
+    cannotVectorize();
+
+    // dim2 is NULL for m1 = 2 and m1 = 6. The subquery returns no rows for them, so NOT IN is true.
+    testBuilder()
+        .sql(
+            """
+                SELECT l.m1
+                FROM foo l
+                LEFT JOIN foo r ON l.dim2 = r.dim1
+                WHERE l.dim2 NOT IN (
+                  SELECT q.dim1
+                  FROM foo q
+                  WHERE q.dim1 = l.dim2
+                )"""
+        )
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{1.0f},
+                    new Object[]{2.0f},
+                    new Object[]{4.0f},
+                    new Object[]{6.0f}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testNullSafeCorrelatedCountOverLeftJoin()
+  {
+    // The subquery reads the join with the distinct values of dim2, which can't be vectorized.
+    cannotVectorize();
+
+    // dim2 is NULL for m1 = 2 and m1 = 6. Both rows find each other in the subquery.
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  l.m1,
+                  (SELECT COUNT(*) FROM foo q WHERE q.dim2 IS NOT DISTINCT FROM l.dim2)
+                FROM foo l
+                LEFT JOIN foo r ON l.dim2 = r.dim1"""
+        )
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{1.0f, 2L},
+                    new Object[]{2.0f, 2L},
+                    new Object[]{3.0f, 1L},
+                    new Object[]{4.0f, 2L},
+                    new Object[]{5.0f, 1L},
+                    new Object[]{6.0f, 2L}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testNullSafeCorrelatedMaxOverLeftJoin()
+  {
+    // The subquery reads the join with the distinct values of dim2, which can't be vectorized.
+    cannotVectorize();
+
+    // dim2 is NULL for m1 = 2 and m1 = 6. Both rows find each other in the subquery.
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  l.m1,
+                  (SELECT MAX(q.m1) FROM foo q WHERE q.dim2 IS NOT DISTINCT FROM l.dim2)
+                FROM foo l
+                LEFT JOIN foo r ON l.dim2 = r.dim1"""
+        )
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{1.0f, 4.0f},
+                    new Object[]{2.0f, 6.0f},
+                    new Object[]{3.0f, 3.0f},
+                    new Object[]{4.0f, 4.0f},
+                    new Object[]{5.0f, 5.0f},
+                    new Object[]{6.0f, 6.0f}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testTwoCorrelatedSubqueriesOnSameColumnWithNulls()
+  {
+    // The subquery reads the join with the distinct values of dim2, which can't be vectorized.
+    cannotVectorize();
+
+    // The planner turns the first subquery into a LEFT JOIN on dim2, and the second one into a join on top of it.
+    // dim2 is NULL for m1 = 2 and m1 = 6. The second subquery also counts the row with m1 = 1 for them.
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  l.m1,
+                  (SELECT MAX(q.m1) FROM foo q WHERE q.dim2 = l.dim2),
+                  (SELECT COUNT(*) FROM foo q WHERE q.dim2 = l.dim2 OR q.m1 = 1)
+                FROM foo l"""
+        )
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{1.0f, 4.0f, 2L},
+                    new Object[]{2.0f, null, 1L},
+                    new Object[]{3.0f, 3.0f, 2L},
+                    new Object[]{4.0f, 4.0f, 2L},
+                    new Object[]{5.0f, 5.0f, 2L},
+                    new Object[]{6.0f, null, 1L}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testLateralSubqueryOverLeftJoin()
+  {
+    // The subquery reads the join with the distinct values of dim2, which can't be vectorized.
+    cannotVectorize();
+
+    // dim2 is NULL for m1 = 2 and m1 = 6. Both rows find each other in the subquery.
+    testBuilder()
+        .sql(
+            """
+                SELECT l.m1, q.c
+                FROM foo l
+                LEFT JOIN foo r ON l.dim2 = r.dim1
+                CROSS JOIN LATERAL (
+                  SELECT COUNT(*) AS c
+                  FROM foo q
+                  WHERE q.dim2 IS NOT DISTINCT FROM l.dim2
+                ) q"""
+        )
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{1.0f, 2L},
+                    new Object[]{2.0f, 2L},
+                    new Object[]{3.0f, 1L},
+                    new Object[]{4.0f, 2L},
+                    new Object[]{5.0f, 1L},
+                    new Object[]{6.0f, 2L}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  @Test
   public void testNotInSubqueryWithNonNullKeys()
   {
     testBuilder()
