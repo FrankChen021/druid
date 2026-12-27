@@ -82,6 +82,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -5622,6 +5623,42 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                 new Object[]{"1a", "b"},
                 new Object[]{"defabc", "abc"},
                 new Object[]{"defabc", "b"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The subquery returns the column of the first UNNEST, so the second one needs another name for its own column.
+   */
+  @ValueSource(strings = {"COALESCE(l.v, t.x) = 'xa'", "t.x || l.v = 'axa'"})
+  @ParameterizedTest(name = "{0}")
+  public void testUnnestOverJoinOnUnnestInSubquery(final String condition)
+  {
+    skipVectorize();
+    testBuilder()
+        .sql(
+            StringUtils.format(
+                """
+                    SELECT t.dim1, w.y
+                    FROM (
+                      SELECT
+                        f.dim1,
+                        u.x
+                      FROM foo f
+                      CROSS JOIN UNNEST(STRING_TO_ARRAY(f.dim1, 'b')) AS u(x)
+                      LIMIT 20
+                    ) t
+                    LEFT JOIN lookup.lookyloo l ON t.x = l.k
+                    CROSS JOIN UNNEST(ARRAY[t.dim1, 'z']) AS w(y)
+                    WHERE %s""",
+                condition
+            )
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"abc", "abc"},
+                new Object[]{"abc", "z"}
             )
         )
         .run();

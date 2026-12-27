@@ -135,7 +135,7 @@ public class JoinLeftInputPullUpProgram implements Program
              : visitInputs(join, this::visitDataSource);
     } else if (rel instanceof Unnest) {
       return visitInputs(rel, this::visitInputOfUnnest);
-    } else if (rel instanceof Sort sort && !canSortTable(sort)) {
+    } else if (rel instanceof Sort sort && !canSortTable(sort, plannerContext)) {
       return visitInputs(sort, this::visitFilteredDataSource);
     }
     return visitInputs(rel, this::visit);
@@ -311,7 +311,7 @@ public class JoinLeftInputPullUpProgram implements Program
   /**
    * Whether the engine can sort the rows of a table, or of joins that read it directly, without a subquery.
    */
-  private boolean canSortTable(final Sort sort)
+  public static boolean canSortTable(final Sort sort, final PlannerContext plannerContext)
   {
     final List<RelFieldCollation> fields = sort.getCollation().getFieldCollations();
     return fields.isEmpty()

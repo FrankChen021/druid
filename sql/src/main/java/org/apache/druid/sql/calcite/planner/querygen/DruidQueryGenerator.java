@@ -51,6 +51,7 @@ import org.apache.druid.sql.calcite.rel.logical.DruidLogicalNode;
 import org.apache.druid.sql.calcite.rel.logical.DruidSort;
 import org.apache.druid.sql.calcite.rel.logical.DruidUnion;
 import org.apache.druid.sql.calcite.rule.logical.DruidUnnest;
+import org.apache.druid.sql.calcite.rule.logical.JoinLeftInputPullUpProgram;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
@@ -253,16 +254,23 @@ public class DruidQueryGenerator
       final boolean isInputOfUnnest = stack.size() > 1 && stack.parentNode() instanceof DruidUnnest;
       return new VertexTweaks(
           JoinPosition.analyze(stack),
-          isInputOfUnnest && !isInLeftInputOfOuterJoin(stack)
+          isInputOfUnnest && !needsSubquery(stack)
       );
     }
 
     /**
-     * Whether the current node is a part of the datasource on the left side of a RIGHT or FULL join.
-     * Such a join returns the rows of its right side that have no match once for each segment of that datasource,
-     * and only a subquery is always a single segment.
+     * Whether a join or sort that reads the datasource of the current node needs a subquery in it.
+     * <ul>
+     * <li>
+     * A RIGHT or FULL join returns the rows of its right side that have no match once for each segment of its left side.
+     * Only a subquery is always a single segment.
+     * </li>
+     * <li>
+     * The native engine can sort the rows of a table only by time. Other sorts need the rows of a subquery.
+     * </li>
+     * </ul>
      */
-    private static boolean isInLeftInputOfOuterJoin(DruidNodeStack stack)
+    private static boolean needsSubquery(DruidNodeStack stack)
     {
       for (int i = 1; i < stack.size(); i++) {
         final DruidLogicalNode parent = stack.getNode(i).node;
@@ -273,6 +281,8 @@ public class DruidQueryGenerator
           if (((DruidJoin) parent).getJoinType().generatesNullsOnLeft()) {
             return true;
           }
+        } else if (parent instanceof DruidSort) {
+          return !JoinLeftInputPullUpProgram.canSortTable((DruidSort) parent, stack.getPlannerContext());
         } else if (!(parent instanceof DruidUnnest || parent instanceof Filter || parent instanceof Project)) {
           return false;
         }

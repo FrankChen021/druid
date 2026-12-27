@@ -109,4 +109,31 @@ public class DecoupledPlanningCalciteArraysQueryTest extends CalciteArraysQueryT
         )
         .run();
   }
+
+  /**
+   * The native engine can sort the rows of a table only by time.
+   * It can sort them by another column if a subquery reads the table, so the subquery below the UNNEST has to stay.
+   */
+  @Test
+  public void testSortedJoinWithUnnestOfFilteredTable()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT f.dim1, l.v
+                FROM foo f
+                CROSS JOIN UNNEST(ARRAY[f.dim1, f.dim2]) AS u(x)
+                JOIN lookup.lookyloo l ON u.x = l.k
+                WHERE UPPER(f.dim1) <> '1'
+                ORDER BY f.dim1 DESC"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"def", "xabc"},
+                new Object[]{"abc", "xabc"},
+                new Object[]{"", "xa"}
+            )
+        )
+        .run();
+  }
 }
