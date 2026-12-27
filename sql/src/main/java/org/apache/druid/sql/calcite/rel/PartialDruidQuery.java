@@ -38,15 +38,16 @@ import org.apache.calcite.rel.core.Sort;
 import org.apache.calcite.rel.core.Window;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rex.RexBuilder;
+import org.apache.calcite.rex.RexCall;
 import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.rex.RexUtil;
 import org.apache.calcite.sql.SqlKind;
+import org.apache.calcite.sql.type.SqlTypeUtil;
 import org.apache.calcite.tools.RelBuilder;
 import org.apache.calcite.util.ImmutableIntList;
 import org.apache.druid.java.util.common.ISE;
 import org.apache.druid.query.DataSource;
-import org.apache.druid.segment.column.ColumnHolder;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.run.EngineFeature;
@@ -611,7 +612,8 @@ public class PartialDruidQuery
    *
    * If one of the keys is a FLOOR of __time, the engine sorts the groups by time first, or last if it is the last key.
    * So they have another order if the FLOOR lies between other keys.
-   * To keep this simple, any expression of __time counts as a FLOOR here.
+   * To keep this simple, any expression with a TIMESTAMP or DATE in it counts as a FLOOR here.
+   * The input column doesn't help, because a subquery can rename __time or cast it to a BIGINT.
    *
    * @param keyProject the projection that computes the grouping keys, null if there is none
    */
@@ -622,22 +624,23 @@ public class PartialDruidQuery
       return false;
     }
 
-    final int timeColumn =
-        keyProject == null
-        ? -1
-        : keyProject.getInput().getRowType().getFieldNames().indexOf(ColumnHolder.TIME_COLUMN_NAME);
-
-    if (timeColumn >= 0) {
+    if (keyProject != null) {
       final List<Integer> groupingKeys = aggregate.getGroupSet().asList();
       for (int i = 1; i < groupingKeys.size() - 1; i++) {
         final RexNode key = keyProject.getProjects().get(groupingKeys.get(i));
-        if (!(key instanceof RexInputRef) && RelOptUtil.InputFinder.bits(key).get(timeColumn)) {
+        if (!(key instanceof RexInputRef) && usesDatetime(key)) {
           return false;
         }
       }
     }
 
     return true;
+  }
+
+  private static boolean usesDatetime(final RexNode expression)
+  {
+    return SqlTypeUtil.isDatetime(expression.getType())
+           || expression instanceof RexCall call && call.getOperands().stream().anyMatch(PartialDruidQuery::usesDatetime);
   }
 
   /**

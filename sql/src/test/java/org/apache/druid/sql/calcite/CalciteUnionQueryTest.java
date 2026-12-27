@@ -424,6 +424,80 @@ public class CalciteUnionQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testUnionAllRenamesTimeGroupByFloorBetweenOtherDimensions()
+  {
+    // The arms still read the native column __time, so the native engine sorts the groups by month first.
+    testBuilder()
+        .sql(
+            """
+                SELECT dim2, FLOOR(t TO MONTH), m1
+                FROM (
+                  SELECT
+                    __time AS t,
+                    dim2,
+                    m1
+                  FROM foo
+                  UNION ALL
+                  SELECT
+                    __time AS t,
+                    dim2,
+                    m1
+                  FROM numfoo
+                )
+                GROUP BY 1, 2, 3
+                ORDER BY 1, 2, 3"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, DateTimes.of("2000-01-01").getMillis(), 2.0f},
+                new Object[]{null, DateTimes.of("2001-01-01").getMillis(), 6.0f},
+                new Object[]{"", DateTimes.of("2000-01-01").getMillis(), 3.0f},
+                new Object[]{"a", DateTimes.of("2000-01-01").getMillis(), 1.0f},
+                new Object[]{"a", DateTimes.of("2001-01-01").getMillis(), 4.0f},
+                new Object[]{"abc", DateTimes.of("2001-01-01").getMillis(), 5.0f}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testUnionAllCastsTimeGroupByFloorBetweenOtherDimensions()
+  {
+    // __time is a BIGINT in native queries, so the cast doesn't change anything there.
+    testBuilder()
+        .sql(
+            """
+                SELECT dim2, FLOOR(MILLIS_TO_TIMESTAMP(millis) TO MONTH), m1
+                FROM (
+                  SELECT
+                    CAST(__time AS BIGINT) AS millis,
+                    dim2,
+                    m1
+                  FROM foo
+                  UNION ALL
+                  SELECT
+                    CAST(__time AS BIGINT) AS millis,
+                    dim2,
+                    m1
+                  FROM numfoo
+                )
+                GROUP BY 1, 2, 3
+                ORDER BY 1, 2, 3"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, DateTimes.of("2000-01-01").getMillis(), 2.0f},
+                new Object[]{null, DateTimes.of("2001-01-01").getMillis(), 6.0f},
+                new Object[]{"", DateTimes.of("2000-01-01").getMillis(), 3.0f},
+                new Object[]{"a", DateTimes.of("2000-01-01").getMillis(), 1.0f},
+                new Object[]{"a", DateTimes.of("2001-01-01").getMillis(), 4.0f},
+                new Object[]{"abc", DateTimes.of("2001-01-01").getMillis(), 5.0f}
+            )
+        )
+        .run();
+  }
+
+  @Test
   public void testUnionAllArmComputesTimeMax()
   {
     testBuilder()
