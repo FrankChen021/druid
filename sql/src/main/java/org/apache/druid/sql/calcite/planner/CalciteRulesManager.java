@@ -35,6 +35,7 @@ import org.apache.calcite.plan.volcano.AbstractConverter;
 import org.apache.calcite.plan.volcano.VolcanoPlanner;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.core.Aggregate;
+import org.apache.calcite.rel.core.Join;
 import org.apache.calcite.rel.core.RelFactories;
 import org.apache.calcite.rel.metadata.DefaultRelMetadataProvider;
 import org.apache.calcite.rel.rules.AggregateExpandDistinctAggregatesRule;
@@ -45,6 +46,7 @@ import org.apache.calcite.rel.rules.FilterCorrelateRule;
 import org.apache.calcite.rel.rules.FilterJoinRule.FilterIntoJoinRule.FilterIntoJoinRuleConfig;
 import org.apache.calcite.rel.rules.FilterProjectTransposeRule;
 import org.apache.calcite.rel.rules.JoinExtractFilterRule;
+import org.apache.calcite.rel.rules.JoinPushExpressionsRule;
 import org.apache.calcite.rel.rules.JoinPushThroughJoinRule;
 import org.apache.calcite.rel.rules.ProjectMergeRule;
 import org.apache.calcite.rel.rules.ProjectRemoveRule;
@@ -302,11 +304,12 @@ public class CalciteRulesManager
     builder.addRuleInstance(FilterCorrelateRule.Config.DEFAULT.toRule());
     builder.addRuleInstance(filterProjectTransposeRule(plannerContext));
     builder.addRuleInstance(JoinExtractFilterRule.Config.DEFAULT.toRule());
-    // Run these two rules together, because a filter may have to pass several joins with projections between them.
+    // Run these rules together, because a filter may have to pass several joins with projections between them.
     builder.addRuleCollection(
         ImmutableList.of(
             FilterIntoJoinRuleConfig.DEFAULT.withPredicate(DruidJoinRule::isSupportedPredicate).toRule(),
-            filterProjectTransposeRule(plannerContext)
+            filterProjectTransposeRule(plannerContext),
+            sortMergeJoinPushExpressionsRule(plannerContext)
         )
     );
     builder.addRuleInstance(new LogicalUnnestRule());
@@ -515,6 +518,27 @@ public class CalciteRulesManager
   private FilterProjectTransposeRule filterProjectTransposeRule(PlannerContext plannerContext)
   {
     return FilterProjectTransposeRule.Config.DEFAULT.withBloat(getBloatProperty(plannerContext)).toRule();
+  }
+
+  /**
+   * Computes the expressions in conditions of sort-merge joins below the join, because these joins can only compare columns.
+   * <p>
+   * {@link CoreRules#JOIN_PUSH_EXPRESSIONS} in {@link #BASE_RULES} does this for all joins.
+   * This rule is for filters that become a part of a join condition later.
+   * It leaves out broadcast joins, which can compute expressions of the left input themselves.
+   * In native queries, an additional projection could turn the left input into a subquery.
+   */
+  private static RelOptRule sortMergeJoinPushExpressionsRule(final PlannerContext plannerContext)
+  {
+    return JoinPushExpressionsRule.Config.DEFAULT
+        .withOperandSupplier(
+            b -> b.operand(Join.class)
+                  .predicate(join -> QueryUtils.getJoinAlgorithm(join, plannerContext) == JoinAlgorithm.SORT_MERGE)
+                  .anyInputs()
+        )
+        .withDescription("JoinPushExpressionsRule:sort-merge")
+        .as(JoinPushExpressionsRule.Config.class)
+        .toRule();
   }
 
   private int getBloatProperty(PlannerContext plannerContext)
