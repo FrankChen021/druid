@@ -33,6 +33,8 @@ import org.apache.calcite.rel.core.TableScan;
 import org.apache.calcite.rel.core.Union;
 import org.apache.calcite.rel.core.Window;
 import org.apache.calcite.rel.metadata.RelColumnOrigin;
+import org.apache.calcite.rel.metadata.RelMdUtil;
+import org.apache.calcite.rel.metadata.RelMetadataQuery;
 import org.apache.calcite.rel.rules.SortJoinTransposeRule;
 import org.apache.calcite.rel.rules.SortUnionTransposeRule;
 import org.apache.druid.query.UnionDataSource;
@@ -80,6 +82,7 @@ public class DruidSortTransposeRules
       final Sort sort = call.rel(0);
       final Union union = call.rel(1);
       return super.matches(call)
+             && !union.getInputs().stream().allMatch(input -> isLimited(input, sort, call.getMetadataQuery()))
              && (!usesNativeQueries(plannerContext)
                  || (!readsTables(union)
                      && union.getInputs()
@@ -110,6 +113,10 @@ public class DruidSortTransposeRules
       if (sort.fetch == null || !super.matches(call)) {
         return false;
       }
+      final RelNode sortedInput = join.getJoinType() == JoinRelType.LEFT ? join.getLeft() : join.getRight();
+      if (isLimited(sortedInput, sort, call.getMetadataQuery())) {
+        return false;
+      }
       if (!usesNativeQueries(plannerContext)) {
         return true;
       }
@@ -122,6 +129,20 @@ public class DruidSortTransposeRules
         return canSort(join.getRight(), rightCollation, plannerContext, call);
       }
     }
+  }
+
+  /**
+   * Whether the input can't have more rows than the sort returns, so a pushed sort would not reduce them.
+   * <p>
+   * This also makes sure that each sort is pushed only once.
+   * For that, Calcite's rules check whether the input has the order of the sort already.
+   * But this order may be hard to recognize, because other rules simplify the pushed sort:
+   * in {@code SELECT 1 AS a, x AS b, x AS c FROM t}, a sort by {@code a, b, c} becomes a sort by {@code x}.
+   * Then the planner would push the same sort again and again, until it reaches its limit and skips all other rules.
+   */
+  private static boolean isLimited(final RelNode input, final Sort sort, final RelMetadataQuery mq)
+  {
+    return RelMdUtil.checkInputForCollationAndLimit(mq, input, RelCollations.EMPTY, sort.offset, sort.fetch);
   }
 
   /**
