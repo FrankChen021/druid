@@ -72,6 +72,7 @@ import java.nio.ByteBuffer;
 import java.util.BitSet;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.function.Function;
@@ -858,12 +859,16 @@ public class VariantColumn<TStringDictionary extends Indexed<ByteBuffer>>
   }
 
   /**
-   * Returns true if some rows are strings or numbers, false if all rows are arrays or null.
+   * Returns true if some rows can be strings or numbers, false if it is known that all rows are arrays or null.
    */
   public boolean hasScalars()
   {
-    return variantTypes != null
-           && FieldTypeInfo.convertToSet(variantTypes.getByteValue()).stream().anyMatch(x -> !x.isArray());
+    if (variantTypes == null) {
+      return false;
+    }
+    final Set<ColumnType> types = FieldTypeInfo.convertToSet(variantTypes.getByteValue());
+    // columns of projections are stored without their types
+    return types.isEmpty() || types.stream().anyMatch(x -> !x.isArray());
   }
 
   @Override

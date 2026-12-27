@@ -417,8 +417,9 @@ public class VariantColumnSupplierTest extends InitializedNullHandlingTest
         fields.get(NestedPathFinder.JSON_PATH_ROOT)
     );
     final ExpressionType expressionType = ExpressionType.fromColumnTypeStrict(expectedLogicalType);
+    // if the column is stored without types, it is not known what the rows are
     Assertions.assertEquals(
-        data.stream().anyMatch(row -> row != null && !(row instanceof List)),
+        expectedType.isEmpty() || data.stream().anyMatch(row -> row != null && !(row instanceof List)),
         column.hasScalars()
     );
 
