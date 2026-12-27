@@ -62,7 +62,9 @@ import org.apache.druid.query.aggregation.firstlast.last.StringLastAggregatorFac
 import org.apache.druid.query.aggregation.post.FinalizingFieldAccessPostAggregator;
 import org.apache.druid.segment.column.ColumnHolder;
 import org.apache.druid.segment.column.ColumnType;
+import org.apache.druid.segment.column.Types;
 import org.apache.druid.sql.calcite.aggregation.Aggregation;
+import org.apache.druid.sql.calcite.aggregation.Aggregations;
 import org.apache.druid.sql.calcite.aggregation.SqlAggregator;
 import org.apache.druid.sql.calcite.expression.DefaultOperandTypeChecker;
 import org.apache.druid.sql.calcite.expression.DruidExpression;
@@ -229,7 +231,13 @@ public class EarliestLatestAnySqlAggregator implements SqlAggregator
                           );
     }
 
-    final String fieldName = getColumnName(virtualColumnRegistry, args.get(0), rexNodes.get(0));
+    final String fieldName = getColumnName(
+        plannerContext,
+        virtualColumnRegistry,
+        inputAccessor,
+        args.get(0),
+        rexNodes.get(0)
+    );
 
     if (!inputAccessor.getInputRowSignature().contains(ColumnHolder.TIME_COLUMN_NAME)
         && (aggregatorType == AggregatorType.LATEST || aggregatorType == AggregatorType.EARLIEST)) {
@@ -293,19 +301,32 @@ public class EarliestLatestAnySqlAggregator implements SqlAggregator
   }
 
   static String getColumnName(
-      VirtualColumnRegistry virtualColumnRegistry,
-      DruidExpression arg,
-      RexNode rexNode
+      final PlannerContext plannerContext,
+      final VirtualColumnRegistry virtualColumnRegistry,
+      final InputAccessor inputAccessor,
+      final DruidExpression arg,
+      final RexNode rexNode
   )
   {
-    String columnName;
-    if (arg.isDirectColumnAccess()) {
-      columnName = arg.getDirectColumn();
+    final RelDataType dataType = rexNode.getType();
+    final DruidExpression expression;
+    if (Types.isNumeric(Calcites.getColumnTypeForRelDataType(dataType))) {
+      // The aggregators for numbers cannot read a string column.
+      // So keep the cast if the argument is a string that is cast to a number.
+      expression = Aggregations.toDruidExpressionForNumericAggregator(
+          plannerContext,
+          inputAccessor.getInputRowSignature(),
+          rexNode
+      );
     } else {
-      final RelDataType dataType = rexNode.getType();
-      columnName = virtualColumnRegistry.getOrCreateVirtualColumnForExpression(arg, dataType);
+      expression = arg;
     }
-    return columnName;
+
+    if (expression.isDirectColumnAccess()) {
+      return expression.getDirectColumn();
+    } else {
+      return virtualColumnRegistry.getOrCreateVirtualColumnForExpression(expression, dataType);
+    }
   }
 
   static class EarliestLatestReturnTypeInference implements SqlReturnTypeInference
