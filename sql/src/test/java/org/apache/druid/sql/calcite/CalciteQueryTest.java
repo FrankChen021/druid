@@ -1682,6 +1682,55 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
     );
   }
 
+  @Test
+  public void testLatestInSortedSubquery()
+  {
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT latestValue, COUNT(*)
+                FROM (
+                  SELECT
+                    dim1,
+                    LATEST(dim2) AS latestValue
+                  FROM foo
+                  GROUP BY dim1
+                  ORDER BY latestValue DESC
+                  LIMIT 3
+                )
+                GROUP BY latestValue"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"a", 2L},
+                new Object[]{"abc", 1L}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testApproxCountDistinctInSortedSubquery()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT SUM(uniqueValues)
+                FROM (
+                  SELECT
+                    dim2,
+                    APPROX_COUNT_DISTINCT(dim1) AS uniqueValues
+                  FROM foo
+                  GROUP BY dim2
+                  ORDER BY uniqueValues DESC, dim2
+                  LIMIT 3
+                )"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{5L}))
+        .run();
+  }
+
   // This test the off-heap (buffer) version of the AnyAggregator (Double/Float/Long)
   @Test
   public void testPrimitiveAnyInSubquery()

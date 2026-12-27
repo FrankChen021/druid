@@ -28,6 +28,7 @@ import org.apache.druid.query.aggregation.PostAggregator;
 import org.apache.druid.query.cache.CacheKeyBuilder;
 import org.apache.druid.segment.ColumnInspector;
 import org.apache.druid.segment.column.ColumnType;
+import org.apache.druid.segment.column.ValueType;
 
 import javax.annotation.Nullable;
 import java.util.Comparator;
@@ -120,10 +121,15 @@ public class FinalizingFieldAccessPostAggregator implements PostAggregator
     final ColumnType finalizedType;
 
     if (aggregators != null && aggregators.containsKey(fieldName)) {
-      //noinspection unchecked
-      theComparator = aggregators.get(fieldName).getComparator();
       theFinalizer = aggregators.get(fieldName)::finalizeComputation;
       finalizedType = aggregators.get(fieldName).getResultType();
+      if (finalizedType == null || finalizedType.is(ValueType.COMPLEX)) {
+        //noinspection unchecked
+        theComparator = aggregators.get(fieldName).getComparator();
+      } else {
+        // The comparator of the aggregator is for values that aren't finalized, which can have another type.
+        theComparator = finalizedType.getNullableStrategy();
+      }
     } else {
       //noinspection unchecked
       theComparator = (Comparator) Comparators.naturalNullsFirst();

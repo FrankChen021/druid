@@ -22,7 +22,6 @@ package org.apache.druid.query.aggregation.hyperloglog;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.google.common.base.Preconditions;
-import com.google.common.collect.Ordering;
 import com.google.common.collect.Sets;
 import org.apache.druid.query.aggregation.AggregatorFactory;
 import org.apache.druid.query.aggregation.PostAggregator;
@@ -40,8 +39,9 @@ import java.util.Set;
  */
 public class HyperUniqueFinalizingPostAggregator implements PostAggregator
 {
-  private static final Comparator<Double> DOUBLE_COMPARATOR =
-      Ordering.from((Comparator<Double>) (lhs, rhs) -> Double.compare(lhs, rhs)).nullsFirst();
+  // The estimate is a Long if the aggregator rounds it.
+  private static final Comparator<Number> COMPARATOR =
+      Comparator.nullsFirst(Comparator.comparingDouble(Number::doubleValue));
 
   private final String name;
   private final String fieldName;
@@ -77,9 +77,9 @@ public class HyperUniqueFinalizingPostAggregator implements PostAggregator
   }
 
   @Override
-  public Comparator<Double> getComparator()
+  public Comparator<Number> getComparator()
   {
-    return DOUBLE_COMPARATOR;
+    return COMPARATOR;
   }
 
   @Override
