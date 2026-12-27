@@ -256,17 +256,16 @@ public class WindowOperatorQueryQueryToolChest extends QueryToolChest<RowsAndCol
     private static Sequence asFrames(final Sequence<RowsAndColumns> baseSequence, final WindowOperatorQuery query)
     {
       final List<String> columnNames = query.getRowSignature().getColumnNames();
-      return baseSequence.map(
+      return baseSequence.flatMap(
           rac -> {
             // The rows can have more columns than the result of the query.
             // Leave them out, because the outer query may use the same names for its own columns.
-            FrameMaker frameMaker = FrameMaker.fromRAC(
+            final FrameMaker frameMaker = FrameMaker.fromRAC(
                 RowsAndColumnsDecorator.fromRAC(rac).restrictColumns(columnNames)
             );
-            return new FrameSignaturePair(
-                frameMaker.toColumnBasedFrame(),
-                frameMaker.computeSignature()
-            );
+            final RowSignature signature = frameMaker.computeSignature();
+            return Sequences.simple(frameMaker.toColumnBasedFrames())
+                            .map(frame -> new FrameSignaturePair(frame, signature));
           }
       );
     }

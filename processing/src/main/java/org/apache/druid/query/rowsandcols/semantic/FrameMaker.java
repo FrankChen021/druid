@@ -23,6 +23,8 @@ import org.apache.druid.frame.Frame;
 import org.apache.druid.query.rowsandcols.RowsAndColumns;
 import org.apache.druid.segment.column.RowSignature;
 
+import java.util.List;
+
 public interface FrameMaker
 {
   static FrameMaker fromRAC(RowsAndColumns rac)
@@ -36,5 +38,8 @@ public interface FrameMaker
 
   RowSignature computeSignature();
 
-  Frame toColumnBasedFrame();
+  /**
+   * Writes all rows into frames. That's a single frame, unless the rows need more space than one frame can have.
+   */
+  List<Frame> toColumnBasedFrames();
 }

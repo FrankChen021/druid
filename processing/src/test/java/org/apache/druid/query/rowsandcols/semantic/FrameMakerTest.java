@@ -19,15 +19,21 @@
 
 package org.apache.druid.query.rowsandcols.semantic;
 
+import com.google.common.collect.Iterables;
+import org.apache.druid.error.DruidException;
 import org.apache.druid.frame.Frame;
 import org.apache.druid.query.rowsandcols.ArrayListRowsAndColumnsTest;
 import org.apache.druid.query.rowsandcols.MapOfColumnsRowsAndColumns;
 import org.apache.druid.query.rowsandcols.column.ColumnAccessor;
+import org.apache.druid.query.rowsandcols.column.IntArrayColumn;
 import org.apache.druid.query.rowsandcols.concrete.ColumnBasedFrameRowsAndColumns;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.stream.IntStream;
 
 public class FrameMakerTest
 {
@@ -55,7 +61,7 @@ public class FrameMakerTest
 
     Assertions.assertEquals(ROW_SIGNATURE, frameMaker.computeSignature());
 
-    final Frame frame = frameMaker.toColumnBasedFrame();
+    final Frame frame = Iterables.getOnlyElement(frameMaker.toColumnBasedFrames());
     ColumnBasedFrameRowsAndColumns columnBasedFrameRowsAndColumns = new ColumnBasedFrameRowsAndColumns(
         frame,
         frameMaker.computeSignature()
@@ -72,5 +78,50 @@ public class FrameMakerTest
       }
     }
     Assertions.assertEquals(3, frame.numRows());
+  }
+
+  @Test
+  public void testRowsForSeveralFrames()
+  {
+    final int numRows = 10_000;
+    final MapOfColumnsRowsAndColumns rac = MapOfColumnsRowsAndColumns.of(
+        "m1", new IntArrayColumn(IntStream.range(0, numRows).toArray())
+    );
+
+    final FrameMaker frameMaker = new DefaultFrameMaker(rac, 20_000);
+    final List<Frame> frames = frameMaker.toColumnBasedFrames();
+
+    Assertions.assertTrue(frames.size() > 1);
+    int row = 0;
+    for (final Frame frame : frames) {
+      final ColumnAccessor column =
+          new ColumnBasedFrameRowsAndColumns(frame, frameMaker.computeSignature()).findColumn("m1").toAccessor();
+      for (int i = 0; i < column.numRows(); i++) {
+        Assertions.assertEquals(row++, column.getInt(i));
+      }
+    }
+    Assertions.assertEquals(numRows, row);
+  }
+
+  @Test
+  public void testRowLargerThanFrame()
+  {
+    final MapOfColumnsRowsAndColumns rac = MapOfColumnsRowsAndColumns
+        .builder()
+        .add("dim1", ColumnType.STRING, "a", "b".repeat(20_000))
+        .build();
+
+    final FrameMaker frameMaker = new DefaultFrameMaker(rac, 10_000);
+    final DruidException e = Assertions.assertThrows(DruidException.class, frameMaker::toColumnBasedFrames);
+    Assertions.assertEquals(DruidException.Category.CAPACITY_EXCEEDED, e.getCategory());
+  }
+
+  @Test
+  public void testNoRows()
+  {
+    final FrameMaker frameMaker = FrameMaker.fromRAC(
+        MapOfColumnsRowsAndColumns.of("m1", new IntArrayColumn(new int[0]))
+    );
+    Assertions.assertEquals(0, Iterables.getOnlyElement(frameMaker.toColumnBasedFrames()).numRows());
   }
 }
