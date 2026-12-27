@@ -46,6 +46,7 @@ import org.apache.calcite.sql.fun.SqlStdOperatorTable;
 import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.calcite.tools.RelBuilder;
 import org.apache.calcite.util.ImmutableBitSet;
+import org.apache.druid.segment.column.ColumnHolder;
 import org.apache.druid.sql.calcite.planner.DruidTypeSystem;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.run.EngineFeature;
@@ -235,18 +236,27 @@ public class PartialDruidQueryTest extends InitializedNullHandlingTest
   @Test
   public void test_computeInputCollation_groupsWithExpression()
   {
-    final PartialDruidQuery query = PartialDruidQuery.create(input);
-    final PartialDruidQuery projected = query.withSelectProject(
+    final PartialDruidQuery query =
+        PartialDruidQuery.create(builder.values(new String[]{"a", ColumnHolder.TIME_COLUMN_NAME, "c"}, 1, 2, 3).build());
+
+    final PartialDruidQuery timeExpression = query.withSelectProject(
         (Project) builder.push(query.leafRel())
                          .project(builder.field(A), plusOne(B), builder.field(C))
                          .build()
     );
-
     // The native engine sorts by time first if this expression is a FLOOR of __time.
-    assertInputOrder(outerQuery(groupBy(projected, ImmutableBitSet.of(A, B, C))));
+    assertInputOrder(outerQuery(groupBy(timeExpression, ImmutableBitSet.of(A, B, C))));
     // But not if it's the first or the last grouping key.
-    assertInputOrder(outerQuery(groupBy(projected, ImmutableBitSet.of(B, C))), asc(0), asc(1));
-    assertInputOrder(outerQuery(groupBy(projected, ImmutableBitSet.of(A, B))), asc(0), asc(1));
+    assertInputOrder(outerQuery(groupBy(timeExpression, ImmutableBitSet.of(B, C))), asc(0), asc(1));
+    assertInputOrder(outerQuery(groupBy(timeExpression, ImmutableBitSet.of(A, B))), asc(0), asc(1));
+
+    // Expressions of other columns don't change the order.
+    final PartialDruidQuery otherExpression = query.withSelectProject(
+        (Project) builder.push(query.leafRel())
+                         .project(builder.field(A), plusOne(C), builder.field(B))
+                         .build()
+    );
+    assertInputOrder(outerQuery(groupBy(otherExpression, ImmutableBitSet.of(A, B, C))), asc(A), asc(B), asc(C));
   }
 
   @Test

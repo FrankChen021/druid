@@ -10442,6 +10442,110 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testGroupByFloorTimeBetweenOtherDimensionsWithOrderBy()
+  {
+    testQuery(
+        """
+            SELECT dim2, FLOOR(__time TO MONTH), m1
+            FROM foo
+            GROUP BY 1, 2, 3
+            ORDER BY 1, 2, 3""",
+        ImmutableList.of(
+            GroupByQuery.builder()
+                        .setDataSource(CalciteTests.DATASOURCE1)
+                        .setInterval(querySegmentSpec(Filtration.eternity()))
+                        .setGranularity(Granularities.ALL)
+                        .setVirtualColumns(
+                            expressionVirtualColumn(
+                                "v0",
+                                "timestamp_floor(\"__time\",'P1M',null,'UTC')",
+                                ColumnType.LONG
+                            )
+                        )
+                        .setDimensions(
+                            dimensions(
+                                new DefaultDimensionSpec("dim2", "d0"),
+                                new DefaultDimensionSpec("v0", "d1", ColumnType.LONG),
+                                new DefaultDimensionSpec("m1", "d2", ColumnType.FLOAT)
+                            )
+                        )
+                        .setLimitSpec(
+                            new DefaultLimitSpec(
+                                ImmutableList.of(
+                                    new OrderByColumnSpec("d0", OrderByColumnSpec.Direction.ASCENDING),
+                                    new OrderByColumnSpec(
+                                        "d1",
+                                        OrderByColumnSpec.Direction.ASCENDING,
+                                        StringComparators.NUMERIC
+                                    ),
+                                    new OrderByColumnSpec(
+                                        "d2",
+                                        OrderByColumnSpec.Direction.ASCENDING,
+                                        StringComparators.NUMERIC
+                                    )
+                                ),
+                                Integer.MAX_VALUE
+                            )
+                        )
+                        .setContext(withTimestampResultContext(QUERY_CONTEXT_DEFAULT, "d1", 1, Granularities.MONTH))
+                        .build()
+        ),
+        ImmutableList.of(
+            new Object[]{null, timestamp("2000-01-01"), 2.0f},
+            new Object[]{null, timestamp("2001-01-01"), 6.0f},
+            new Object[]{"", timestamp("2000-01-01"), 3.0f},
+            new Object[]{"a", timestamp("2000-01-01"), 1.0f},
+            new Object[]{"a", timestamp("2001-01-01"), 4.0f},
+            new Object[]{"abc", timestamp("2001-01-01"), 5.0f}
+        )
+    );
+  }
+
+  @Test
+  public void testGroupByFloorTimeBetweenOtherDimensionsWithHavingAndLimit()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim2, FLOOR(__time TO MONTH), m1
+                FROM foo
+                GROUP BY 1, 2, 3
+                HAVING COUNT(*) > 0
+                ORDER BY 1, 2, 3
+                LIMIT 2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, timestamp("2000-01-01"), 2.0f},
+                new Object[]{null, timestamp("2001-01-01"), 6.0f}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testGroupByWithOrderByAggregatorAndOffsetWithoutLimit()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim2, SUM(m1)
+                FROM foo
+                GROUP BY dim2
+                ORDER BY SUM(m1) DESC
+                OFFSET 1"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"a", 5.0},
+                new Object[]{"abc", 5.0},
+                new Object[]{"", 3.0}
+            )
+        )
+        .run();
+  }
+
+  @Test
   public void testGroupByFloorTimeAndOneOtherDimensionWithOrderBy()
   {
     testQuery(

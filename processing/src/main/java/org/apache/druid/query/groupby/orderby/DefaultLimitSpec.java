@@ -242,9 +242,8 @@ public class DefaultLimitSpec implements LimitSpec
       if (timestampField != null && !timestampField.isEmpty()) {
         // Will NPE if the key is not set
         int timestampResultFieldIndex = queryContext.get(QueryContextParameters.TIMESTAMP_RESULT_FIELD_IN_ORIGINAL_DIMENSIONS);
-        sortingNeeded = query.getContextSortByDimsFirst()
-                        ? timestampResultFieldIndex != query.getDimensions().size() - 1
-                        : timestampResultFieldIndex != 0;
+        // GroupingEngine sorts by time first, or last if this is the last dimension.
+        sortingNeeded = timestampResultFieldIndex != 0 && timestampResultFieldIndex != dimensions.size() - 1;
       }
     }
 
@@ -266,7 +265,7 @@ public class DefaultLimitSpec implements LimitSpec
       if (isLimited()) {
         sortAndLimitFn = results -> new TopNSequence<>(results, ordering, limit + offset);
       } else {
-        sortAndLimitFn = results -> Sequences.sort(results, ordering).limit(limit + offset);
+        sortAndLimitFn = results -> Sequences.sort(results, ordering);
       }
     } else {
       if (isLimited()) {

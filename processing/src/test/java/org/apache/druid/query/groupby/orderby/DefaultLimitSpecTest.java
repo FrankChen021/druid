@@ -22,6 +22,7 @@ package org.apache.druid.query.groupby.orderby;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.base.Function;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.Lists;
 import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.granularity.Granularities;
 import org.apache.druid.java.util.common.guava.Sequence;
@@ -38,6 +39,8 @@ import org.apache.druid.segment.TestHelper;
 import org.apache.druid.segment.column.ColumnType;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 
@@ -344,6 +347,71 @@ public class DefaultLimitSpecTest
     Assertions.assertEquals(
         ImmutableList.of(testRowsList.get(0), testRowsList.get(1)),
         limitFn.apply(Sequences.simple(testRowsList)).toList()
+    );
+  }
+
+  /**
+   * The engine sorts the groups by time first, or last if the time is the last dimension.
+   * So the rows are already sorted by the dimensions, unless the time lies between other dimensions.
+   */
+  @ParameterizedTest
+  @ValueSource(ints = {0, 1, 2})
+  public void testBuildWithTimestampResultField(final int timestampResultFieldIndex)
+  {
+    final GroupByQuery query =
+        GroupByQuery.builder()
+                    .setDataSource("dummy")
+                    .setInterval("1000/3000")
+                    .setDimensions(
+                        new DefaultDimensionSpec("d0", "d0", ColumnType.LONG),
+                        new DefaultDimensionSpec("d1", "d1", ColumnType.LONG),
+                        new DefaultDimensionSpec("d2", "d2", ColumnType.LONG)
+                    )
+                    .setGranularity(Granularities.ALL)
+                    .setContext(
+                        QueryContext.ofMap(
+                            QueryContextParameters.TIMESTAMP_RESULT_FIELD,
+                            "d" + timestampResultFieldIndex,
+                            QueryContextParameters.TIMESTAMP_RESULT_FIELD_IN_ORIGINAL_DIMENSIONS,
+                            timestampResultFieldIndex
+                        )
+                    )
+                    .build();
+    final DefaultLimitSpec limitSpec = new DefaultLimitSpec(
+        ImmutableList.of(
+            new OrderByColumnSpec("d0", OrderByColumnSpec.Direction.ASCENDING, StringComparators.NUMERIC)
+        ),
+        null
+    );
+    final List<ResultRow> rows = ImmutableList.of(ResultRow.of(2L, 1L, 3L), ResultRow.of(1L, 2L, 3L));
+
+    Assertions.assertEquals(
+        timestampResultFieldIndex == 1 ? Lists.reverse(rows) : rows,
+        limitSpec.build(query).apply(Sequences.simple(rows)).toList()
+    );
+  }
+
+  @Test
+  public void testBuildWithOffsetAndWithoutLimit()
+  {
+    final DefaultLimitSpec limitSpec = new DefaultLimitSpec(
+        ImmutableList.of(
+            new OrderByColumnSpec("k1", OrderByColumnSpec.Direction.DESCENDING, StringComparators.NUMERIC)
+        ),
+        1,
+        null
+    );
+    final GroupByQuery query =
+        GroupByQuery.builder()
+                    .setDataSource("dummy")
+                    .setInterval("1000/3000")
+                    .setDimensions(new DefaultDimensionSpec("k1", "k1", ColumnType.DOUBLE))
+                    .setGranularity(Granularities.ALL)
+                    .build();
+
+    Assertions.assertEquals(
+        ImmutableList.of(testRowsList.get(0), testRowsList.get(2)),
+        limitSpec.build(query).apply(Sequences.simple(testRowsList)).toList()
     );
   }
 

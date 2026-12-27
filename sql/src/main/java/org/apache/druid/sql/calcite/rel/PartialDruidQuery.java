@@ -46,6 +46,7 @@ import org.apache.calcite.tools.RelBuilder;
 import org.apache.calcite.util.ImmutableIntList;
 import org.apache.druid.java.util.common.ISE;
 import org.apache.druid.query.DataSource;
+import org.apache.druid.segment.column.ColumnHolder;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.run.EngineFeature;
@@ -535,9 +536,8 @@ public class PartialDruidQuery
         final RelCollation collation = leafRelTraits.getTrait(RelCollationTraitDef.INSTANCE);
         if (plannerContext.featureAvailable(EngineFeature.GROUPBY_IMPLICITLY_SORTS)
             && (collation == null || collation.getFieldCollations().isEmpty())
-            && aggregate.getGroupSets().size() == 1) {
+            && isSortedByGroupingKeys(aggregate, selectProject)) {
           // Druid sorts by grouping keys when grouping. Add the collation.
-          // Note: [aggregate.getGroupSets().size() == 1] above means that collation isn't added for GROUPING SETS.
           return leafRelTraits.plus(convention).plus(computeGroupingCollation());
         }
         // Fall through.
@@ -597,29 +597,41 @@ public class PartialDruidQuery
     } else if (sort != null) {
       return projectCollation(sort.getCollation(), sortProject);
     } else if (aggregate != null) {
-      return isSortedByGroupingKeys(plannerContext) ? computeGroupingCollation() : RelCollations.EMPTY;
+      return plannerContext.featureAvailable(EngineFeature.GROUPBY_IMPLICITLY_SORTS)
+             && isSortedByGroupingKeys(aggregate, selectProject)
+             ? computeGroupingCollation()
+             : RelCollations.EMPTY;
     } else {
       return projectCollation(computeInputCollation(plannerContext), selectProject);
     }
   }
 
   /**
-   * Whether the groups of {@link #aggregate} are sorted by the grouping keys.
+   * Whether the native engine returns the groups of an aggregate sorted by the grouping keys.
    *
-   * If a key between the first and the last one is a FLOOR of __time, the native engine sorts the groups by time first.
-   * To keep this simple, any expression counts as a FLOOR here.
+   * If one of the keys is a FLOOR of __time, the engine sorts the groups by time first, or last if it is the last key.
+   * So they have another order if the FLOOR lies between other keys.
+   * To keep this simple, any expression of __time counts as a FLOOR here.
+   *
+   * @param keyProject the projection that computes the grouping keys, null if there is none
    */
-  private boolean isSortedByGroupingKeys(final PlannerContext plannerContext)
+  public static boolean isSortedByGroupingKeys(final Aggregate aggregate, @Nullable final Project keyProject)
   {
-    if (!plannerContext.featureAvailable(EngineFeature.GROUPBY_IMPLICITLY_SORTS)
-        || aggregate.getGroupSets().size() != 1) {
+    if (aggregate.getGroupSets().size() != 1) {
+      // GROUPING SETS
       return false;
     }
 
-    if (selectProject != null) {
+    final int timeColumn =
+        keyProject == null
+        ? -1
+        : keyProject.getInput().getRowType().getFieldNames().indexOf(ColumnHolder.TIME_COLUMN_NAME);
+
+    if (timeColumn >= 0) {
       final List<Integer> groupingKeys = aggregate.getGroupSet().asList();
       for (int i = 1; i < groupingKeys.size() - 1; i++) {
-        if (!(selectProject.getProjects().get(groupingKeys.get(i)) instanceof RexInputRef)) {
+        final RexNode key = keyProject.getProjects().get(groupingKeys.get(i));
+        if (!(key instanceof RexInputRef) && RelOptUtil.InputFinder.bits(key).get(timeColumn)) {
           return false;
         }
       }

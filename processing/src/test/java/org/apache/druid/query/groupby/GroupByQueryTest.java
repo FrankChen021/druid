@@ -27,12 +27,15 @@ import nl.jqno.equalsverifier.EqualsVerifier;
 import nl.jqno.equalsverifier.Warning;
 import org.apache.druid.java.util.common.Intervals;
 import org.apache.druid.java.util.common.granularity.Granularities;
+import org.apache.druid.java.util.common.guava.Sequences;
 import org.apache.druid.math.expr.ExprMacroTable;
 import org.apache.druid.query.Query;
+import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.QueryRunnerTestHelper;
 import org.apache.druid.query.aggregation.AggregatorFactory;
 import org.apache.druid.query.aggregation.LongSumAggregatorFactory;
 import org.apache.druid.query.aggregation.post.FieldAccessPostAggregator;
+import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.dimension.DefaultDimensionSpec;
 import org.apache.druid.query.groupby.orderby.DefaultLimitSpec;
 import org.apache.druid.query.groupby.orderby.OrderByColumnSpec;
@@ -315,6 +318,54 @@ public class GroupByQueryTest extends InitializedNullHandlingTest
         buildSpec.getVirtualColumns()
     );
     Assertions.assertEquals(Cursors.ascendingTimeOrder(), buildSpec.getPreferredOrdering());
+  }
+
+  /**
+   * The context parameters for the time column decide whether the results have to be sorted.
+   */
+  @Test
+  public void testPostProcessAfterOverriddenContext()
+  {
+    final GroupByQuery query =
+        GroupByQuery.builder()
+                    .setDataSource(QueryRunnerTestHelper.DATA_SOURCE)
+                    .setQuerySegmentSpec(QueryRunnerTestHelper.FIRST_TO_THIRD)
+                    .setDimensions(
+                        new DefaultDimensionSpec("x", "d0", ColumnType.LONG),
+                        new DefaultDimensionSpec("t", "d1", ColumnType.LONG),
+                        new DefaultDimensionSpec("y", "d2", ColumnType.LONG)
+                    )
+                    .setGranularity(Granularities.ALL)
+                    .setLimitSpec(
+                        new DefaultLimitSpec(
+                            ImmutableList.of(
+                                new OrderByColumnSpec(
+                                    "d0",
+                                    OrderByColumnSpec.Direction.ASCENDING,
+                                    StringComparators.NUMERIC
+                                )
+                            ),
+                            1
+                        )
+                    )
+                    .build();
+    final List<ResultRow> rows = ImmutableList.of(ResultRow.of(2L, 1L, 3L), ResultRow.of(1L, 2L, 3L));
+
+    Assertions.assertEquals(
+        ImmutableList.of(rows.get(0)),
+        query.postProcess(Sequences.simple(rows)).toList()
+    );
+    Assertions.assertEquals(
+        ImmutableList.of(rows.get(1)),
+        query.withOverriddenContext(
+            QueryContext.ofMap(
+                QueryContextParameters.TIMESTAMP_RESULT_FIELD,
+                "d1",
+                QueryContextParameters.TIMESTAMP_RESULT_FIELD_IN_ORIGINAL_DIMENSIONS,
+                1
+            )
+        ).postProcess(Sequences.simple(rows)).toList()
+    );
   }
 
   @Test
