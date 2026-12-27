@@ -2845,6 +2845,7 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
                         .setGranularity(Granularities.ALL)
                         .setDimensions(dimensions(new DefaultDimensionSpec("dim1", "d0")))
                         .setAggregatorSpecs(aggregators(new DoubleSumAggregatorFactory("a0", "m1")))
+                        .setPostAggregatorSpecs(expressionPostAgg("p0", "\"a0\"", ColumnType.FLOAT))
                         .setHavingSpec(
                             having(
                                 range(
@@ -2866,6 +2867,36 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
             new Object[]{"2", 3.0f},
             new Object[]{"abc", 6.0f},
             new Object[]{"def", 5.0f}
+        )
+    );
+  }
+
+  @Test
+  public void testSumAsFloatAndDouble()
+  {
+    testQuery(
+        """
+            SELECT dim1, CAST(SUM(m1) AS FLOAT), SUM(m1)
+            FROM foo
+            GROUP BY dim1""",
+        ImmutableList.of(
+            GroupByQuery.builder()
+                        .setDataSource(CalciteTests.DATASOURCE1)
+                        .setInterval(querySegmentSpec(Filtration.eternity()))
+                        .setGranularity(Granularities.ALL)
+                        .setDimensions(dimensions(new DefaultDimensionSpec("dim1", "d0")))
+                        .setAggregatorSpecs(aggregators(new DoubleSumAggregatorFactory("a0", "m1")))
+                        .setPostAggregatorSpecs(expressionPostAgg("p0", "\"a0\"", ColumnType.FLOAT))
+                        .setContext(QUERY_CONTEXT_DEFAULT)
+                        .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"", 1.0f, 1.0},
+            new Object[]{"1", 4.0f, 4.0},
+            new Object[]{"10.1", 2.0f, 2.0},
+            new Object[]{"2", 3.0f, 3.0},
+            new Object[]{"abc", 6.0f, 6.0},
+            new Object[]{"def", 5.0f, 5.0}
         )
     );
   }

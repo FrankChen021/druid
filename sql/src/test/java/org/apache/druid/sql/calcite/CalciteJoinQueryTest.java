@@ -2399,6 +2399,63 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
 
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
+  public void testInnerJoinDoubleAggregatorWithFloatColumn(Map<String, Object> queryContext)
+  {
+    cannotVectorize();
+
+    // The join casts max_m2 to FLOAT.
+    // So the subquery has to return it twice, as DOUBLE and as FLOAT.
+    testBuilder()
+        .sql(
+            """
+                SELECT t1.max_m2, t2.dim1, COUNT(*)
+                FROM (SELECT dim2, MAX(m2) AS max_m2 FROM foo GROUP BY dim2) t1
+                INNER JOIN foo t2 ON t1.max_m2 = t2.m1
+                GROUP BY t1.max_m2, t2.dim1
+                ORDER BY t1.max_m2"""
+        )
+        .queryContext(queryContext)
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{3.0, "2", 1L},
+                new Object[]{4.0, "1", 1L},
+                new Object[]{5.0, "def", 1L},
+                new Object[]{6.0, "abc", 1L}
+            )
+        )
+        .run();
+  }
+
+  @MethodSource("provideQueryContexts")
+  @ParameterizedTest(name = "{0}")
+  public void testInnerJoinDoubleAggregatorOnlyInCondition(Map<String, Object> queryContext)
+  {
+    cannotVectorize();
+
+    // Sort-merge joins only find rows if both keys have the same type.
+    testBuilder()
+        .sql(
+            """
+                SELECT t2.dim1, COUNT(*)
+                FROM (SELECT dim2, MAX(m2) AS max_m2 FROM foo GROUP BY dim2) t1
+                INNER JOIN foo t2 ON t1.max_m2 = t2.m1
+                GROUP BY t2.dim1
+                ORDER BY t2.dim1"""
+        )
+        .queryContext(queryContext)
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"1", 1L},
+                new Object[]{"2", 1L},
+                new Object[]{"abc", 1L},
+                new Object[]{"def", 1L}
+            )
+        )
+        .run();
+  }
+
+  @MethodSource("provideQueryContexts")
+  @ParameterizedTest(name = "{0}")
   public void testInnerJoinMismatchedTypes(Map<String, Object> queryContext)
   {
     // foo.m1 is FLOAT, l.k is STRING. Comparing them generates a CAST.
