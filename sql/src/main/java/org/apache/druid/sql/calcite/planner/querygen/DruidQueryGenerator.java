@@ -46,6 +46,7 @@ import org.apache.druid.sql.calcite.rel.logical.DruidJoin;
 import org.apache.druid.sql.calcite.rel.logical.DruidLogicalNode;
 import org.apache.druid.sql.calcite.rel.logical.DruidSort;
 import org.apache.druid.sql.calcite.rel.logical.DruidUnion;
+import org.apache.druid.sql.calcite.run.EngineFeature;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
@@ -465,7 +466,7 @@ public class DruidQueryGenerator
       private boolean accepts(DruidNodeStack stack, Stage stage, Class<? extends RelNode> clazz)
       {
         DruidLogicalNode currentNode = stack.getNode();
-        if (Project.class == clazz && stack.size() >= 2) {
+        if (Project.class == clazz && stack.size() >= 2 && !isSortedByOperators()) {
           // peek at parent and postpone project for next query stage
           DruidLogicalNode parentNode = stack.parentNode();
           if (stage.ordinal() > Stage.AGGREGATE.ordinal()
@@ -480,6 +481,20 @@ public class DruidQueryGenerator
           }
         }
         return partialDruidQuery.canAccept(stage) && clazz.isInstance(currentNode);
+      }
+
+      /**
+       * Whether this query sorts rows that aren't groups on an engine whose scans can only sort by time.
+       * There, the operators for window functions sort the rows, and they can't return multi-value columns.
+       * So the projection above the sort must be a part of this query, because it may read such a column.
+       */
+      private boolean isSortedByOperators()
+      {
+        final Sort sort = partialDruidQuery.getSort();
+        return sort != null
+               && !sort.getCollation().getFieldCollations().isEmpty()
+               && partialDruidQuery.getAggregate() == null
+               && !plannerContext.featureAvailable(EngineFeature.SCAN_ORDER_BY_NON_TIME);
       }
 
       @Override

@@ -17466,6 +17466,60 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
+  /**
+   * The operators that sort the rows can't return multi-value columns, so the length must be computed before the sort.
+   */
+  @Test
+  public void testScanAndSortThenGroupByLengthOfMultiValueColumn()
+  {
+    // The GROUP BY over the window query cannot vectorize.
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT len, SUM(m1)
+                FROM (
+                  SELECT MV_LENGTH(dim3) AS len, m1
+                  FROM (SELECT dim3, m1 FROM foo LIMIT 4)
+                  ORDER BY m1 DESC
+                  LIMIT 3
+                )
+                GROUP BY len"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{1, 7.0},
+                new Object[]{2, 2.0}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testScanAndSortThenSortByLengthOfMultiValueColumn()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT len, m1
+                FROM (
+                  SELECT MV_LENGTH(dim3) AS len, m1
+                  FROM (SELECT dim3, m1 FROM foo LIMIT 4)
+                  ORDER BY m1 DESC
+                  LIMIT 3
+                )
+                ORDER BY len, m1"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{1, 3.0f},
+                new Object[]{1, 4.0f},
+                new Object[]{2, 2.0f}
+            )
+        )
+        .run();
+  }
+
   @Test
   public void testScanAndSortCanGetSchemaFromScanQuery()
   {
