@@ -2644,6 +2644,163 @@ public abstract class CalciteNestedDataQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
+  /**
+   * The same rows as in {@link #testGroupByRootVariantWithArraysElement()}, but in the memory of a task.
+   */
+  @Test
+  public void testGroupByRootVariantWithArraysElementRealtime()
+  {
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  JSON_VALUE(variantWithArrays, '$[0]'),
+                  JSON_VALUE(variantWithArrays, '$[0]' RETURNING BIGINT),
+                  SUM(cnt)
+                FROM druid.all_auto_realtime
+                GROUP BY 1, 2"""
+        )
+        .queryContext(QUERY_CONTEXT_NO_STRINGIFY_ARRAY)
+        .expectedQueries(
+            ImmutableList.of(
+                GroupByQuery.builder()
+                            .setDataSource(DATA_SOURCE_ALL_REALTIME)
+                            .setInterval(querySegmentSpec(Filtration.eternity()))
+                            .setGranularity(Granularities.ALL)
+                            .setDimensions(
+                                dimensions(
+                                    new DefaultDimensionSpec("v0", "d0", ColumnType.STRING),
+                                    new DefaultDimensionSpec("v1", "d1", ColumnType.LONG)
+                                )
+                            )
+                            .setVirtualColumns(
+                                new NestedFieldVirtualColumn("variantWithArrays", "$[0]", "v0", ColumnType.STRING),
+                                new NestedFieldVirtualColumn("variantWithArrays", "$[0]", "v1", ColumnType.LONG)
+                            )
+                            .setAggregatorSpecs(aggregators(new LongSumAggregatorFactory("a0", "cnt")))
+                            .setContext(QUERY_CONTEXT_NO_STRINGIFY_ARRAY)
+                            .build()
+            )
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, null, 6L},
+                new Object[]{"51", 51L, 1L}
+            )
+        )
+        .expectedSignature(
+            RowSignature.builder()
+                        .add("EXPR$0", ColumnType.STRING)
+                        .add("EXPR$1", ColumnType.LONG)
+                        .add("EXPR$2", ColumnType.LONG)
+                        .build()
+        )
+        .run();
+  }
+
+  @Test
+  public void testScanRootVariantWithArraysElements()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  JSON_QUERY(variantWithArrays, '$[0]'),
+                  JSON_QUERY(variantWithArrays, '$[-1]'),
+                  JSON_VALUE(variantWithArrays, '$[-1]' RETURNING BIGINT)
+                FROM druid.all_auto"""
+        )
+        .expectedQueries(
+            ImmutableList.of(
+                Druids.newScanQueryBuilder()
+                      .dataSource(DATA_SOURCE_ALL)
+                      .intervals(querySegmentSpec(Filtration.eternity()))
+                      .virtualColumns(
+                          new NestedFieldVirtualColumn(
+                              "variantWithArrays",
+                              "v0",
+                              ColumnType.NESTED_DATA,
+                              null,
+                              true,
+                              "$[0]",
+                              false
+                          ),
+                          new NestedFieldVirtualColumn(
+                              "variantWithArrays",
+                              "v1",
+                              ColumnType.NESTED_DATA,
+                              null,
+                              true,
+                              "$[-1]",
+                              false
+                          ),
+                          new NestedFieldVirtualColumn("variantWithArrays", "$[-1]", "v2", ColumnType.LONG)
+                      )
+                      .columns("v0", "v1", "v2")
+                      .columnTypes(ColumnType.NESTED_DATA, ColumnType.NESTED_DATA, ColumnType.LONG)
+                      .resultFormat(ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST)
+                      .build()
+            )
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"\"51\"", "\"-35\"", -35L},
+                new Object[]{null, null, null},
+                new Object[]{null, null, null},
+                new Object[]{null, null, null},
+                new Object[]{null, null, null},
+                new Object[]{null, null, null},
+                new Object[]{null, null, null}
+            )
+        )
+        .expectedSignature(
+            RowSignature.builder()
+                        .add("EXPR$0", ColumnType.NESTED_DATA)
+                        .add("EXPR$1", ColumnType.NESTED_DATA)
+                        .add("EXPR$2", ColumnType.LONG)
+                        .build()
+        )
+        .run();
+  }
+
+  @Test
+  public void testFilterRootVariantWithArraysJsonQueryElement()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT SUM(cnt)
+                FROM druid.all_auto
+                WHERE JSON_QUERY(variantWithArrays, '$[0]') IS NOT NULL"""
+        )
+        .expectedQueries(
+            ImmutableList.of(
+                Druids.newTimeseriesQueryBuilder()
+                      .dataSource(DATA_SOURCE_ALL)
+                      .intervals(querySegmentSpec(Filtration.eternity()))
+                      .granularity(Granularities.ALL)
+                      .virtualColumns(
+                          new NestedFieldVirtualColumn(
+                              "variantWithArrays",
+                              "v0",
+                              ColumnType.NESTED_DATA,
+                              null,
+                              true,
+                              "$[0]",
+                              false
+                          )
+                      )
+                      .filters(notNull("v0"))
+                      .aggregators(aggregators(new LongSumAggregatorFactory("a0", "cnt")))
+                      .context(QUERY_CONTEXT_DEFAULT)
+                      .build()
+            )
+        )
+        .expectedResults(ImmutableList.of(new Object[]{1L}))
+        .expectedSignature(RowSignature.builder().add("EXPR$0", ColumnType.LONG).build())
+        .run();
+  }
 
   @Test
   public void testGroupByJsonValues()

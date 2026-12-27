@@ -31,6 +31,7 @@ import org.apache.druid.java.util.common.Numbers;
 import org.apache.druid.math.expr.Expr;
 import org.apache.druid.math.expr.ExprEval;
 import org.apache.druid.math.expr.ExpressionType;
+import org.apache.druid.math.expr.InputBindings;
 import org.apache.druid.math.expr.Parser;
 import org.apache.druid.query.cache.CacheKeyBuilder;
 import org.apache.druid.query.dimension.DimensionSpec;
@@ -263,7 +264,7 @@ public class NestedFieldVirtualColumn implements VirtualColumn
   {
     if (columnSelector == null) {
       return dimensionSpec.decorate(
-          new FieldDimensionSelector(makeColumnValueSelectorUsingColumnSelectorFactory(selectorFactory))
+          new FieldDimensionSelector(makeColumnValueSelectorUsingColumnSelectorFactory(selectorFactory, null))
       );
     }
 
@@ -277,7 +278,9 @@ public class NestedFieldVirtualColumn implements VirtualColumn
       // if the path has negative array elements, then we have to use the 'raw' processing of the FieldDimensionSelector
       // created with the column selector factory instead of using the optimized nested field column, so fall back
       return dimensionSpec.decorate(
-          new FieldDimensionSelector(makeColumnValueSelectorUsingColumnSelectorFactory(selectorFactory))
+          new FieldDimensionSelector(
+              makeColumnValueSelectorUsingColumnSelectorFactory(selectorFactory, holder.getColumn())
+          )
       );
     }
 
@@ -378,7 +381,7 @@ public class NestedFieldVirtualColumn implements VirtualColumn
   )
   {
     if (columnSelector == null) {
-      return makeColumnValueSelectorUsingColumnSelectorFactory(selectorFactory);
+      return makeColumnValueSelectorUsingColumnSelectorFactory(selectorFactory, null);
     }
 
     ColumnHolder holder = columnSelector.getColumnHolder(fieldSpec.columnName);
@@ -391,7 +394,7 @@ public class NestedFieldVirtualColumn implements VirtualColumn
       // if the path has negative array elements, or has set the flag to process 'raw' values explicitly (JSON_QUERY),
       // then we use the 'raw' processing of the RawFieldColumnSelector/RawFieldLiteralColumnValueSelector created
       // with the column selector factory instead of using the optimized nested field column
-      return makeColumnValueSelectorUsingColumnSelectorFactory(selectorFactory);
+      return makeColumnValueSelectorUsingColumnSelectorFactory(selectorFactory, theColumn);
     }
 
     // "JSON_VALUE", which only returns literals, on a NestedDataComplexColumn, so we can use the fields value selector
@@ -448,7 +451,7 @@ public class NestedFieldVirtualColumn implements VirtualColumn
     if (holder.getCapabilities().isArray() || ColumnType.NESTED_DATA.equals(holder.getCapabilities().toColumnType())) {
       // Not a root access and no specialized path available. But the underlying column is array or nested typed,
       // so we may still be able to walk it using exprs. Try that.
-      return makeColumnValueSelectorUsingColumnSelectorFactory(selectorFactory);
+      return makeColumnValueSelectorUsingColumnSelectorFactory(selectorFactory, theColumn);
     } else {
       // we are not a nested or array column, and are being asked for a path that will never exist, so nil selector
       return NilColumnValueSelector.instance();
@@ -529,15 +532,20 @@ public class NestedFieldVirtualColumn implements VirtualColumn
         // 2) If no nestedTypeInspector, nestedColumnSelectorFactory then that means this is a nested or array
         //    type that is not exposed as a nested column.
         // Either way, we read and process raw objects.
-        if (!fieldSpec.processFromRaw && isRootArrayElementPathAndArrayColumn(column)) {
+        if (isRootArrayElementPathAndArrayColumn(column)) {
           // strings and numbers have no elements,
           // but the selector of the column would turn them into arrays with one element
           final VariantColumn<?> arrayColumn = (VariantColumn<?>) column;
           final VectorObjectSelector arraySelector = arrayColumn.hasScalars()
                                                      ? arrayColumn.makeVectorArraySelector(offset)
                                                      : selectorFactory.makeObjectSelector(fieldSpec.columnName);
-          // same as in capabilities, an element without an expected type is a string
-          final ColumnType castTo = fieldSpec.expectedType == null ? ColumnType.STRING : fieldSpec.expectedType;
+          final ColumnType castTo;
+          if (fieldSpec.processFromRaw) {
+            castTo = ColumnType.NESTED_DATA;
+          } else {
+            // same as in capabilities, an element without an expected type is a string
+            castTo = fieldSpec.expectedType == null ? ColumnType.STRING : fieldSpec.expectedType;
+          }
           return new RawFieldVectorObjectSelector(arraySelector, fieldSpec.parts, castTo);
         }
         return new RawFieldVectorObjectSelector(
@@ -893,7 +901,16 @@ public class NestedFieldVirtualColumn implements VirtualColumn
            '}';
   }
 
-  private ColumnValueSelector<?> makeColumnValueSelectorUsingColumnSelectorFactory(ColumnSelectorFactory factory)
+  /**
+   * Evaluates the path row by row, with the expressions json_value and json_query.
+   *
+   * @param column the column in the segment, or null if the caller doesn't have it,
+   *               for example because the rows are in the memory of a task or come from an unnest
+   */
+  private ColumnValueSelector<?> makeColumnValueSelectorUsingColumnSelectorFactory(
+      ColumnSelectorFactory factory,
+      @Nullable SelectableColumn column
+  )
   {
     // realtime selectors have no optimization, fallback to json_query/json_value expressions
     final Expr identifier = Parser.identifier(fieldSpec.columnName);
@@ -915,7 +932,44 @@ public class NestedFieldVirtualColumn implements VirtualColumn
       }
       jsonExpr = JSON_VALUE.apply(args);
     }
+
+    final ExpressionType inputType = factory.getType(fieldSpec.columnName);
+    if (isRootArrayElementPath() && inputType != null && inputType.isArray() && canHaveScalars(column)) {
+      // strings and numbers have no elements,
+      // but the expression would turn them into arrays with one element, because the column has an array type
+      final ColumnValueSelector<?> selector = factory.makeColumnValueSelector(fieldSpec.columnName);
+      final Expr.ObjectBinding arraysOnly = InputBindings.forInputSupplier(
+          inputType,
+          () -> {
+            final Object value = selector.getObject();
+            return value instanceof String || value instanceof Number ? null : value;
+          }
+      );
+      return ExpressionSelectors.makeColumnValueSelector(jsonExpr, arraysOnly, factory.getRowIdSupplier());
+    }
     return ExpressionSelectors.makeColumnValueSelector(factory, jsonExpr);
+  }
+
+  /**
+   * Returns true if some rows of a column with an array type can be strings or numbers, which have no elements.
+   * Only auto columns have such rows.
+   * A string or number from another virtual column was cast to an array on purpose, so it does have an element.
+   */
+  private static boolean canHaveScalars(@Nullable SelectableColumn column)
+  {
+    if (column == null) {
+      // other virtual columns return real arrays in this case, so a string or number comes from an auto column
+      return true;
+    }
+    return column instanceof VariantColumn<?> variantColumn && variantColumn.hasScalars();
+  }
+
+  /**
+   * Returns true if json path is a root array element (for example '$[1]')
+   */
+  private boolean isRootArrayElementPath()
+  {
+    return fieldSpec.parts.size() == 1 && fieldSpec.parts.get(0) instanceof NestedPathArrayElement;
   }
 
   /**
@@ -923,9 +977,7 @@ public class NestedFieldVirtualColumn implements VirtualColumn
    */
   private boolean isRootArrayElementPathAndArrayColumn(SelectableColumn theColumn)
   {
-    return fieldSpec.parts.size() == 1
-           && fieldSpec.parts.get(0) instanceof NestedPathArrayElement
-           && theColumn instanceof VariantColumn;
+    return isRootArrayElementPath() && theColumn instanceof VariantColumn;
   }
 
   private VectorObjectSelector castVectorObjectSelectorIfNeeded(
