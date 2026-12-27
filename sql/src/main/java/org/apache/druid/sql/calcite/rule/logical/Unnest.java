@@ -26,10 +26,8 @@ import org.apache.calcite.rel.RelWriter;
 import org.apache.calcite.rel.SingleRel;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeField;
-import org.apache.calcite.rel.type.RelRecordType;
 import org.apache.calcite.rex.RexNode;
 
-import java.util.ArrayList;
 import java.util.List;
 
 public abstract class Unnest extends SingleRel
@@ -50,10 +48,13 @@ public abstract class Unnest extends SingleRel
   @Override
   protected RelDataType deriveRowType()
   {
-    List<RelDataTypeField> fields = new ArrayList<>();
-    fields.addAll(input.getRowType().getFieldList());
-    fields.add(unnestFieldType);
-    return new RelRecordType(fields);
+    // The input can already have a column with the same name, for example from another UNNEST.
+    return getCluster().getTypeFactory()
+                       .builder()
+                       .addAll(input.getRowType().getFieldList())
+                       .add(unnestFieldType)
+                       .uniquify()
+                       .build();
   }
 
   public final RexNode getUnnestExpr()

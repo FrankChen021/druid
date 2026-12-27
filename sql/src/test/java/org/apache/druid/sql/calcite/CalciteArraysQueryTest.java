@@ -5080,6 +5080,34 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
+  /**
+   * Both UNNESTs name their column EXPR$0. A GROUP BY needs distinct names.
+   */
+  @Test
+  public void testUnnestTwiceWithGroupByOnBothColumns()
+  {
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT u1, u2, COUNT(*)
+                FROM numfoo
+                CROSS JOIN UNNEST(ARRAY[dim1, dim2]) AS a(u1)
+                CROSS JOIN UNNEST(ARRAY[dim4, dim5]) AS b(u2)
+                WHERE m1 < 2
+                GROUP BY u1, u2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", "a", 1L},
+                new Object[]{"", "aa", 1L},
+                new Object[]{"a", "a", 1L},
+                new Object[]{"a", "aa", 1L}
+            )
+        )
+        .run();
+  }
+
   @Test
   public void testUnnestWithGroupByHaving()
   {
