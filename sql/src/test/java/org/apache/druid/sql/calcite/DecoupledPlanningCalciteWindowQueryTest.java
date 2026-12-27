@@ -68,6 +68,39 @@ public class DecoupledPlanningCalciteWindowQueryTest extends CalciteWindowQueryT
         .run();
   }
 
+  /**
+   * The window needs only the number of rows, so the projection between the window and the union has no columns.
+   */
+  @Test
+  public void testWindowWithoutColumnsOverUnion()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT COUNT(*) OVER ()
+                FROM (
+                  SELECT dim1
+                  FROM foo
+                  WHERE m1 < 3
+                  UNION ALL
+                  SELECT dim2
+                  FROM foo
+                  WHERE m1 < 3
+                  GROUP BY dim2
+                )"""
+        )
+        .skipVectorize()
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{4L},
+                new Object[]{4L},
+                new Object[]{4L},
+                new Object[]{4L}
+            )
+        )
+        .run();
+  }
+
   @Override
   protected QueryTestBuilder testBuilder()
   {
