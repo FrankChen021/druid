@@ -37,6 +37,7 @@ import org.apache.druid.query.ProjectDataSource;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.UnionDataSource;
 import org.apache.druid.query.planning.ExecutionVertex;
+import org.apache.druid.segment.VirtualColumns;
 import org.apache.druid.segment.join.JoinType;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.querygen.DruidQueryGenerator.PDQVertexFactory.PDQVertex;
@@ -551,11 +552,15 @@ public class DruidQueryGenerator
         if (canUnwrapSourceDesc()) {
           DruidQuery q = buildQuery(false);
           SourceDesc origInput = getSource();
+          final VirtualColumns virtualColumns = q.getScanVirtualColumns();
+          // The scan of a query without columns reads a constant, but a datasource doesn't need it.
+          final boolean needsVirtualColumns = q.getOutputRowSignature().size() > 0
+                                              || DruidQuery.filterReadsVirtualColumns(q.getFilter(), virtualColumns);
           final DataSource dataSource = DruidQuery.makeFilteredProjectedDataSource(
               origInput.dataSource,
               origInput.rowSignature,
               q.getFilter(),
-              q.getScanVirtualColumns()
+              needsVirtualColumns ? virtualColumns : VirtualColumns.EMPTY
           );
           return new SourceDesc(dataSource, q.getOutputRowSignature());
         }

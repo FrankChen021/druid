@@ -24,6 +24,8 @@ import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.util.Collections;
+
 public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTest
 {
   @RegisterExtension
@@ -53,6 +55,30 @@ public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTes
             + ")"
         )
         .expectedResults(ImmutableList.of(new Object[]{8L}))
+        .run();
+  }
+
+  /**
+   * The window reads no column of the union, but it can only read the union itself.
+   * The coupled planner can't plan a union with a GROUP BY.
+   */
+  @Test
+  public void testWindowWithoutColumnsOverUnionAllWithGroupBy()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT COUNT(*) OVER ()
+                FROM (
+                  SELECT dim1
+                  FROM foo
+                  UNION ALL
+                  SELECT dim2
+                  FROM foo
+                  GROUP BY dim2
+                )"""
+        )
+        .expectedResults(Collections.nCopies(10, new Object[]{10L}))
         .run();
   }
 }
