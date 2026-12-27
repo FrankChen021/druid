@@ -335,7 +335,7 @@ public class PlannerFactory extends PlannerToolbox
           }
         });
 
-    if (plannerConfig().getNativeQuerySqlPlanningMode() == QueryContexts.PlannerStrategy.DECOUPLED) {
+    if (plannerContext.getPlannerConfig().getNativeQuerySqlPlanningMode() == QueryContexts.PlannerStrategy.DECOUPLED) {
       frameworkConfigBuilder.costFactory(new DruidVolcanoCost.Factory());
     }
 

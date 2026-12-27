@@ -23,6 +23,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.sql.calcite.util.CalciteTests;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
@@ -186,6 +187,33 @@ public class CalciteExplainQueryTest extends BaseCalciteQueryTest
         ImmutableList.of(),
         ImmutableList.of(new Object[]{explanation, resources, attributes})
     );
+  }
+
+  /**
+   * The plan repeats the outer query for each null-safe subquery, so it has many joins.
+   * Each join multiplies the estimated number of rows, until the estimated cost is infinite.
+   * Only the query chooses the decoupled planner here, not the server.
+   */
+  @Test
+  public void testExplainDecoupledPlanWithInfiniteCost()
+  {
+    skipVectorize();
+    testBuilder()
+        .sql(
+            """
+                SET plannerStrategy = 'DECOUPLED';
+                EXPLAIN PLAN FOR
+                SELECT l.m1
+                FROM foo l
+                JOIN foo k ON l.m1 = k.m1
+                JOIN foo j ON l.m2 = j.m2
+                WHERE (SELECT COUNT(*) FROM foo q WHERE q.m1 IS NOT DISTINCT FROM l.m1) > 0
+                  AND (SELECT COUNT(*) FROM foo q WHERE q.m2 IS NOT DISTINCT FROM l.m2) > 0
+                  AND (SELECT COUNT(*) FROM foo q WHERE q.dim1 IS NOT DISTINCT FROM l.dim1) > 0
+                  AND (SELECT COUNT(*) FROM foo q WHERE q.dim2 IS NOT DISTINCT FROM l.dim2) > 0"""
+        )
+        .expectedResults((sql, queryResults) -> Assertions.assertEquals(1, queryResults.results.size()))
+        .run();
   }
 
   @Test
