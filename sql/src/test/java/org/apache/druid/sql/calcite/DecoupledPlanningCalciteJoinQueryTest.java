@@ -19,7 +19,9 @@
 
 package org.apache.druid.sql.calcite;
 
+import com.google.common.collect.ImmutableList;
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -49,5 +51,44 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
   {
     assertNotNull(queryFrameworkRule.getAnnotation(DecoupledTestConfig.class));
     assertNotNull(queryContext);
+  }
+
+  /**
+   * The default planner can't plan this query.
+   */
+  @Test
+  public void testInnerJoinOnKeyAndValueOfLookup()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT t.dim1, l.v
+                FROM foo t
+                JOIN lookup.lookyloo l ON t.dim1 = l.k AND l.v = 'x' || t.dim1"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{"abc", "xabc"}))
+        .run();
+  }
+
+  @Test
+  public void testUnnestAboveFilterOnLookupValue()
+  {
+    // Only the filter needs the lookup, so the join must not become a filter on the left table.
+    testBuilder()
+        .sql(
+            """
+                SELECT t.dim1, u.x
+                FROM foo t
+                JOIN lookup.lookyloo l ON t.dim1 = l.k
+                CROSS JOIN UNNEST(ARRAY[t.dim1, t.dim2]) AS u(x)
+                WHERE l.v = 'x' || t.dim1"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"abc", "abc"},
+                new Object[]{"abc", null}
+            )
+        )
+        .run();
   }
 }
