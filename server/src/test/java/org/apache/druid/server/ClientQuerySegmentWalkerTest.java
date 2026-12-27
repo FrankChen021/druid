@@ -58,6 +58,8 @@ import org.apache.druid.query.TableDataSource;
 import org.apache.druid.query.UnionDataSource;
 import org.apache.druid.query.aggregation.CountAggregatorFactory;
 import org.apache.druid.query.aggregation.LongSumAggregatorFactory;
+import org.apache.druid.query.aggregation.SerializablePairLongDouble;
+import org.apache.druid.query.aggregation.firstlast.last.DoubleLastAggregatorFactory;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.context.ResponseContext;
 import org.apache.druid.query.dimension.DefaultDimensionSpec;
@@ -374,6 +376,87 @@ public class ClientQuerySegmentWalkerTest
     Assertions.assertEquals(1, scheduler.getTotalPrioritizedAndLaned().get());
     Assertions.assertEquals(2, scheduler.getTotalAcquired().get());
     Assertions.assertEquals(2, scheduler.getTotalReleased().get());
+  }
+
+  @Test
+  public void testTimeseriesOnGroupByWithFinalType()
+  {
+    testTimeseriesOnGroupByWithLastValue(
+        Map.of(),
+        ColumnType.DOUBLE,
+        ImmutableList.of(new Object[]{"x", 2.0}, new Object[]{"y", 3.0}, new Object[]{"z", 4.0})
+    );
+  }
+
+  @Test
+  public void testTimeseriesOnGroupByWithFinalTypeInFrames()
+  {
+    testTimeseriesOnGroupByWithLastValue(
+        QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_BYTES, "10000"),
+        ColumnType.DOUBLE,
+        ImmutableList.of(new Object[]{"x", 2.0}, new Object[]{"y", 3.0}, new Object[]{"z", 4.0})
+    );
+  }
+
+  @Test
+  public void testTimeseriesOnGroupByWithIntermediateType()
+  {
+    final long time = INTERVAL.getStartMillis();
+    testTimeseriesOnGroupByWithLastValue(
+        QueryContext.ofMap(QueryContextParameters.FINALIZE, false),
+        DoubleLastAggregatorFactory.TYPE,
+        ImmutableList.of(
+            new Object[]{"x", new SerializablePairLongDouble(time, 2.0)},
+            new Object[]{"y", new SerializablePairLongDouble(time, 3.0)},
+            new Object[]{"z", new SerializablePairLongDouble(time, 4.0)}
+        )
+    );
+  }
+
+  /**
+   * Checks the inlined results of a subquery whose aggregator has different intermediate and final types.
+   */
+  private void testTimeseriesOnGroupByWithLastValue(
+      final Map<String, Object> context,
+      final ColumnType expectedType,
+      final List<Object[]> expectedSubqueryResults
+  )
+  {
+    final GroupByQuery subquery =
+        GroupByQuery.builder()
+                    .setDataSource(FOO)
+                    .setGranularity(Granularities.ALL)
+                    .setInterval(Collections.singletonList(INTERVAL))
+                    .setDimensions(DefaultDimensionSpec.of("s"))
+                    .setAggregatorSpecs(new DoubleLastAggregatorFactory("last", "n", null))
+                    .setContext(context)
+                    .build();
+
+    final TimeseriesQuery query =
+        (TimeseriesQuery) Druids.newTimeseriesQueryBuilder()
+                                .dataSource(new QueryDataSource(subquery))
+                                .granularity(Granularities.ALL)
+                                .intervals(Intervals.ONLY_ETERNITY)
+                                .aggregators(new CountAggregatorFactory("cnt"))
+                                .context(context)
+                                .build()
+                                .withId(DUMMY_QUERY_ID);
+
+    testQuery(
+        query,
+        new ArrayList<>(ImmutableList.of(
+            ExpectedQuery.cluster(subquery.withId(DUMMY_QUERY_ID).withSubQueryId("1.1")),
+            ExpectedQuery.local(
+                query.withDataSource(
+                    InlineDataSource.fromIterable(
+                        expectedSubqueryResults,
+                        RowSignature.builder().add("s", ColumnType.STRING).add("last", expectedType).build()
+                    )
+                )
+            )
+        )),
+        ImmutableList.of(new Object[]{Intervals.ETERNITY.getStartMillis(), 3L})
+    );
   }
 
   @Test

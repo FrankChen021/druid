@@ -105,6 +105,7 @@ import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -5006,6 +5007,63 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
             new Object[]{1L}
         )
     );
+  }
+
+  @ValueSource(strings = {"disabled", "100000"})
+  @ParameterizedTest(name = "maxSubqueryBytes = {0}")
+  public void testSortJoinWithAggregatedSubquery(String maxSubqueryBytes)
+  {
+    // The intermediate results of both aggregators have another type than the final ones.
+    testBuilder()
+        .queryContext(
+            QueryContext.builder()
+                        .putAll(QUERY_CONTEXT_DEFAULT)
+                        .put(QueryContextParameters.MAX_SUBQUERY_BYTES, maxSubqueryBytes)
+                        .toMap()
+        )
+        .sql(
+            """
+                SELECT b.m1, a.dim2, a.cnt, a.latest
+                FROM foo b
+                LEFT JOIN (SELECT dim2, COUNT(DISTINCT dim1) AS cnt, LATEST(m1) AS latest FROM foo GROUP BY dim2) a
+                  ON a.dim2 = b.dim2
+                ORDER BY a.latest DESC, b.m1"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{5.0f, "abc", 1L, 5.0f},
+                new Object[]{1.0f, "a", 2L, 4.0f},
+                new Object[]{4.0f, "a", 2L, 4.0f},
+                new Object[]{3.0f, "", 1L, 3.0f},
+                new Object[]{2.0f, null, null, null},
+                new Object[]{6.0f, null, null, null}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testSortExactCountDistinctAndLatest()
+  {
+    // The exact count needs another subquery, so this is a join.
+    testBuilder()
+        .plannerConfig(PLANNER_CONFIG_NO_HLL)
+        .sql(
+            """
+                SELECT dim2, COUNT(DISTINCT dim1), LATEST(m1)
+                FROM foo
+                GROUP BY dim2
+                ORDER BY dim2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, 2L, 6.0f},
+                new Object[]{"", 1L, 3.0f},
+                new Object[]{"a", 2L, 4.0f},
+                new Object[]{"abc", 1L, 5.0f}
+            )
+        )
+        .run();
   }
 
   @MethodSource("provideQueryContexts")
