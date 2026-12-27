@@ -128,8 +128,9 @@ public class CombiningSequence<T> implements Sequence<T>
       public Yielder<OutType> next(OutType initValue)
       {
         accum.reset();
+        accum.setRetVal(initValue);
         if (myYielder.isDone()) {
-          return Yielders.done(null, myYielder);
+          return Yielders.done(initValue, myYielder);
         }
 
         myYielder = myYielder.next(myYielder.get());
