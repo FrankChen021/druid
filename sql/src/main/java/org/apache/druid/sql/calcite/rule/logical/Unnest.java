@@ -26,6 +26,7 @@ import org.apache.calcite.rel.RelWriter;
 import org.apache.calcite.rel.SingleRel;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeField;
+import org.apache.calcite.rel.type.RelDataTypeFieldImpl;
 import org.apache.calcite.rel.type.RelRecordType;
 import org.apache.calcite.rex.RexNode;
 
@@ -52,7 +53,8 @@ public abstract class Unnest extends SingleRel
   {
     List<RelDataTypeField> fields = new ArrayList<>();
     fields.addAll(input.getRowType().getFieldList());
-    fields.add(unnestFieldType);
+    // The field was created for the original input, and the current one can have another number of columns.
+    fields.add(new RelDataTypeFieldImpl(unnestFieldType.getName(), fields.size(), unnestFieldType.getType()));
     return new RelRecordType(fields);
   }
 
