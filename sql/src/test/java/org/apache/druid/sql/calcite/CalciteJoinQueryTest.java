@@ -7055,4 +7055,39 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
         )
         .run();
   }
+
+  /**
+   * The decoupled planner also sorts the subquery, and there both sort keys are the same column.
+   * It must notice that it has done so already, although one of the two keys is gone.
+   */
+  @Test
+  public void testLeftJoinOrderByRepeatedColumnLimit()
+  {
+    // The GROUP BY over the sorted rows cannot vectorize.
+    cannotVectorize();
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.USE_APPROXIMATE_COUNT_DISTINCT, false))
+        .sql(
+            """
+                SELECT COUNT(DISTINCT x)
+                FROM (
+                  SELECT
+                    sub.x,
+                    sub.y,
+                    lookyloo.v
+                  FROM (
+                    SELECT
+                      dim1 AS x,
+                      dim1 AS y
+                    FROM foo
+                    GROUP BY dim1
+                  ) sub
+                  LEFT JOIN lookup.lookyloo ON sub.x = lookyloo.k
+                  ORDER BY sub.x, sub.y
+                  LIMIT 4
+                )"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{4L}))
+        .run();
+  }
 }
