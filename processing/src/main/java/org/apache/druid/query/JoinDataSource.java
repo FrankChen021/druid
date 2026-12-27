@@ -389,7 +389,7 @@ public class JoinDataSource implements DataSource
     final JoinFilterRewriteConfig filterRewriteConfig = JoinFilterRewriteConfig.forQuery(query);
 
     // Pick off any join clauses that can be converted into filters.
-    final Set<String> requiredColumns = query.getRequiredColumns();
+    final Set<String> requiredColumns = getRequiredColumns(query);
     final Filter baseFilterToUse;
     final List<JoinableClause> clausesToUse;
 
@@ -429,6 +429,41 @@ public class JoinDataSource implements DataSource
     final SegmentMapFunction baseMapFn = joinAnalysis.getBaseDataSource().createSegmentMapFunction(query);
 
     return createSegmentMapFunction(clausesToUse, baseFilterToUse, joinFilterPreAnalysis, baseMapFn);
+  }
+
+  /**
+   * Returns the columns that the query needs from this join, or null if they aren't known.
+   * Apart from the query itself, the datasources between the query and this join can read columns, such as an UNNEST.
+   */
+  @Nullable
+  private Set<String> getRequiredColumns(final Query<?> query)
+  {
+    final Set<String> queryColumns = query.getRequiredColumns();
+    if (queryColumns == null) {
+      return null;
+    }
+    final Set<String> requiredColumns = new HashSet<>(queryColumns);
+    return addColumnsReadAboveThis(query.getDataSource(), requiredColumns) ? requiredColumns : null;
+  }
+
+  /**
+   * Adds the columns that are read by a datasource and by its descendants down to this join.
+   *
+   * @return whether this join is a part of the datasource. If not, no columns are added.
+   */
+  private boolean addColumnsReadAboveThis(final DataSource dataSource, final Set<String> columns)
+  {
+    if (dataSource == this) {
+      return true;
+    }
+    for (final DataSource child : dataSource.getChildren()) {
+      if (addColumnsReadAboveThis(child, columns)) {
+        // The reserved columns contain all columns that the datasource reads.
+        columns.addAll(dataSource.getReservedColumns());
+        return true;
+      }
+    }
+    return false;
   }
 
   @Nullable
