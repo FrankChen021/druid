@@ -430,9 +430,9 @@ public class VarianceSqlAggregatorTest extends BaseCalciteQueryTest
   public void testVarianceOrderBy()
   {
     List<Object[]> expectedResults = ImmutableList.of(
-        new Object[]{"a", 0.0},
         new Object[]{null, 0.0},
         new Object[]{"", 0.0},
+        new Object[]{"a", 0.0},
         new Object[]{"abc", null}
     );
 
@@ -465,6 +465,50 @@ public class VarianceSqlAggregatorTest extends BaseCalciteQueryTest
         ResultMatchMode.EQUALS_EPS,
         expectedResults
     );
+  }
+
+  @Test
+  public void testVarianceOrderByWithDifferentRowCounts()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT m1 IN (1, 6) AS hasTwoRows, VAR_POP(CASE WHEN m1 IN (1, 6) THEN m1 ELSE m1 * 2 END) AS val
+                FROM numfoo
+                GROUP BY 1
+                ORDER BY val DESC"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{true, 6.25},
+                new Object[]{false, 5.0}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testVarianceOrderByWithSecondColumn()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, VAR_POP(m1) AS val
+                FROM numfoo
+                GROUP BY dim1
+                ORDER BY val, dim1 DESC"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"def", 0.0},
+                new Object[]{"abc", 0.0},
+                new Object[]{"2", 0.0},
+                new Object[]{"10.1", 0.0},
+                new Object[]{"1", 0.0},
+                new Object[]{"", 0.0}
+            )
+        )
+        .run();
   }
 
   @Test

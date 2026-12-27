@@ -261,7 +261,12 @@ public class VarianceAggregatorFactory extends AggregatorFactory
   @Override
   public Comparator getComparator()
   {
-    return VarianceAggregatorCollector.COMPARATOR;
+    // A query that sorts by this aggregator has to sort by the final value.
+    // If two of them are equal, the next sort key decides, so nothing else may be compared here.
+    return Comparator.comparing(
+        (VarianceAggregatorCollector collector) -> collector.getVariance(isVariancePop),
+        Comparator.nullsFirst(Comparator.naturalOrder())
+    );
   }
 
   @Nullable
