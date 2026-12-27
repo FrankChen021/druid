@@ -76,6 +76,21 @@ public class ExpressionSelectors
     return new EvalUnwrappingColumnValueSelector(baseSelector);
   }
 
+  /**
+   * Same as {@link #makeColumnValueSelector(ColumnSelectorFactory, Expr)},
+   * for callers that make the bindings of the expression on their own.
+   */
+  static ColumnValueSelector<?> makeColumnValueSelector(
+      Expr expression,
+      Expr.ObjectBinding bindings,
+      @Nullable RowIdSupplier rowIdSupplier
+  )
+  {
+    return new EvalUnwrappingColumnValueSelector(
+        new ExpressionColumnValueSelector(expression, bindings, rowIdSupplier)
+    );
+  }
+
   public static ColumnValueSelector makeStringColumnValueSelector(
       ColumnSelectorFactory columnSelectorFactory,
       Expr expression
