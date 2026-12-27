@@ -31,6 +31,7 @@ import org.apache.druid.query.extraction.MapLookupExtractor;
 import org.apache.druid.query.lookup.LookupExtractor;
 import org.apache.druid.sql.calcite.util.DruidModuleCollection;
 import org.apache.druid.sql.calcite.util.SqlTestFramework.StandardComponentSupplier;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
@@ -217,6 +218,138 @@ public class CalcitePollingLookupJoinTest extends BaseCalciteQueryTest
                 WHERE t.dim2 = 'abc'"""
         )
         .expectedResults(ImmutableList.of(new Object[]{"abc", null}))
+        .run();
+  }
+
+  @ParameterizedTest
+  @EnumSource
+  public void testInnerJoinWithFilterOnValue(final PlannerStrategy plannerStrategy)
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.PLANNER_STRATEGY, plannerStrategy))
+        .sql(
+            """
+                SELECT t.dim1, l.v
+                FROM foo t
+                JOIN lookup.polling l ON t.dim2 = l.k
+                WHERE l.v <> 'xabc'"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", "xa"},
+                new Object[]{"1", "xa"}
+            )
+        )
+        .run();
+  }
+
+  @ParameterizedTest
+  @EnumSource
+  public void testLeftJoinWithFilterOnKeyAndValue(final PlannerStrategy plannerStrategy)
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.PLANNER_STRATEGY, plannerStrategy))
+        .sql(
+            """
+                SELECT t.dim1, l.v
+                FROM foo t
+                LEFT JOIN lookup.polling l ON t.dim2 = l.k
+                WHERE l.v IS NOT NULL AND l.k <> 'a'"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{"def", "xabc"}))
+        .run();
+  }
+
+  @ParameterizedTest
+  @EnumSource
+  public void testLeftJoinWithExpression(final PlannerStrategy plannerStrategy)
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.PLANNER_STRATEGY, plannerStrategy))
+        .sql(
+            """
+                SELECT t.dim1, l.u
+                FROM foo t
+                LEFT JOIN (SELECT k, UPPER(v) AS u FROM lookup.polling) l ON t.dim1 = l.k"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", null},
+                new Object[]{"10.1", null},
+                new Object[]{"2", null},
+                new Object[]{"1", null},
+                new Object[]{"def", null},
+                new Object[]{"abc", "XABC"}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testLeftJoinWithExpressionThatIsNeverNull()
+  {
+    // This only runs with the decoupled planner. The default planner returns "other" for rows without a match.
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.PLANNER_STRATEGY, PlannerStrategy.DECOUPLED))
+        .sql(
+            """
+                SELECT t.dim1, l.u, l.c
+                FROM foo t
+                LEFT JOIN (SELECT k, CASE WHEN v = 'xa' THEN 'first' ELSE 'other' END AS u, 1 AS c FROM lookup.polling) l
+                ON t.dim2 = l.k"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", "first", 1},
+                new Object[]{"10.1", null, null},
+                new Object[]{"2", null, null},
+                new Object[]{"1", "first", 1},
+                new Object[]{"def", "other", 1},
+                new Object[]{"abc", null, null}
+            )
+        )
+        .run();
+  }
+
+  @ParameterizedTest
+  @EnumSource
+  public void testFilterComparesExpressionWithLeftColumn(final PlannerStrategy plannerStrategy)
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.PLANNER_STRATEGY, plannerStrategy))
+        .sql(
+            """
+                SELECT t.dim1, l.u
+                FROM foo t
+                JOIN (SELECT k, SUBSTRING(v, 2) AS u FROM lookup.polling) l ON t.dim2 = l.k
+                WHERE l.u = t.dim2 AND t.dim1 <> l.u AND l.k <> '6'"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", "a"},
+                new Object[]{"1", "a"},
+                new Object[]{"def", "abc"}
+            )
+        )
+        .run();
+  }
+
+  @ParameterizedTest
+  @EnumSource
+  public void testFilterOnValueBelowOtherJoins(final PlannerStrategy plannerStrategy)
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.PLANNER_STRATEGY, plannerStrategy))
+        .sql(
+            """
+                SELECT t.dim1, l1.v, l2.v, n.m1
+                FROM foo t
+                JOIN lookup.polling l1 ON t.dim1 = l1.k
+                JOIN lookup.lookyloo l2 ON t.dim1 = l2.k
+                JOIN numfoo n ON t.dim1 = n.dim1
+                WHERE l1.v <> 'xa'"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{"abc", "xabc", "xabc", 6.0f}))
         .run();
   }
 }
