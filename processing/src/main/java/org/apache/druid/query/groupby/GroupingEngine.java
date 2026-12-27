@@ -98,11 +98,9 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BinaryOperator;
 import java.util.stream.Collectors;
@@ -712,6 +710,20 @@ public class GroupingEngine
   }
 
   /**
+   * Returns the query for the groups that the subtotals of the given query are computed from.
+   *
+   * It has no limit.
+   * Otherwise, the limit would be pushed down, and the subtotals would miss the rows of all groups that it drops.
+   * The caller must apply the limit to the subtotals instead.
+   */
+  public static GroupByQuery withoutSubtotals(final GroupByQuery query)
+  {
+    return query.withSubtotalsSpec(null)
+                .withLimitSpec(NoopLimitSpec.instance())
+                .withOverriddenContext(QueryContext.ofMap(QueryContextParameters.FORCE_LIMIT_PUSH_DOWN, false));
+  }
+
+  /**
    * Called by {@link GroupByQueryQueryToolChest#mergeResults(QueryRunner)} when it needs to generate subtotals.
    *
    * @param query       query that has a "subtotalsSpec"
@@ -745,8 +757,8 @@ public class GroupingEngine
       // baseSubtotalQuery is the original query with dimensions and aggregators rewritten to apply to the *results*
       // rather than *inputs* of that query. It has its virtual columns and dim filter removed, because those only
       // make sense when applied to inputs. Finally, it has subtotalsSpec removed, since we'll be computing them
-      // one-by-one soon enough.
-      GroupByQuery baseSubtotalQuery = query
+      // one-by-one soon enough. The limit is applied to all subtotals together at the end.
+      GroupByQuery baseSubtotalQuery = withoutSubtotals(query)
           .withDimensionSpecs(query.getDimensions().stream().map(
               dimSpec -> new DefaultDimensionSpec(
                   dimSpec.getOutputName(),
@@ -762,7 +774,6 @@ public class GroupingEngine
           )
           .withVirtualColumns(VirtualColumns.EMPTY)
           .withDimFilter(null)
-          .withSubtotalsSpec(null)
           // timestampResult optimization is not for subtotal scenario, so disable it
           .withOverriddenContext(QueryContext.ofMap(QueryContextParameters.TIMESTAMP_RESULT_FIELD, ""));
 
@@ -781,12 +792,6 @@ public class GroupingEngine
 
       List<String> queryDimNamesInOrder = baseSubtotalQuery.getDimensionNamesInOrder();
 
-      // Only needed to make LimitSpec.filterColumns(..) call later in case base query has a non default LimitSpec.
-      Set<String> aggsAndPostAggs = null;
-      if (!(baseSubtotalQuery.getLimitSpec() instanceof NoopLimitSpec)) {
-        aggsAndPostAggs = getAggregatorAndPostAggregatorNames(baseSubtotalQuery);
-      }
-
       List<List<String>> subtotals = query.getSubtotalsSpec();
       List<Sequence<ResultRow>> subtotalsResults = new ArrayList<>(subtotals.size());
 
@@ -803,24 +808,12 @@ public class GroupingEngine
           }
         }
 
-        // Create appropriate LimitSpec for subtotal query
-        LimitSpec subtotalQueryLimitSpec = NoopLimitSpec.instance();
-        if (!(baseSubtotalQuery.getLimitSpec() instanceof NoopLimitSpec)) {
-          Set<String> columns = new HashSet<>(aggsAndPostAggs);
-          columns.addAll(subtotalSpec);
-
-          subtotalQueryLimitSpec = baseSubtotalQuery.getLimitSpec().filterColumns(columns);
-        }
-
-        GroupByQuery subtotalQuery = baseSubtotalQuery
-            .withLimitSpec(subtotalQueryLimitSpec);
-
         final GroupByRowProcessor.ResultSupplier resultSupplierOneFinal = resultSupplierOne;
         if (Utils.isPrefix(subtotalSpec, queryDimNamesInOrder)) {
           // Since subtotalSpec is a prefix of base query dimensions, so results from base query are also sorted
           // by subtotalSpec as needed by stream merging.
           subtotalsResults.add(
-              processSubtotalsResultAndOptionallyClose(() -> resultSupplierOneFinal, subTotalDimensionSpec, subtotalQuery, false)
+              processSubtotalsResultAndOptionallyClose(() -> resultSupplierOneFinal, subTotalDimensionSpec, baseSubtotalQuery, false)
           );
         } else {
           // Since subtotalSpec is not a prefix of base query dimensions, so results from base query are not sorted
@@ -831,7 +824,7 @@ public class GroupingEngine
           // merge buffers for processing subtotal.
           Supplier<GroupByRowProcessor.ResultSupplier> resultSupplierTwo = () -> GroupByRowProcessor.process(
               baseSubtotalQuery,
-              subtotalQuery,
+              baseSubtotalQuery,
               resultSupplierOneFinal.results(subTotalDimensionSpec),
               configSupplier.get(),
               processingConfig,
@@ -843,7 +836,7 @@ public class GroupingEngine
           );
 
           subtotalsResults.add(
-              processSubtotalsResultAndOptionallyClose(resultSupplierTwo, subTotalDimensionSpec, subtotalQuery, true)
+              processSubtotalsResultAndOptionallyClose(resultSupplierTwo, subTotalDimensionSpec, baseSubtotalQuery, true)
           );
         }
       }
@@ -914,24 +907,6 @@ public class GroupingEngine
     for (int i = timestampResultFieldIndexInAfterRow + 1; i < before.length() + expectedDimensionStartInAfterRow; i++) {
       after.set(i, before.get(i - expectedDimensionStartInAfterRow));
     }
-  }
-
-  private Set<String> getAggregatorAndPostAggregatorNames(GroupByQuery query)
-  {
-    Set<String> aggsAndPostAggs = new HashSet();
-    if (query.getAggregatorSpecs() != null) {
-      for (AggregatorFactory af : query.getAggregatorSpecs()) {
-        aggsAndPostAggs.add(af.getName());
-      }
-    }
-
-    if (query.getPostAggregatorSpecs() != null) {
-      for (PostAggregator pa : query.getPostAggregatorSpecs()) {
-        aggsAndPostAggs.add(pa.getName());
-      }
-    }
-
-    return aggsAndPostAggs;
   }
 
   public static CursorBuildSpec makeCursorBuildSpec(GroupByQuery query, @Nullable QueryMetrics<?> queryMetrics)

@@ -324,7 +324,7 @@ public class GroupByQueryQueryToolChest extends QueryToolChest<ResultRow, GroupB
         return groupingEngine.processSubtotalsSpec(
             query,
             resource,
-            groupingEngine.mergeResults(runner, query.withSubtotalsSpec(null), context),
+            groupingEngine.mergeResults(runner, GroupingEngine.withoutSubtotals(query), context),
             perQueryStats
         );
       } else {

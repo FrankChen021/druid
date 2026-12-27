@@ -292,6 +292,7 @@ Historicals and ingestion tasks need one merge buffer for each groupBy query, un
 
 Druid pushes down the `limit` spec in groupBy queries to the segments on Historicals wherever possible to early prune unnecessary intermediate results and minimize the amount of data transferred to Brokers. By default, this technique is applied only when all fields in the `orderBy` spec is a subset of the grouping keys. This is because the `limitPushDown` doesn't guarantee the exact results if the `orderBy` spec includes any fields that are not in the grouping keys. However, you can enable this technique even in such cases if you can sacrifice some accuracy for fast query processing like in topN queries. See `forceLimitPushDown` in [advanced configurations](#advanced-configurations).
 
+Druid never pushes down the limit of a query with a `subtotalsSpec`, because it needs all groups to compute the subtotals.
 
 #### Optimizing hash table
 

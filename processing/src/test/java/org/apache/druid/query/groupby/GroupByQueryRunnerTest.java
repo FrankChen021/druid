@@ -8894,6 +8894,105 @@ public class GroupByQueryRunnerTest extends InitializedNullHandlingTest
 
 
   @Test
+  public void testGroupByWithSubtotalsSpecAndLimitOnDimensions()
+  {
+    final GroupByQuery query = makeQueryWithSubtotalsSpec(
+        DefaultLimitSpec.builder().limit(6).orderBy("alias", "market").build()
+    );
+
+    // The first four rows count the rows of all aliases, although the limit drops most of the aliases.
+    final List<ResultRow> expectedResults = Arrays.asList(
+        makeRow(query, "2011-04-01", "alias", null, "market", null, "rows", 26L),
+        makeRow(query, "2011-04-01", "alias", null, "market", "spot", "rows", 18L),
+        makeRow(query, "2011-04-01", "alias", null, "market", "total_market", "rows", 4L),
+        makeRow(query, "2011-04-01", "alias", null, "market", "upfront", "rows", 4L),
+        makeRow(query, "2011-04-01", "alias", "automotive", "market", null, "rows", 2L),
+        makeRow(query, "2011-04-01", "alias", "automotive", "market", "spot", "rows", 2L)
+    );
+
+    final Iterable<ResultRow> results = GroupByQueryRunnerTestHelper.runQuery(factory, runner, query);
+    TestHelper.assertExpectedObjects(expectedResults, results, "subtotal-limit-on-dimensions");
+  }
+
+  @Test
+  public void testGroupByWithSubtotalsSpecAndLimitAndOffsetOnDimensions()
+  {
+    final GroupByQuery query = makeQueryWithSubtotalsSpec(
+        DefaultLimitSpec.builder().limit(3).offset(2).orderBy("alias", "market").build()
+    );
+
+    final List<ResultRow> expectedResults = Arrays.asList(
+        makeRow(query, "2011-04-01", "alias", null, "market", "total_market", "rows", 4L),
+        makeRow(query, "2011-04-01", "alias", null, "market", "upfront", "rows", 4L),
+        makeRow(query, "2011-04-01", "alias", "automotive", "market", null, "rows", 2L)
+    );
+
+    final Iterable<ResultRow> results = GroupByQueryRunnerTestHelper.runQuery(factory, runner, query);
+    TestHelper.assertExpectedObjects(expectedResults, results, "subtotal-limit-offset-on-dimensions");
+  }
+
+  @Test
+  public void testGroupByWithSubtotalsSpecAndForcedLimitPushdownOnDimensions()
+  {
+    final GroupByQuery query = makeQueryWithSubtotalsSpec(
+        DefaultLimitSpec.builder().limit(2).orderBy("alias", "market").build()
+    ).withOverriddenContext(QueryContext.ofMap(QueryContextParameters.FORCE_LIMIT_PUSH_DOWN, true));
+
+    final List<ResultRow> expectedResults = Arrays.asList(
+        makeRow(query, "2011-04-01", "alias", null, "market", null, "rows", 26L),
+        makeRow(query, "2011-04-01", "alias", null, "market", "spot", "rows", 18L)
+    );
+
+    final Iterable<ResultRow> results = GroupByQueryRunnerTestHelper.runQuery(factory, runner, query);
+    TestHelper.assertExpectedObjects(expectedResults, results, "subtotal-forced-limit-on-dimensions");
+  }
+
+  /**
+   * All subtotals are prefixes of the dimensions, but not of the order of the limit.
+   */
+  @Test
+  public void testGroupByWithSubtotalsSpecOfDimensionsPrefixesAndLimitInOtherOrder()
+  {
+    final GroupByQuery query = makeQueryWithSubtotalsSpec(
+        DefaultLimitSpec.builder().limit(3).orderBy("market", "alias").build()
+    ).withSubtotalsSpec(
+        ImmutableList.of(ImmutableList.of("alias", "market"), ImmutableList.of("alias"), ImmutableList.of())
+    );
+
+    final List<ResultRow> expectedResults = Arrays.asList(
+        makeRow(query, "2011-04-01", "alias", null, "market", null, "rows", 26L),
+        makeRow(query, "2011-04-01", "alias", "automotive", "market", null, "rows", 2L),
+        makeRow(query, "2011-04-01", "alias", "business", "market", null, "rows", 2L)
+    );
+
+    final Iterable<ResultRow> results = GroupByQueryRunnerTestHelper.runQuery(factory, runner, query);
+    TestHelper.assertExpectedObjects(expectedResults, results, "subtotal-limit-in-other-order");
+  }
+
+  private GroupByQuery makeQueryWithSubtotalsSpec(final DefaultLimitSpec limitSpec)
+  {
+    return makeQueryBuilder()
+        .setDataSource(QueryRunnerTestHelper.DATA_SOURCE)
+        .setQuerySegmentSpec(QueryRunnerTestHelper.FIRST_TO_THIRD)
+        .setDimensions(
+            new DefaultDimensionSpec("quality", "alias"),
+            new DefaultDimensionSpec("market", "market")
+        )
+        .setAggregatorSpecs(QueryRunnerTestHelper.ROWS_COUNT)
+        .setGranularity(QueryRunnerTestHelper.ALL_GRAN)
+        .setSubtotalsSpec(
+            ImmutableList.of(
+                ImmutableList.of("alias", "market"),
+                ImmutableList.of("alias"),
+                ImmutableList.of("market"),
+                ImmutableList.of()
+            )
+        )
+        .setLimitSpec(limitSpec)
+        .build();
+  }
+
+  @Test
   public void testGroupByWithSubtotalsSpecWithOrderLimitForcePushdown()
   {
     // Granularity != ALL requires time-ordering.
