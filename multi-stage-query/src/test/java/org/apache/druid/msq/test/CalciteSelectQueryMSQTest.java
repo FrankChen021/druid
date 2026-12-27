@@ -187,6 +187,24 @@ public class CalciteSelectQueryMSQTest extends CalciteQueryTest
         .run();
   }
 
+  /**
+   * A scan without columns returns a placeholder column.
+   * The constant has the same name and the same type.
+   */
+  @Test
+  public void testWindowFunctionOfConstantWithoutColumns()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT SUM(2) OVER () AS c1
+                FROM foo
+                WHERE m1 > 3"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{6L}, new Object[]{6L}, new Object[]{6L}))
+        .run();
+  }
+
   @Test
   public void testSeveralWindowsWithConstantsAndExpressions()
   {
