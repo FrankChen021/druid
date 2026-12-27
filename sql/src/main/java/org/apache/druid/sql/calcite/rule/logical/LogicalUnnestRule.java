@@ -21,6 +21,7 @@ package org.apache.druid.sql.calcite.rule.logical;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
+import org.apache.calcite.plan.RelOptPredicateList;
 import org.apache.calcite.plan.RelOptRuleCall;
 import org.apache.calcite.plan.RelOptUtil;
 import org.apache.calcite.plan.RelRule;
@@ -32,7 +33,10 @@ import org.apache.calcite.rel.logical.LogicalCorrelate;
 import org.apache.calcite.rel.logical.LogicalValues;
 import org.apache.calcite.rel.rules.SubstitutionRule;
 import org.apache.calcite.rel.type.RelDataTypeField;
+import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexNode;
+import org.apache.calcite.rex.RexSimplify;
+import org.apache.calcite.rex.RexUtil;
 import org.apache.calcite.tools.RelBuilder;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.sql.calcite.rel.DruidCorrelateUnnestRel;
@@ -141,9 +145,18 @@ public class LogicalUnnestRule extends RelRule<LogicalUnnestRule.Config> impleme
       return new UnnestConfiguration(unnestExpression, null, false);
     }
 
-    public UnnestConfiguration withFilter(RexNode condition)
+    /**
+     * Adds a filter. An UNNEST can have several filters on top of each other, for example from a WHERE and a HAVING.
+     */
+    public UnnestConfiguration withFilter(final RexNode filter, final RexBuilder rexBuilder)
     {
-      return new UnnestConfiguration(expr, condition, discard);
+      if (condition == null) {
+        return new UnnestConfiguration(expr, filter, discard);
+      }
+
+      final RexNode bothFilters = RexUtil.composeConjunction(rexBuilder, ImmutableList.of(condition, filter));
+      final RexSimplify simplify = new RexSimplify(rexBuilder, RelOptPredicateList.EMPTY, RexUtil.EXECUTOR);
+      return new UnnestConfiguration(expr, simplify.simplifyUnknownAsFalse(bothFilters), discard);
     }
 
     public UnnestConfiguration withDiscard()
@@ -165,7 +178,7 @@ public class LogicalUnnestRule extends RelRule<LogicalUnnestRule.Config> impleme
       Filter filter = (Filter) rel;
       UnnestConfiguration conf = unwrapUnnestConfigurationExpression(filter.getInput());
       if (conf != null) {
-        return conf.withFilter(filter.getCondition());
+        return conf.withFilter(filter.getCondition(), rel.getCluster().getRexBuilder());
       }
     }
     if (rel instanceof Uncollect) {
