@@ -1642,6 +1642,43 @@ public class CalciteSubqueryTest extends BaseCalciteQueryTest
         .run();
   }
 
+  /**
+   * The outer window's column has the same name as the one of the innermost window, which isn't in the result of "b".
+   */
+  @EnumSource(PlannerStrategy.class)
+  @ParameterizedTest(name = "{0}")
+  public void testThreeNestedWindows(final PlannerStrategy plannerStrategy)
+  {
+    testBuilder()
+        .sql(
+            """
+                WITH
+                  a AS (SELECT m1, SUM(cnt + 1) OVER (PARTITION BY m1) AS total FROM foo),
+                  b AS (SELECT m1, MIN(total) OVER () AS smallest FROM a)
+                SELECT m1, COUNT(*) OVER (PARTITION BY smallest)
+                FROM b"""
+        )
+        .queryContext(
+            QueryContext.ofMap(
+                QueryContextParameters.PLANNER_STRATEGY,
+                plannerStrategy,
+                QueryContextParameters.MAX_SUBQUERY_BYTES,
+                "100000000"
+            )
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{1.0f, 6L},
+                new Object[]{2.0f, 6L},
+                new Object[]{3.0f, 6L},
+                new Object[]{4.0f, 6L},
+                new Object[]{5.0f, 6L},
+                new Object[]{6.0f, 6L}
+            )
+        )
+        .run();
+  }
+
   public static class SubqueryComponentSupplier extends SqlTestFramework.StandardComponentSupplier
   {
 

@@ -42,6 +42,7 @@ import org.apache.druid.query.rowsandcols.column.Column;
 import org.apache.druid.query.rowsandcols.column.ColumnAccessor;
 import org.apache.druid.query.rowsandcols.column.NullColumn;
 import org.apache.druid.query.rowsandcols.semantic.FrameMaker;
+import org.apache.druid.query.rowsandcols.semantic.RowsAndColumnsDecorator;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
 
@@ -201,7 +202,7 @@ public class WindowOperatorQueryQueryToolChest extends QueryToolChest<RowsAndCol
           case ROWS:
             return asRows(baseSequence, query);
           case FRAMES:
-            return asFrames(baseSequence);
+            return asFrames(baseSequence, query);
           default:
             throw DruidException.defensive("Serialization mode[%s] not supported", serializationMode);
         }
@@ -252,11 +253,16 @@ public class WindowOperatorQueryQueryToolChest extends QueryToolChest<RowsAndCol
     /**
      * Translates a sequence of RACs to a Sequence of Frames
      */
-    private static Sequence asFrames(final Sequence<RowsAndColumns> baseSequence)
+    private static Sequence asFrames(final Sequence<RowsAndColumns> baseSequence, final WindowOperatorQuery query)
     {
+      final List<String> columnNames = query.getRowSignature().getColumnNames();
       return baseSequence.map(
           rac -> {
-            FrameMaker frameMaker = FrameMaker.fromRAC(rac);
+            // The rows can have more columns than the result of the query.
+            // Leave them out, because the outer query may use the same names for its own columns.
+            FrameMaker frameMaker = FrameMaker.fromRAC(
+                RowsAndColumnsDecorator.fromRAC(rac).restrictColumns(columnNames)
+            );
             return new FrameSignaturePair(
                 frameMaker.toColumnBasedFrame(),
                 frameMaker.computeSignature()

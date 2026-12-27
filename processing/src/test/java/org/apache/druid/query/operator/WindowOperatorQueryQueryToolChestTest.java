@@ -164,6 +164,52 @@ public class WindowOperatorQueryQueryToolChestTest extends InitializedNullHandli
   }
 
   /**
+   * An outer query may use the name of a column that isn't part of the result, so the frames must not contain it.
+   */
+  @Test
+  public void mergeResultsToFramesWithoutHiddenColumns()
+  {
+    final RowSignature outputSignature = RowSignature.builder()
+                                                     .add("_w0", ColumnType.LONG)
+                                                     .add("length", ColumnType.LONG)
+                                                     .build();
+    final WindowOperatorQuery query = new WindowOperatorQuery(
+        new QueryDataSource(
+            Druids.newScanQueryBuilder()
+                  .dataSource(new TableDataSource("test"))
+                  .intervals(new LegacySegmentSpec(Intervals.ETERNITY))
+                  .columns("length", "w0")
+                  .resultFormat(ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST)
+                  .context(new HashMap<>())
+                  .build()
+        ),
+        new LegacySegmentSpec(Intervals.ETERNITY),
+        QueryContext.ofMap(QueryContextParameters.SERIALIZATION, ResultSerializationMode.FRAMES),
+        outputSignature,
+        ImmutableList.of(new WindowOperatorFactory(new WindowRowNumberProcessor("_w0"))),
+        ImmutableList.of()
+    );
+    final List<?> results = toolchest.mergeResults(
+        (queryPlus, responseContext) -> Sequences.of(
+            MapOfColumnsRowsAndColumns.of(
+                "length", new IntArrayColumn(new int[]{1, 5}),
+                "w0", new IntArrayColumn(new int[]{7, 8})
+            )
+        )
+    ).run(QueryPlus.wrap(query)).toList();
+
+    Assertions.assertEquals(1, results.size());
+    final FrameSignaturePair result = (FrameSignaturePair) results.get(0);
+    Assertions.assertEquals(outputSignature, result.getRowSignature());
+    Assertions.assertEquals(
+        ImmutableList.of(ImmutableList.of(1L, 1L), ImmutableList.of(2L, 5L)),
+        FrameTestUtil.readRowsFromCursorFactory(
+            FrameReader.create(result.getRowSignature()).makeCursorFactory(result.getFrame())
+        ).toList()
+    );
+  }
+
+  /**
    * The rows of a query's input can arrive in several parts, for example if a subquery returned several frames.
    */
   @Test
