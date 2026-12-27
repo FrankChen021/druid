@@ -98,6 +98,220 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
         .run();
   }
 
+  /**
+   * The Broker can't merge the rows of two tables or segments if the window function reads the join without a subquery.
+   */
+  @Test
+  public void testWindowFunctionOverJoinOfTwoTablesAndSubquery()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT a.dim1, b.cnt, COUNT(*) OVER (PARTITION BY a.dim2)
+                FROM TABLE(APPEND('foo', 'numfoo')) a
+                JOIN (
+                  SELECT
+                    dim2,
+                    COUNT(*) AS cnt
+                  FROM foo
+                  GROUP BY dim2
+                ) b ON a.dim2 = b.dim2
+                WHERE a.m1 > 1"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"2", 1L, 2L},
+                new Object[]{"2", 1L, 2L},
+                new Object[]{"1", 2L, 2L},
+                new Object[]{"1", 2L, 2L},
+                new Object[]{"def", 1L, 2L},
+                new Object[]{"def", 1L, 2L}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testSortByNonTimeColumnOverJoinOfFilteredTableAndLookup()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT foo.dim1, l.v
+                FROM foo
+                LEFT JOIN lookup.lookyloo l ON foo.dim1 = l.k
+                WHERE foo.m1 > 2
+                ORDER BY foo.dim1"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"1", null},
+                new Object[]{"2", null},
+                new Object[]{"abc", "xabc"},
+                new Object[]{"def", null}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The Broker can't merge the rows of two tables or segments if the join that it sorts reads them without a subquery.
+   */
+  @Test
+  public void testSortByNonTimeColumnOverJoinOfTwoTablesAndSubquery()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT a.dim1, b.cnt
+                FROM TABLE(APPEND('foo', 'numfoo')) a
+                JOIN (
+                  SELECT
+                    dim2,
+                    COUNT(*) AS cnt
+                  FROM foo
+                  GROUP BY dim2
+                ) b ON a.dim2 = b.dim2
+                WHERE a.m1 > 1
+                ORDER BY a.dim1"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"1", 2L},
+                new Object[]{"1", 2L},
+                new Object[]{"2", 1L},
+                new Object[]{"2", 1L},
+                new Object[]{"def", 1L},
+                new Object[]{"def", 1L}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * If the upper join reads the lower one directly, COALESCE runs before the lower join and is NULL in the rows without a match.
+   */
+  @Test
+  public void testExpressionOverJoinOfRightJoin()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT a.k, COALESCE(a.m1, 3)
+                FROM (
+                  SELECT
+                    f.m1,
+                    l.k,
+                    l.k || '' AS k2
+                  FROM foo f
+                  RIGHT JOIN lookup.lookyloo l ON f.dim1 = l.k
+                ) a
+                JOIN lookup.lookyloo b ON a.k2 = b.k"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"abc", 6.0f},
+                new Object[]{"6", 3.0f},
+                new Object[]{"a", 3.0f},
+                new Object[]{"nosuchkey", 3.0f}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * If the UNNEST reads the INNER join without a subquery, the join drops the columns of numfoo, because the query itself doesn't read them.
+   */
+  @Test
+  public void testUnnestOverJoinsWithExpression()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT f.dim1, l.v, u.x
+                FROM foo f
+                JOIN numfoo n ON f.m1 = n.m1
+                LEFT JOIN lookup.lookyloo l ON LOWER(f.dim1) = l.k
+                CROSS JOIN UNNEST(ARRAY[n.dim4]) AS u(x)"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", null, "a"},
+                new Object[]{"10.1", null, "a"},
+                new Object[]{"2", null, "a"},
+                new Object[]{"1", null, "b"},
+                new Object[]{"def", null, "b"},
+                new Object[]{"abc", "xabc", "b"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * Without the subquery for foo and numfoo, the RIGHT join returns its unmatched rows once for each of the two tables.
+   */
+  @Test
+  public void testRightJoinOnUnnestOverJoinOfFilteredTables()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT a.x, l.k
+                FROM (
+                  SELECT u.x
+                  FROM TABLE(APPEND('foo', 'numfoo')) f
+                  LEFT JOIN lookup.lookyloo m ON f.dim1 = m.k
+                  CROSS JOIN UNNEST(ARRAY[m.k, m.v]) AS u(x)
+                  WHERE f.m1 > 1
+                    AND (m.v IS NULL OR f.m2 > 5)
+                ) a
+                RIGHT JOIN lookup.lookyloo l ON a.x = l.k"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"abc", "abc"},
+                new Object[]{"abc", "abc"},
+                new Object[]{null, "6"},
+                new Object[]{null, "a"},
+                new Object[]{null, "nosuchkey"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The GROUP BY has to filter its groups itself. Otherwise, the Broker reads all of them into memory first.
+   */
+  @Test
+  public void testHavingOverJoin()
+  {
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT a.dim2, a.dim1, MAX(l.v)
+                FROM (
+                  SELECT
+                    dim2,
+                    dim1,
+                    m1
+                  FROM foo
+                  WHERE m1 > 1
+                ) a
+                LEFT JOIN lookup.lookyloo l ON a.dim2 = l.k
+                GROUP BY a.dim2, a.dim1
+                HAVING MAX(a.m1) > 4"""
+        )
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 3))
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, "abc", null},
+                new Object[]{"abc", "def", "xabc"}
+            )
+        )
+        .run();
+  }
+
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   @DecoupledTestConfig
