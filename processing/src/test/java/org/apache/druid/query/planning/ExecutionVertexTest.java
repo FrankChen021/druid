@@ -116,6 +116,29 @@ public class ExecutionVertexTest
   }
 
   @Test
+  public void testCanRunQueryUsingLocalWalker()
+  {
+    Assertions.assertTrue(ExecutionVertex.ofDataSource(INLINE).canRunQueryUsingLocalWalker());
+    Assertions.assertTrue(
+        ExecutionVertex.ofDataSource(join(INLINE, LOOKUP_LOOKYLOO, "1.", JoinType.INNER)).canRunQueryUsingLocalWalker()
+    );
+
+    // Tables, unions and subqueries need another walker.
+    final List<DataSource> otherDataSources = List.of(
+        TABLE_FOO,
+        new UnionDataSource(List.of(TABLE_FOO, TABLE_BAR)),
+        new UnionDataSource(List.of(INLINE, LOOKUP_LOOKYLOO)),
+        new QueryDataSource(makeScanQuery(TABLE_FOO))
+    );
+    for (DataSource dataSource : otherDataSources) {
+      Assertions.assertFalse(
+          ExecutionVertex.ofDataSource(dataSource).canRunQueryUsingLocalWalker(),
+          dataSource.toString()
+      );
+    }
+  }
+
+  @Test
   public void testRestricted()
   {
     final ExecutionVertex ev = ExecutionVertex.of(makeScanQuery(RESTRICTED_FOO));
