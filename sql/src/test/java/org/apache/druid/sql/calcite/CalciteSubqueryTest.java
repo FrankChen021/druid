@@ -38,7 +38,9 @@ import org.apache.druid.query.Druids;
 import org.apache.druid.query.JoinAlgorithm;
 import org.apache.druid.query.JoinDataSource;
 import org.apache.druid.query.Order;
+import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.QueryContexts;
+import org.apache.druid.query.QueryContexts.PlannerStrategy;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.ResourceLimitExceededException;
 import org.apache.druid.query.TableDataSource;
@@ -86,6 +88,7 @@ import org.joda.time.DateTimeZone;
 import org.joda.time.Period;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.File;
@@ -1597,6 +1600,46 @@ public class CalciteSubqueryTest extends BaseCalciteQueryTest
             new Object[]{"Republic of Korea"}
         )
     );
+  }
+
+  /**
+   * The result of the subquery has about 15 MB, which is more than fits into one frame.
+   */
+  @EnumSource(PlannerStrategy.class)
+  @ParameterizedTest(name = "{0}")
+  public void testWindowOverSubqueryResultWithSeveralFrames(final PlannerStrategy plannerStrategy)
+  {
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT COUNT(*), MIN(total), MAX(total), MAX(CHAR_LENGTH(s))
+                FROM (
+                  SELECT
+                    s,
+                    COUNT(*) OVER () AS total
+                  FROM (
+                    SELECT
+                      a.m1,
+                      b.m1,
+                      c.m1,
+                      d.m1,
+                      REPEAT(a.dim1 || 'x', 4000) AS s
+                    FROM foo a, foo b, foo c, foo d
+                    GROUP BY 1, 2, 3, 4, 5
+                  )
+                )"""
+        )
+        .queryContext(
+            QueryContext.ofMap(
+                QueryContextParameters.PLANNER_STRATEGY,
+                plannerStrategy,
+                QueryContextParameters.MAX_SUBQUERY_BYTES,
+                "100000000"
+            )
+        )
+        .expectedResults(ImmutableList.of(new Object[]{1296L, 1296L, 1296L, 20000}))
+        .run();
   }
 
   public static class SubqueryComponentSupplier extends SqlTestFramework.StandardComponentSupplier

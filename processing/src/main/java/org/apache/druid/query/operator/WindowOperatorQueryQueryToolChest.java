@@ -81,7 +81,15 @@ public class WindowOperatorQueryQueryToolChest extends QueryToolChest<RowsAndCol
                     responseContext
                 )
             );
+            // The rows arrive in several parts if the input has several segments, such as the frames of a subquery's result.
+            // A sort combines the parts, but the other operators would treat each of them as partitions of its own.
+            boolean combined = false;
             for (OperatorFactory operatorFactory : opFactories) {
+              if (!combined && operatorFactory instanceof AbstractPartitioningOperatorFactory) {
+                retVal = new ConcatOperator(retVal);
+                combined = true;
+              }
+              combined = combined || operatorFactory instanceof AbstractSortOperatorFactory;
               retVal = operatorFactory.wrap(retVal);
             }
             return retVal;
