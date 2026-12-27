@@ -107,6 +107,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -114,6 +115,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 public class CalciteJoinQueryTest extends BaseCalciteQueryTest
 {
@@ -2826,6 +2828,404 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
             new Object[]{null, null, null, "nosuchkey", "mysteryvalue"}
         )
     );
+  }
+
+  @Test
+  public void testLeftJoinWithConditionOnRightTableBelowFilter()
+  {
+    testOuterJoinBelowFilter(
+        """
+            SELECT k, v
+            FROM (
+              SELECT
+                l.dim1 AS k,
+                r.m1 AS v
+              FROM foo l
+              LEFT JOIN foo r ON l.dim1 = r.dim1 AND r.m1 > 4
+            )
+            WHERE k <> '1'""",
+        new Object[]{"", null},
+        new Object[]{"10.1", null},
+        new Object[]{"2", null},
+        new Object[]{"def", 5f},
+        new Object[]{"abc", 6f}
+    );
+  }
+
+  @Test
+  public void testRightJoinWithConditionOnLeftTableBelowFilter()
+  {
+    assumeFalse(isRunningMSQ() && isSortBasedJoin() == false, "MSQ refuses to do RIGHT join with broadcast.");
+    testOuterJoinBelowFilter(
+        """
+            SELECT k, v
+            FROM (
+              SELECT
+                r.dim1 AS k,
+                l.m1 AS v
+              FROM foo l
+              RIGHT JOIN foo r ON l.dim1 = r.dim1 AND l.m1 > 4
+            )
+            WHERE k <> '1'""",
+        new Object[]{"", null},
+        new Object[]{"10.1", null},
+        new Object[]{"2", null},
+        new Object[]{"def", 5f},
+        new Object[]{"abc", 6f}
+    );
+  }
+
+  @Test
+  public void testFullJoinWithConditionOnRightTableBelowFilter()
+  {
+    assumeFalse(isRunningMSQ() && isSortBasedJoin() == false, "MSQ refuses to do FULL join with broadcast.");
+    // The filter turns this into a LEFT join.
+    testOuterJoinBelowFilter(
+        """
+            SELECT k, v
+            FROM (
+              SELECT
+                l.dim1 AS k,
+                r.m1 AS v
+              FROM foo l
+              FULL JOIN foo r ON l.dim1 = r.dim1 AND r.m1 > 4
+            )
+            WHERE k <> '1'""",
+        new Object[]{"", null},
+        new Object[]{"10.1", null},
+        new Object[]{"2", null},
+        new Object[]{"def", 5f},
+        new Object[]{"abc", 6f}
+    );
+  }
+
+  @Test
+  public void testLeftJoinWithConditionOnRightTableBelowFilterForRowsWithoutMatch()
+  {
+    testOuterJoinBelowFilter(
+        """
+            SELECT k, v
+            FROM (
+              SELECT
+                l.dim1 AS k,
+                r.m1 AS v
+              FROM foo l
+              LEFT JOIN foo r ON l.dim1 = r.dim1 AND r.m1 > 4
+            )
+            WHERE v IS NULL""",
+        new Object[]{"", null},
+        new Object[]{"10.1", null},
+        new Object[]{"2", null},
+        new Object[]{"1", null}
+    );
+  }
+
+  /**
+   * Runs a query with a filter above an outer join.
+   * The join has to be in a subquery, because the planner handles a filter directly above a sort-merge join in an earlier step.
+   */
+  private void testOuterJoinBelowFilter(final String sql, final Object[]... expectedResults)
+  {
+    assumeTrue(
+        isSortBasedJoin() || testBuilder().isDecoupledMode(),
+        "The coupled planner can only plan this with sort-merge joins."
+    );
+    testBuilder()
+        .sql(sql)
+        .expectedResults(new UnorderedResultsVerifier(Arrays.asList(expectedResults), ResultMatchMode.EQUALS, null))
+        .run();
+  }
+
+  @Test
+  public void testOuterJoinWithUnsupportedConditionOnOneTableBelowFilter()
+  {
+    assumeFalse(isRunningMSQ(), "MSQ can support some of these conditions with sort-merge joins.");
+    final String expectedError = "SQL requires a join with 'GREATER_THAN' condition that is not supported.";
+    assertQueryIsUnplannable(
+        """
+            SELECT k, v
+            FROM (
+              SELECT
+                l.dim1 AS k,
+                r.m1 AS v
+              FROM foo l
+              LEFT JOIN foo r ON l.dim1 = r.dim1 AND l.m1 > 4
+            )
+            WHERE k <> '1'""",
+        expectedError
+    );
+    assertQueryIsUnplannable(
+        """
+            SELECT k, v
+            FROM (
+              SELECT
+                r.dim1 AS k,
+                l.m1 AS v
+              FROM foo l
+              RIGHT JOIN foo r ON l.dim1 = r.dim1 AND r.m1 > 4
+            )
+            WHERE k <> '1'""",
+        expectedError
+    );
+    assertQueryIsUnplannable(
+        """
+            SELECT k, v
+            FROM (
+              SELECT
+                r.dim1 AS k,
+                l.m1 AS v
+              FROM foo l
+              FULL JOIN foo r ON l.dim1 = r.dim1 AND r.m1 > 4
+            )
+            WHERE k <> '1'""",
+        expectedError
+    );
+  }
+
+  @Test
+  public void testLeftJoinWithUnsupportedConditionOnBothTablesBelowFilter()
+  {
+    assertQueryIsUnplannable(
+        """
+            SELECT k, v
+            FROM (
+              SELECT
+                l.dim1 AS k,
+                r.m1 AS v
+              FROM foo l
+              LEFT JOIN foo r ON l.dim2 = r.dim2 AND l.m1 < r.m1
+            )
+            WHERE k <> '1'""",
+        "SQL requires a join with 'LESS_THAN' condition that is not supported."
+    );
+  }
+
+  @Test
+  public void testLeftJoinWithConditionOnBothTablesBelowFilterThatMakesItInnerJoin()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT k, v
+                FROM (
+                  SELECT
+                    l.dim1 AS k,
+                    r.m1 AS v
+                  FROM foo l
+                  LEFT JOIN foo r ON l.dim2 = r.dim2 AND l.m1 < r.m1
+                )
+                WHERE v > 3"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{"", 4f}))
+        .run();
+  }
+
+  @Test
+  public void testLeftJoinOnTwoLeftColumnsAndSameRightColumn()
+  {
+    assumePlannerSupportsLeftJoinOnSameColumnTwice();
+    testJoinOfPairs(
+        """
+            SELECT l.id, r.id
+            FROM pairs l
+            LEFT JOIN pairs r ON l.x = r.x AND l.y = r.x
+            WHERE l.id < 6""",
+        new Object[]{1, 1},
+        new Object[]{1, 2},
+        new Object[]{2, null},
+        new Object[]{3, 3},
+        new Object[]{3, 4},
+        new Object[]{4, null},
+        new Object[]{5, null}
+    );
+  }
+
+  @Test
+  public void testLeftJoinOnTwoLeftColumnsAndTwoRightColumns()
+  {
+    assumePlannerSupportsLeftJoinOnSameColumnTwice();
+    testJoinOfPairs(
+        """
+            SELECT l.id, r.id
+            FROM pairs l
+            LEFT JOIN pairs r ON LOWER(l.x) = r.x AND LOWER(l.y) = r.x AND l.x IS NOT DISTINCT FROM r.y
+            WHERE l.id < 6 AND (r.id IS NULL OR r.id > 1)""",
+        new Object[]{2, null},
+        new Object[]{3, 3},
+        new Object[]{4, null},
+        new Object[]{5, null}
+    );
+  }
+
+  @Test
+  public void testLeftJoinOfThreeTablesOnSameColumnTwice()
+  {
+    assumePlannerSupportsLeftJoinOnSameColumnTwice();
+    testJoinOfPairs(
+        """
+            SELECT l.id, m.id, r.id
+            FROM pairs l
+            LEFT JOIN pairs m ON l.x = m.x AND l.y = m.x
+            LEFT JOIN pairs r ON l.x = r.x AND m.y = r.x
+            WHERE l.id < 6""",
+        new Object[]{1, 1, 1},
+        new Object[]{1, 1, 2},
+        new Object[]{1, 2, null},
+        new Object[]{2, null, null},
+        new Object[]{3, 3, 3},
+        new Object[]{3, 3, 4},
+        new Object[]{3, 4, null},
+        new Object[]{4, null, null},
+        new Object[]{5, null, null}
+    );
+  }
+
+  @Test
+  public void testLeftJoinOnTwoLeftColumnsAndLookupKey()
+  {
+    testJoinOfPairs(
+        """
+            SELECT l.id, lookyloo.v
+            FROM pairs l
+            LEFT JOIN lookup.lookyloo ON l.x = lookyloo.k AND l.y = lookyloo.k
+            WHERE l.id < 6""",
+        new Object[]{1, "xa"},
+        new Object[]{2, null},
+        new Object[]{3, "xabc"},
+        new Object[]{4, null},
+        new Object[]{5, null}
+    );
+  }
+
+  @Test
+  public void testRightJoinOnSameLeftColumnAndTwoRightColumns()
+  {
+    assumeFalse(isRunningMSQ() && isSortBasedJoin() == false, "MSQ refuses to do RIGHT join with broadcast.");
+    testJoinOfPairs(
+        """
+            SELECT l.id, r.id
+            FROM pairs l
+            RIGHT JOIN pairs r ON l.x = r.x AND l.x = r.y
+            WHERE r.id < 6""",
+        new Object[]{1, 1},
+        new Object[]{2, 1},
+        new Object[]{null, 2},
+        new Object[]{3, 3},
+        new Object[]{4, 3},
+        new Object[]{null, 4},
+        new Object[]{null, 5}
+    );
+  }
+
+  @Test
+  public void testFullJoinOnSameLeftColumnAndTwoRightColumns()
+  {
+    assumeFalse(isRunningMSQ() && isSortBasedJoin() == false, "MSQ refuses to do FULL join with broadcast.");
+    // The filter turns this into a RIGHT join.
+    testJoinOfPairs(
+        """
+            SELECT l.id, r.id
+            FROM pairs l
+            FULL JOIN pairs r ON l.x = r.x AND l.x = r.y
+            WHERE r.id < 6""",
+        new Object[]{1, 1},
+        new Object[]{2, 1},
+        new Object[]{null, 2},
+        new Object[]{3, 3},
+        new Object[]{4, 3},
+        new Object[]{null, 4},
+        new Object[]{null, 5}
+    );
+  }
+
+  @Test
+  public void testLeftJoinOnSameColumnTwiceWithFilterOnSubquery()
+  {
+    assumePlannerSupportsLeftJoinOnSameColumnTwice();
+    testJoinOfPairs(
+        """
+            SELECT id, r_id
+            FROM (
+              SELECT
+                l.id,
+                l.y,
+                r.id AS r_id
+              FROM pairs l
+              LEFT JOIN pairs r ON l.x = r.x AND l.y = r.x
+              WHERE l.x = 'a'
+            )
+            WHERE y = 'abc'""",
+        new Object[]{2, null}
+    );
+  }
+
+  @Test
+  public void testLeftJoinOnTwoLeftColumnsThatAreEqual()
+  {
+    assumeTrue(testBuilder().isDecoupledMode(), "Only the decoupled planner supports this condition.");
+    testJoinOfPairs(
+        """
+            SELECT l.id, r.id
+            FROM pairs l
+            LEFT JOIN pairs r ON l.x IS NOT DISTINCT FROM r.x AND l.y IS NOT DISTINCT FROM l.x
+            WHERE l.id < 6""",
+        new Object[]{1, 1},
+        new Object[]{1, 2},
+        new Object[]{2, null},
+        new Object[]{3, 3},
+        new Object[]{3, 4},
+        new Object[]{4, null},
+        new Object[]{5, 5}
+    );
+  }
+
+  @Test
+  public void testLeftJoinOnColumnAndConstant()
+  {
+    assumeTrue(testBuilder().isDecoupledMode(), "Only the decoupled planner supports this condition.");
+    assumeFalse(isSortBasedJoin(), "Sort-merge joins can't check a condition on one table.");
+    testJoinOfPairs(
+        """
+            SELECT l.id, r.id
+            FROM pairs l
+            LEFT JOIN pairs r ON l.x = r.x AND l.x = 'abc'
+            WHERE l.id > 1""",
+        new Object[]{2, null},
+        new Object[]{3, 3},
+        new Object[]{3, 4},
+        new Object[]{4, 3},
+        new Object[]{4, 4},
+        new Object[]{5, null},
+        new Object[]{6, null}
+    );
+  }
+
+  private void assumePlannerSupportsLeftJoinOnSameColumnTwice()
+  {
+    assumeFalse(
+        isSortBasedJoin() && !testBuilder().isDecoupledMode(),
+        "The coupled planner can't plan this with sort-merge joins."
+    );
+  }
+
+  /**
+   * Runs a query on the table {@code pairs}, which has two columns with equal values, different values and NULLs.
+   */
+  private void testJoinOfPairs(final String sql, final Object[]... expectedResults)
+  {
+    testBuilder()
+        .sql(
+            StringUtils.format(
+                """
+                    WITH pairs (id, x, y) AS (
+                      VALUES (1, 'a', 'a'), (2, 'a', 'abc'), (3, 'abc', 'abc'), (4, 'abc', NULL), (5, NULL, NULL), (6, 'b', 'b')
+                    )
+                    %s""",
+                sql
+            )
+        )
+        .expectedResults(new UnorderedResultsVerifier(Arrays.asList(expectedResults), ResultMatchMode.EQUALS, null))
+        .run();
   }
 
 
