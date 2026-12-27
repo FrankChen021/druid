@@ -33,6 +33,7 @@ import org.apache.druid.java.util.common.IAE;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.query.aggregation.AggregatorFactory;
 import org.apache.druid.query.aggregation.PostAggregator;
+import org.apache.druid.query.aggregation.post.FinalizingFieldAccessPostAggregator;
 import org.apache.druid.query.aggregation.variance.StandardDeviationPostAggregator;
 import org.apache.druid.query.aggregation.variance.VarianceAggregatorFactory;
 import org.apache.druid.query.dimension.DefaultDimensionSpec;
@@ -105,6 +106,8 @@ public abstract class BaseVarianceSqlAggregator implements SqlAggregator
         || func.getName().equals(SqlKind.STDDEV_SAMP.name())) {
       needsPostAggregator = true;
       aggName = StringUtils.format("%s:agg", name);
+    } else if (finalizeAggregations) {
+      aggName = StringUtils.format("%s:agg", name);
     }
     final String estimator;
     final String inputTypeName;
@@ -148,6 +151,8 @@ public abstract class BaseVarianceSqlAggregator implements SqlAggregator
           name,
           aggregatorFactory.getName(),
           estimator);
+    } else if (finalizeAggregations) {
+      postAggregator = new FinalizingFieldAccessPostAggregator(name, aggregatorFactory.getName());
     }
 
     return Aggregation.create(

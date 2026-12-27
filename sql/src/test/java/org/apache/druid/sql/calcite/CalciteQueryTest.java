@@ -15758,6 +15758,55 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testGroupByStringAggOfSubquery()
+  {
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT dim2Values, COUNT(*)
+                FROM (
+                  SELECT
+                    m1 > 3 AS isLarge,
+                    STRING_AGG(dim2, '|') AS dim2Values
+                  FROM foo
+                  GROUP BY m1 > 3
+                )
+                GROUP BY dim2Values"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"a|", 1L},
+                new Object[]{"a|abc", 1L}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testGroupByLengthOfDistinctStringAggInSortedSubquery()
+  {
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT CHAR_LENGTH(dim1Values), COUNT(*)
+                FROM (
+                  SELECT
+                    cnt,
+                    STRING_AGG(DISTINCT dim1, ',') AS dim1Values
+                  FROM foo
+                  GROUP BY cnt
+                  ORDER BY dim1Values DESC
+                  LIMIT 3
+                )
+                GROUP BY CHAR_LENGTH(dim1Values)"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{17, 1L}))
+        .run();
+  }
+
+  @Test
   public void testStringAggMultiValue()
   {
     cannotVectorize();

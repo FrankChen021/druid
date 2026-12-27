@@ -39,8 +39,10 @@ import org.apache.calcite.util.Optionality;
 import org.apache.druid.java.util.common.HumanReadableBytes;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.math.expr.ExprMacroTable;
+import org.apache.druid.query.aggregation.AggregatorFactory;
 import org.apache.druid.query.aggregation.ExpressionLambdaAggregatorFactory;
 import org.apache.druid.query.aggregation.FilteredAggregatorFactory;
+import org.apache.druid.query.aggregation.post.FinalizingFieldAccessPostAggregator;
 import org.apache.druid.query.filter.NotDimFilter;
 import org.apache.druid.query.filter.NullFilter;
 import org.apache.druid.query.filter.SelectorDimFilter;
@@ -58,6 +60,7 @@ import org.apache.druid.sql.calcite.rel.VirtualColumnRegistry;
 import org.apache.druid.sql.calcite.table.RowSignatures;
 
 import javax.annotation.Nullable;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.stream.Collectors;
@@ -153,53 +156,41 @@ public class StringSqlAggregator implements SqlAggregator
         ? new SelectorDimFilter(fieldName, null, null)
         : NullFilter.forColumn(fieldName)
     );
+    final String aggregatorName = finalizeAggregations ? Calcites.makePrefixedName(name, "a") : name;
+    final String foldExpression;
+    final String combineExpression;
     if (aggregateCall.isDistinct()) {
-      return Aggregation.create(
-          // string_agg ignores nulls
-          new FilteredAggregatorFactory(
-              new ExpressionLambdaAggregatorFactory(
-                  name,
-                  ImmutableSet.of(fieldName),
-                  null,
-                  initialvalue,
-                  null,
-                  true,
-                  false,
-                  false,
-                  StringUtils.format("array_set_add(\"__acc\", \"%s\")", fieldName),
-                  StringUtils.format("array_set_add_all(\"__acc\", \"%s\")", name),
-                  null,
-                  finalizer,
-                  maxSizeBytes != null ? new HumanReadableBytes(maxSizeBytes) : null,
-                  macroTable
-              ),
-              dimFilter
-          )
-      );
+      foldExpression = StringUtils.format("array_set_add(\"__acc\", \"%s\")", fieldName);
+      combineExpression = StringUtils.format("array_set_add_all(\"__acc\", \"%s\")", aggregatorName);
     } else {
-      return Aggregation.create(
-          // string_agg ignores nulls
-          new FilteredAggregatorFactory(
-              new ExpressionLambdaAggregatorFactory(
-                  name,
-                  ImmutableSet.of(fieldName),
-                  null,
-                  initialvalue,
-                  null,
-                  true,
-                  false,
-                  false,
-                  StringUtils.format("array_append(\"__acc\", \"%s\")", fieldName),
-                  StringUtils.format("array_concat(\"__acc\", \"%s\")", name),
-                  null,
-                  finalizer,
-                  maxSizeBytes != null ? new HumanReadableBytes(maxSizeBytes) : null,
-                  macroTable
-              ),
-              dimFilter
-          )
-      );
+      foldExpression = StringUtils.format("array_append(\"__acc\", \"%s\")", fieldName);
+      combineExpression = StringUtils.format("array_concat(\"__acc\", \"%s\")", aggregatorName);
     }
+    // string_agg ignores nulls
+    final AggregatorFactory aggregatorFactory = new FilteredAggregatorFactory(
+        new ExpressionLambdaAggregatorFactory(
+            aggregatorName,
+            ImmutableSet.of(fieldName),
+            null,
+            initialvalue,
+            null,
+            true,
+            false,
+            false,
+            foldExpression,
+            combineExpression,
+            null,
+            finalizer,
+            maxSizeBytes != null ? new HumanReadableBytes(maxSizeBytes) : null,
+            macroTable
+        ),
+        dimFilter
+    );
+
+    return Aggregation.create(
+        Collections.singletonList(aggregatorFactory),
+        finalizeAggregations ? new FinalizingFieldAccessPostAggregator(name, aggregatorName) : null
+    );
   }
 
   static class StringAggReturnTypeInference implements SqlReturnTypeInference
