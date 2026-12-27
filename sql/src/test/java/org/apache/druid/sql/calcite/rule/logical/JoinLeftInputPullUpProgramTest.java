@@ -30,6 +30,7 @@ import org.apache.calcite.rel.core.RelFactories;
 import org.apache.calcite.rel.hint.RelHint;
 import org.apache.calcite.rel.logical.LogicalTableScan;
 import org.apache.calcite.rel.type.RelDataType;
+import org.apache.calcite.rel.type.RelDataTypeFieldImpl;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.sql.fun.SqlStdOperatorTable;
@@ -166,6 +167,23 @@ public class JoinLeftInputPullUpProgramTest
     scan("b");
     join(JoinRelType.INNER);
     builder.project(builder.field(3), builder.field(0));
+    scan("c");
+    join(joinType);
+    assertUnchanged();
+  }
+
+  /**
+   * The upper join reads the UNNEST with its filter directly, so the lower join is a part of the same datasource.
+   */
+  @ParameterizedTest
+  @EnumSource(value = JoinRelType.class, names = {"RIGHT", "FULL"})
+  public void test_joinBelowUnnestBelowJoinThatKeepsAllRowsOfTheRightTable(final JoinRelType joinType)
+  {
+    scan("a").filter(isPositive("l"));
+    scan("b");
+    join(JoinRelType.LEFT);
+    builder.project(builder.field("s"), builder.field(3)).filter(isPositive("l")).project(builder.field("s"));
+    unnestFirstField();
     scan("c");
     join(joinType);
     assertUnchanged();
@@ -380,6 +398,166 @@ public class JoinLeftInputPullUpProgramTest
   }
 
   @Test
+  public void test_sortByTimeOfTableBelowUnnest()
+  {
+    scan("a", TIME_TABLE_TYPE).filter(isPositive("__time"));
+    scan("b");
+    join(JoinRelType.INNER);
+    unnestFirstField();
+    builder.sort(1);
+    assertPlan(
+        """
+            LogicalSort(sort0=[$1], dir0=[ASC])
+              LogicalUnnest(unnestExpr=[$0])
+                LogicalFilter(condition=[>($1, 0)])
+                  LogicalJoin(condition=[=($0, $2)], joinType=[inner])
+                    LogicalTableScan(table=[[a]])
+                    LogicalTableScan(table=[[b]])
+            """
+    );
+  }
+
+  @Test
+  public void test_sortByUnnestedColumn()
+  {
+    scan("a", TIME_TABLE_TYPE).filter(isPositive("__time"));
+    scan("b");
+    join(JoinRelType.INNER);
+    unnestFirstField();
+    builder.sort(builder.field("u"));
+    assertUnchanged();
+  }
+
+  @Test
+  public void test_leftInputIsUnnest()
+  {
+    scan("a");
+    unnestFirstField();
+    builder.filter(isPositive("l"));
+    scan("b");
+    join(JoinRelType.INNER);
+    assertUnchanged();
+  }
+
+  /**
+   * The subquery with the LIMIT has the column of the UNNEST, too.
+   */
+  @Test
+  public void test_leftInputIsLimitOverUnnest()
+  {
+    scan("a");
+    unnestFirstField();
+    builder.limit(0, 10).filter(isPositive("l"));
+    scan("b");
+    join(JoinRelType.INNER);
+    assertUnchanged();
+  }
+
+  @Test
+  public void test_leftInputReadsGroupByOverUnnest()
+  {
+    scan("a");
+    unnestFirstField();
+    builder.aggregate(builder.groupKey("u"), builder.count(false, "c"));
+    scan("b");
+    join(JoinRelType.INNER);
+    builder.filter(isPositive("l"));
+    scan("c");
+    join(JoinRelType.INNER);
+    assertPlan(
+        """
+            LogicalFilter(condition=[>($3, 0)])
+              LogicalJoin(condition=[=($0, $4)], joinType=[inner])
+                LogicalJoin(condition=[=($0, $2)], joinType=[inner])
+                  LogicalAggregate(group=[{2}], c=[COUNT()])
+                    LogicalUnnest(unnestExpr=[$0])
+                      LogicalTableScan(table=[[a]])
+                  LogicalTableScan(table=[[b]])
+                LogicalTableScan(table=[[c]])
+            """
+    );
+  }
+
+  /**
+   * The lower join was a part of the datasource before, so moving the filter doesn't change which columns the UNNEST gets from it.
+   */
+  @Test
+  public void test_unnestAboveInnerJoins()
+  {
+    scan("a").filter(isPositive("l"));
+    scan("b");
+    join(JoinRelType.INNER);
+    scan("c");
+    join(JoinRelType.INNER);
+    unnestFirstField();
+    assertPlan(
+        """
+            LogicalUnnest(unnestExpr=[$0])
+              LogicalFilter(condition=[>($1, 0)])
+                LogicalJoin(condition=[=($0, $4)], joinType=[inner])
+                  LogicalJoin(condition=[=($0, $2)], joinType=[inner])
+                    LogicalTableScan(table=[[a]])
+                    LogicalTableScan(table=[[b]])
+                  LogicalTableScan(table=[[c]])
+            """
+    );
+  }
+
+  /**
+   * The UNNEST must not read the INNER join directly, but the subquery with the INNER join can read table a.
+   */
+  @Test
+  public void test_unnestAboveJoinWithInnerJoinInSubquery()
+  {
+    scan("a").filter(isPositive("l"));
+    scan("b");
+    join(JoinRelType.INNER);
+    builder.project(upper("s"));
+    scan("c");
+    join(JoinRelType.LEFT);
+    scan("d");
+    join(JoinRelType.LEFT);
+    unnestFirstField();
+    assertPlan(
+        """
+            LogicalUnnest(unnestExpr=[$0])
+              LogicalJoin(condition=[=($0, $3)], joinType=[left])
+                LogicalJoin(condition=[=($0, $1)], joinType=[left])
+                  LogicalProject($f0=[UPPER($0)])
+                    LogicalFilter(condition=[>($1, 0)])
+                      LogicalJoin(condition=[=($0, $2)], joinType=[inner])
+                        LogicalTableScan(table=[[a]])
+                        LogicalTableScan(table=[[b]])
+                  LogicalTableScan(table=[[c]])
+                LogicalTableScan(table=[[d]])
+            """
+    );
+  }
+
+  @Test
+  public void test_unnestAboveJoinWithLeftJoinInSubquery()
+  {
+    scan("a");
+    scan("b");
+    join(JoinRelType.LEFT);
+    builder.filter(isPositive("l"));
+    scan("c");
+    join(JoinRelType.INNER);
+    unnestFirstField();
+    assertPlan(
+        """
+            LogicalUnnest(unnestExpr=[$0])
+              LogicalFilter(condition=[>($1, 0)])
+                LogicalJoin(condition=[=($0, $4)], joinType=[inner])
+                  LogicalJoin(condition=[=($0, $2)], joinType=[left])
+                    LogicalTableScan(table=[[a]])
+                    LogicalTableScan(table=[[b]])
+                  LogicalTableScan(table=[[c]])
+            """
+    );
+  }
+
+  @Test
   public void test_sortMergeJoin()
   {
     Mockito.when(plannerContext.getJoinAlgorithm()).thenReturn(JoinAlgorithm.SORT_MERGE);
@@ -485,6 +663,25 @@ public class JoinLeftInputPullUpProgramTest
   private void join(final JoinRelType joinType)
   {
     builder.join(joinType, builder.equals(builder.field(2, 0, 0), builder.field(2, 1, 0)));
+  }
+
+  /**
+   * Adds an UNNEST of the first field to the rel on the stack. The new field is called "u".
+   */
+  private void unnestFirstField()
+  {
+    final RexNode unnestExpr = builder.field(0);
+    final RelNode input = builder.build();
+    builder.push(
+        new LogicalUnnest(
+            cluster,
+            input.getTraitSet(),
+            input,
+            unnestExpr,
+            new RelDataTypeFieldImpl("u", input.getRowType().getFieldCount(), unnestExpr.getType()),
+            null
+        )
+    );
   }
 
   private RexNode isPositive(final String field)

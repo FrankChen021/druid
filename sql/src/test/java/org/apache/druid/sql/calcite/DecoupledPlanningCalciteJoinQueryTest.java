@@ -220,6 +220,66 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
   }
 
   /**
+   * If the UNNEST reads the INNER join without a subquery, the join drops the columns of numfoo, because the query itself doesn't read them.
+   */
+  @Test
+  public void testUnnestOverJoinsWithExpression()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT f.dim1, l.v, u.x
+                FROM foo f
+                JOIN numfoo n ON f.m1 = n.m1
+                LEFT JOIN lookup.lookyloo l ON LOWER(f.dim1) = l.k
+                CROSS JOIN UNNEST(ARRAY[n.dim4]) AS u(x)"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", null, "a"},
+                new Object[]{"10.1", null, "a"},
+                new Object[]{"2", null, "a"},
+                new Object[]{"1", null, "b"},
+                new Object[]{"def", null, "b"},
+                new Object[]{"abc", "xabc", "b"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * Without the subquery for foo and numfoo, the RIGHT join returns its unmatched rows once for each of the two tables.
+   */
+  @Test
+  public void testRightJoinOnUnnestOverJoinOfFilteredTables()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT a.x, l.k
+                FROM (
+                  SELECT u.x
+                  FROM TABLE(APPEND('foo', 'numfoo')) f
+                  LEFT JOIN lookup.lookyloo m ON f.dim1 = m.k
+                  CROSS JOIN UNNEST(ARRAY[m.k, m.v]) AS u(x)
+                  WHERE f.m1 > 1
+                    AND (m.v IS NULL OR f.m2 > 5)
+                ) a
+                RIGHT JOIN lookup.lookyloo l ON a.x = l.k"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"abc", "abc"},
+                new Object[]{"abc", "abc"},
+                new Object[]{null, "6"},
+                new Object[]{null, "a"},
+                new Object[]{null, "nosuchkey"}
+            )
+        )
+        .run();
+  }
+
+  /**
    * The GROUP BY has to filter its groups itself. Otherwise, the Broker reads all of them into memory first.
    */
   @Test
