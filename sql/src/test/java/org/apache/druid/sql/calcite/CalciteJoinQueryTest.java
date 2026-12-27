@@ -4069,6 +4069,78 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testJoinOnFilteredUnnest()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT f.dim1, u.x, l.v
+                FROM foo f
+                CROSS JOIN UNNEST(STRING_TO_ARRAY(f.dim1, 'b')) AS u(x)
+                JOIN lookup.lookyloo l ON f.dim1 = l.k
+                WHERE u.x <> f.dim1"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"abc", "a", "xabc"},
+                new Object[]{"abc", "c", "xabc"}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testJoinOnFilteredLimitOverUnnest()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT t.dim1, t.x, l.v
+                FROM (
+                  SELECT
+                    f.dim1,
+                    u.x
+                  FROM foo f
+                  CROSS JOIN UNNEST(STRING_TO_ARRAY(f.dim1, 'b')) AS u(x)
+                  LIMIT 20
+                ) t
+                JOIN lookup.lookyloo l ON t.dim1 = l.k
+                WHERE t.x <> 'c'"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{"abc", "a", "xabc"}))
+        .run();
+  }
+
+  @Test
+  public void testUnnestOverJoinOnFilteredUnnest()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT f.dim1, l.v, w.y
+                FROM foo f
+                CROSS JOIN UNNEST(STRING_TO_ARRAY(f.dim1, 'b')) AS u(x)
+                JOIN lookup.lookyloo l ON f.dim1 = l.k
+                CROSS JOIN UNNEST(ARRAY[l.k, l.v]) AS w(y)
+                WHERE u.x <> f.dim1"""
+        )
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{"abc", "xabc", "abc"},
+                    new Object[]{"abc", "xabc", "xabc"},
+                    new Object[]{"abc", "xabc", "abc"},
+                    new Object[]{"abc", "xabc", "xabc"}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  @Test
   public void testSortedJoinOfFilteredLookupAndLookup()
   {
     testBuilder()

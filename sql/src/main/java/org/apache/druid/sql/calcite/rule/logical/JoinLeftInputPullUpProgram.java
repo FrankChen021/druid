@@ -57,6 +57,7 @@ import org.apache.druid.sql.calcite.run.QueryMaker;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.function.UnaryOperator;
 
 /**
@@ -79,8 +80,16 @@ import java.util.function.UnaryOperator;
  * <li>
  * The native engine can sort the rows of a table only by time. Other sorts need the rows of a subquery.
  * </li>
+ * <li>
+ * If an UNNEST reads the rows of another one, their columns can get the same name.
+ * The subquery drops the column of the lower one before the upper one adds its own.
+ * </li>
+ * <li>
+ * An INNER join drops the columns of its right input if the query itself reads none of them, even if an UNNEST above the join needs them.
+ * If there is such an UNNEST, the subquery keeps an INNER join in the left input out of its datasource.
+ * </li>
  * </ul>
- * If such an input contains other joins, they stay as they are:
+ * The other joins in the datasource of a RIGHT join, a FULL join or a sort stay as they are, too:
  * moving a filter above them wouldn't save the subquery, it would only make the subquery read all their tables instead of the first one.
  */
 public class JoinLeftInputPullUpProgram implements Program
@@ -124,20 +133,28 @@ public class JoinLeftInputPullUpProgram implements Program
       return isInnerOrLeftJoin(join)
              ? pullUp((Join) visitInputs(join, this::visit))
              : visitInputs(join, this::visitDataSource);
+    } else if (rel instanceof Unnest) {
+      return visitInputs(rel, this::visitInputOfUnnest);
     } else if (rel instanceof Sort sort && !canSortTable(sort)) {
-      return visitInputs(sort, this::visitSortedQuery);
+      return visitInputs(sort, this::visitFilteredDataSource);
     }
     return visitInputs(rel, this::visit);
   }
 
   /**
-   * Handles a query that sorts its rows by something else than time. Its filters and projections don't need a subquery.
+   * Handles the input of an UNNEST. Its joins keep the subqueries that hide an INNER join.
    */
-  private RelNode visitSortedQuery(final RelNode rel)
+  private RelNode visitInputOfUnnest(final RelNode rel)
   {
-    return rel instanceof Filter || (rel instanceof Project project && !project.containsOver())
-           ? visitInputs(rel, this::visitSortedQuery)
-           : visitDataSource(rel);
+    if (rel instanceof Join join && isBroadcastJoin(join) && isInnerOrLeftJoin(join)) {
+      final Set<JoinRelType> innerJoin = Set.of(JoinRelType.INNER);
+      final boolean hidesInnerJoin = !readsJoin(join.getLeft(), innerJoin)
+                                     && readsJoin(skipFiltersAndProjections(join.getLeft()), innerJoin);
+      return hidesInnerJoin
+             ? visitInputs(join, this::visit)
+             : pullUp((Join) visitInputs(join, this::visitInputOfUnnest));
+    }
+    return isFilterOrProjection(rel) ? visitInputs(rel, this::visitInputOfUnnest) : visit(rel);
   }
 
   /**
@@ -145,10 +162,18 @@ public class JoinLeftInputPullUpProgram implements Program
    */
   private RelNode visitDataSource(final RelNode rel)
   {
-    // A selection of columns is a part of the datasource. Anything else, such as a GROUP BY, is a query that can take filters and projections.
-    return (rel instanceof Join join && isBroadcastJoin(join)) || (rel instanceof Project project && project.isMapping())
-           ? visitInputs(rel, this::visitDataSource)
-           : visit(rel);
+    if (!isPartOfDataSource(rel)) {
+      return visit(rel);
+    }
+    return visitInputs(rel, rel instanceof Unnest ? this::visitFilteredDataSource : this::visitDataSource);
+  }
+
+  /**
+   * Same as {@link #visitDataSource}, for a parent that needs no subquery for filters and projections on top of the datasource.
+   */
+  private RelNode visitFilteredDataSource(final RelNode rel)
+  {
+    return isFilterOrProjection(rel) ? visitInputs(rel, this::visitFilteredDataSource) : visitDataSource(rel);
   }
 
   /**
@@ -190,7 +215,9 @@ public class JoinLeftInputPullUpProgram implements Program
       source = source.getInput(0);
     }
 
-    if (!needsSubquery(source, !filters.isEmpty(), hasComputedFields) || readsRightOrFullJoin(source)) {
+    if (!needsSubquery(source, !filters.isEmpty(), hasComputedFields)
+        || readsJoin(source, Set.of(JoinRelType.RIGHT, JoinRelType.FULL))
+        || readsUnnest(source)) {
       return join;
     }
 
@@ -253,14 +280,32 @@ public class JoinLeftInputPullUpProgram implements Program
   }
 
   /**
-   * Whether the datasource that a rel stands for contains a RIGHT or FULL join.
+   * Whether a rel can have a column of an UNNEST. A subquery doesn't rename its columns, except for one with a GROUP BY.
    */
-  private boolean readsRightOrFullJoin(final RelNode rel)
+  private static boolean readsUnnest(final RelNode rel)
   {
-    if (rel instanceof Join join) {
-      return isBroadcastJoin(join) && (!isInnerOrLeftJoin(join) || readsRightOrFullJoin(join.getLeft()));
-    }
-    return rel instanceof Project project && project.isMapping() && readsRightOrFullJoin(project.getInput());
+    return rel instanceof Unnest
+           || (!(rel instanceof Aggregate) && !rel.getInputs().isEmpty() && readsUnnest(rel.getInput(0)));
+  }
+
+  /**
+   * Whether the datasource that a rel stands for contains a join of one of these types, outside of its subqueries.
+   */
+  private boolean readsJoin(final RelNode rel, final Set<JoinRelType> joinTypes)
+  {
+    return isPartOfDataSource(rel)
+           && ((rel instanceof Join join && joinTypes.contains(join.getJoinType())) || readsJoin(rel.getInput(0), joinTypes));
+  }
+
+  /**
+   * Whether a rel is a part of the datasource that its parent reads, and adds to the datasource of its own first input.
+   * Anything else, such as a GROUP BY, is a table or a query. A query can take filters and projections.
+   */
+  private boolean isPartOfDataSource(final RelNode rel)
+  {
+    return (rel instanceof Join join && isBroadcastJoin(join))
+           || rel instanceof Unnest
+           || (rel instanceof Project project && project.isMapping());
   }
 
   /**
@@ -283,8 +328,9 @@ public class JoinLeftInputPullUpProgram implements Program
       return isTimeColumn(filter.getInput(), field);
     } else if (rel instanceof Project project) {
       return project.getProjects().get(field) instanceof RexInputRef ref && isTimeColumn(project.getInput(), ref.getIndex());
-    } else if (rel instanceof Join join) {
-      return field < join.getLeft().getRowType().getFieldCount() && isTimeColumn(join.getLeft(), field);
+    } else if (rel instanceof Join || rel instanceof Unnest) {
+      // The fields of the first input come first.
+      return field < rel.getInput(0).getRowType().getFieldCount() && isTimeColumn(rel.getInput(0), field);
     } else if (rel instanceof Union) {
       return rel.getInputs().stream().allMatch(input -> isTimeColumn(input, field));
     }
@@ -300,5 +346,18 @@ public class JoinLeftInputPullUpProgram implements Program
   private static boolean isInnerOrLeftJoin(final Join join)
   {
     return join.getJoinType() == JoinRelType.INNER || join.getJoinType() == JoinRelType.LEFT;
+  }
+
+  /**
+   * Whether a rel is a part of the query that reads its input. Window functions need a query of their own.
+   */
+  private static boolean isFilterOrProjection(final RelNode rel)
+  {
+    return rel instanceof Filter || (rel instanceof Project project && !project.containsOver());
+  }
+
+  private static RelNode skipFiltersAndProjections(final RelNode rel)
+  {
+    return isFilterOrProjection(rel) ? skipFiltersAndProjections(rel.getInput(0)) : rel;
   }
 }
