@@ -65,7 +65,11 @@ public class CalciteDartPolicyEnforcerTest extends BaseCalciteQueryTest
   @ParameterizedTest
   public void testTableWithPolicy(PlannerStrategy plannerStrategy)
   {
-    final String sql = "SELECT dim1 FROM restrictedDatasource_m1_is_6 WHERE m1 >= 5";
+    final String sql =
+        """
+            SELECT dim1
+            FROM restrictedDatasource_m1_is_6
+            WHERE m1 >= 5""";
     testQuery(plannerStrategy, CalciteTests.REGULAR_USER_AUTH_RESULT, sql, ImmutableList.of(new Object[]{"abc"}));
     testQuery(
         plannerStrategy,
@@ -84,7 +88,9 @@ public class CalciteDartPolicyEnforcerTest extends BaseCalciteQueryTest
         () -> testQuery(
             plannerStrategy,
             CalciteTests.REGULAR_USER_AUTH_RESULT,
-            "SELECT dim1 FROM foo",
+            """
+                SELECT dim1
+                FROM foo""",
             ImmutableList.of()
         )
     );
