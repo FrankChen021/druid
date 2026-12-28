@@ -27,8 +27,10 @@ import org.apache.druid.error.DruidException;
 import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.metadata.UnusedSegmentRecord;
+import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.server.system.table.JsonString;
 import org.apache.druid.server.system.table.SystemTableColumnSelection;
+import org.apache.druid.server.system.table.SystemTableRowGroup;
 import org.apache.druid.timeline.partition.NumberedShardSpec;
 import org.apache.druid.timeline.partition.ShardSpec;
 
@@ -40,15 +42,34 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Converts records of unused segments into rows of {@link UnusedSegmentsTableDescriptor#ROW_SIGNATURE}.
+ * Writes records of unused segments into a row group of {@link UnusedSegmentsTableDescriptor#ROW_SIGNATURE}.
  *
  * <p>Deserializing a whole payload into a {@link org.apache.druid.timeline.DataSegment} is costly,
  * so this reads the payload as a stream, and only up to the last property that the query needs.
  * {@code shard_spec} and {@code last_compaction_state} are the text of the payload,
  * without the defaults that Druid adds when it serializes the objects again.</p>
  */
-class UnusedSegmentRowConverter
+class UnusedSegmentRowWriter
 {
+  private static final RowSignature SIGNATURE = UnusedSegmentsTableDescriptor.ROW_SIGNATURE;
+  private static final int COL_SEGMENT_ID = SIGNATURE.indexOf("segment_id");
+  private static final int COL_DATASOURCE = SIGNATURE.indexOf("datasource");
+  private static final int COL_START = SIGNATURE.indexOf("start");
+  private static final int COL_END = SIGNATURE.indexOf("end");
+  private static final int COL_VERSION = SIGNATURE.indexOf("version");
+  private static final int COL_PARTITION_NUM = SIGNATURE.indexOf("partition_num");
+  private static final int COL_SIZE = SIGNATURE.indexOf("size");
+  private static final int COL_NUM_ROWS = SIGNATURE.indexOf("num_rows");
+  private static final int COL_SHARD_SPEC = SIGNATURE.indexOf("shard_spec");
+  private static final int COL_DIMENSIONS = SIGNATURE.indexOf("dimensions");
+  private static final int COL_METRICS = SIGNATURE.indexOf("metrics");
+  private static final int COL_PROJECTIONS = SIGNATURE.indexOf("projections");
+  private static final int COL_LAST_COMPACTION_STATE = SIGNATURE.indexOf("last_compaction_state");
+  private static final int COL_BINARY_VERSION = SIGNATURE.indexOf("binary_version");
+  private static final int COL_CREATED_DATE = SIGNATURE.indexOf("created_date");
+  private static final int COL_USED_STATUS_LAST_UPDATED = SIGNATURE.indexOf("used_status_last_updated");
+  private static final int COL_UPGRADED_FROM_SEGMENT_ID = SIGNATURE.indexOf("upgraded_from_segment_id");
+
   private static final String PROPERTY_SHARD_SPEC = "shardSpec";
   private static final String PROPERTY_DIMENSIONS = "dimensions";
   private static final String PROPERTY_METRICS = "metrics";
@@ -83,13 +104,21 @@ class UnusedSegmentRowConverter
 
   private final SystemTableColumnSelection columns;
   private final ObjectMapper jsonMapper;
+  private final SystemTableRowGroup rowGroup;
   private final Set<String> payloadProperties = new HashSet<>();
+  private int row;
 
   /**
-   * @param columns columns to fill; the others are null in the rows
+   * @param rowGroup row group to write to, which can be filled again and again
+   * @param columns  columns to write; the others stay null
    */
-  UnusedSegmentRowConverter(final SystemTableColumnSelection columns, final ObjectMapper jsonMapper)
+  UnusedSegmentRowWriter(
+      final SystemTableRowGroup rowGroup,
+      final SystemTableColumnSelection columns,
+      final ObjectMapper jsonMapper
+  )
   {
+    this.rowGroup = rowGroup;
     this.columns = columns;
     this.jsonMapper = jsonMapper;
     PAYLOAD_PROPERTIES.forEach((column, property) -> {
@@ -107,37 +136,44 @@ class UnusedSegmentRowConverter
     return PAYLOAD_PROPERTIES.containsKey(column);
   }
 
-  Object[] toRow(final UnusedSegmentRecord record)
+  /**
+   * Writes a record to the given row of the row group.
+   */
+  void write(final int row, final UnusedSegmentRecord record)
   {
-    final Object[] row = new Object[UnusedSegmentsTableDescriptor.ROW_SIGNATURE.size()];
-    set(row, "segment_id", record.id());
-    set(row, "datasource", record.dataSource());
-    set(row, "start", record.start());
-    set(row, "end", record.end());
-    set(row, "version", record.version());
-    set(row, "created_date", toMillis(record.createdDate()));
-    set(row, "used_status_last_updated", toMillis(record.usedStatusLastUpdated()));
-    set(row, "upgraded_from_segment_id", record.upgradedFromSegmentId());
-    if (record.payload() != null && !payloadProperties.isEmpty()) {
-      // Values of properties that the payload may leave out.
-      set(row, "partition_num", (long) DEFAULT_SHARD_SPEC.getPartitionNum());
-      set(row, "shard_spec", JsonString.of(DEFAULT_SHARD_SPEC, jsonMapper));
-      set(row, "dimensions", JsonString.of(List.of(), jsonMapper));
-      set(row, "metrics", JsonString.of(List.of(), jsonMapper));
-      set(row, "size", 0L);
-      try {
-        readPayload(record.payload(), row);
-      }
-      catch (IOException e) {
-        throw DruidException.forPersona(DruidException.Persona.OPERATOR)
-                            .ofCategory(DruidException.Category.RUNTIME_FAILURE)
-                            .build(e, "Could not read the payload of unused segment[%s]", record.id());
-      }
+    this.row = row;
+    setString(COL_SEGMENT_ID, record.id());
+    setString(COL_DATASOURCE, record.dataSource());
+    setString(COL_START, record.start());
+    setString(COL_END, record.end());
+    setString(COL_VERSION, record.version());
+    setTime(COL_CREATED_DATE, record.createdDate());
+    setTime(COL_USED_STATUS_LAST_UPDATED, record.usedStatusLastUpdated());
+    setString(COL_UPGRADED_FROM_SEGMENT_ID, record.upgradedFromSegmentId());
+    if (payloadProperties.isEmpty()) {
+      return;
     }
-    return row;
+    // Values of properties that the payload leaves out, which also replace those of the row group's previous rows.
+    setLong(COL_PARTITION_NUM, DEFAULT_SHARD_SPEC.getPartitionNum());
+    setLong(COL_SIZE, 0);
+    setNull(COL_NUM_ROWS);
+    setString(COL_SHARD_SPEC, JsonString.of(DEFAULT_SHARD_SPEC, jsonMapper));
+    setString(COL_DIMENSIONS, JsonString.of(List.of(), jsonMapper));
+    setString(COL_METRICS, JsonString.of(List.of(), jsonMapper));
+    setNull(COL_PROJECTIONS);
+    setNull(COL_LAST_COMPACTION_STATE);
+    setNull(COL_BINARY_VERSION);
+    try {
+      readPayload(record.payload());
+    }
+    catch (IOException e) {
+      throw DruidException.forPersona(DruidException.Persona.OPERATOR)
+                          .ofCategory(DruidException.Category.RUNTIME_FAILURE)
+                          .build(e, "Could not read the payload of unused segment[%s]", record.id());
+    }
   }
 
-  private void readPayload(final byte[] payload, final Object[] row) throws IOException
+  private void readPayload(final byte[] payload) throws IOException
   {
     try (JsonParser parser = jsonMapper.getFactory().createParser(payload)) {
       if (parser.nextToken() != JsonToken.START_OBJECT) {
@@ -153,50 +189,47 @@ class UnusedSegmentRowConverter
         }
         remaining--;
         if (value != JsonToken.VALUE_NULL) {
-          readProperty(property, parser, payload, row);
+          readProperty(property, parser, payload);
         }
       }
     }
   }
 
-  private void readProperty(
-      final String property,
-      final JsonParser parser,
-      final byte[] payload,
-      final Object[] row
-  ) throws IOException
+  private void readProperty(final String property, final JsonParser parser, final byte[] payload) throws IOException
   {
     switch (property) {
       case PROPERTY_SHARD_SPEC:
         final String shardSpec = readObjectText(parser, payload);
-        set(row, "shard_spec", shardSpec);
+        setString(COL_SHARD_SPEC, shardSpec);
         // The name of the property that holds the partition number depends on the type of the shard spec.
-        if (columns.isRead("partition_num")) {
-          set(row, "partition_num", (long) jsonMapper.readValue(shardSpec, ShardSpec.class).getPartitionNum());
+        if (columns.isRead(COL_PARTITION_NUM)) {
+          setLong(COL_PARTITION_NUM, jsonMapper.readValue(shardSpec, ShardSpec.class).getPartitionNum());
         }
         break;
       case PROPERTY_LAST_COMPACTION_STATE:
-        set(row, "last_compaction_state", readObjectText(parser, payload));
+        setString(COL_LAST_COMPACTION_STATE, readObjectText(parser, payload));
         break;
       case PROPERTY_DIMENSIONS:
-        set(row, "dimensions", readCommaList(parser));
+        setString(COL_DIMENSIONS, readCommaList(parser));
         break;
       case PROPERTY_METRICS:
-        set(row, "metrics", readCommaList(parser));
+        setString(COL_METRICS, readCommaList(parser));
         break;
       case PROPERTY_PROJECTIONS:
-        set(row, "projections", readCommaList(parser));
+        setString(COL_PROJECTIONS, readCommaList(parser));
         break;
       case PROPERTY_SIZE:
-        set(row, "size", parser.getLongValue());
+        setLong(COL_SIZE, parser.getLongValue());
         break;
       case PROPERTY_TOTAL_ROWS:
-        set(row, "num_rows", parser.getLongValue());
+        setLong(COL_NUM_ROWS, parser.getLongValue());
         break;
       case PROPERTY_BINARY_VERSION:
         // As in sys.segments, 0 is the placeholder version of segments that haven't been handed off.
         final long binaryVersion = parser.getLongValue();
-        set(row, "binary_version", binaryVersion == 0 ? null : binaryVersion);
+        if (binaryVersion != 0) {
+          setLong(COL_BINARY_VERSION, binaryVersion);
+        }
         break;
       default:
         throw DruidException.defensive("Unexpected payload property[%s]", property);
@@ -226,31 +259,43 @@ class UnusedSegmentRowConverter
     return JsonString.of(COMMA_SPLITTER.splitToList(parser.getText()), jsonMapper);
   }
 
-  /**
-   * Sets a column of the row, unless the query doesn't read the column.
-   */
-  private void set(final Object[] row, final String column, @Nullable final Object value)
+  private void setLong(final int column, final long value)
   {
-    final int position = UnusedSegmentsTableDescriptor.ROW_SIGNATURE.indexOf(column);
-    if (columns.isRead(position)) {
-      row[position] = value;
+    if (columns.isRead(column)) {
+      rowGroup.setLong(column, row, value);
+    }
+  }
+
+  private void setString(final int column, @Nullable final Object value)
+  {
+    if (columns.isRead(column)) {
+      rowGroup.setString(column, row, value);
+    }
+  }
+
+  private void setNull(final int column)
+  {
+    if (columns.isRead(column)) {
+      rowGroup.setNull(column, row);
     }
   }
 
   /**
-   * Returns the time of a timestamp in milliseconds, or null if there is none or it can't be parsed.
+   * Sets a column to the time of a timestamp in milliseconds, or to null if there is none or it can't be parsed.
    */
-  @Nullable
-  private static Long toMillis(@Nullable final String timestamp)
+  private void setTime(final int column, @Nullable final String timestamp)
   {
-    if (timestamp == null) {
-      return null;
+    if (!columns.isRead(column)) {
+      return;
     }
-    try {
-      return DateTimes.of(timestamp).getMillis();
-    }
-    catch (IllegalArgumentException e) {
-      return null;
+    rowGroup.setNull(column, row);
+    if (timestamp != null) {
+      try {
+        rowGroup.setLong(column, row, DateTimes.of(timestamp).getMillis());
+      }
+      catch (IllegalArgumentException e) {
+        // Leave the column null rather than fail the query.
+      }
     }
   }
 }

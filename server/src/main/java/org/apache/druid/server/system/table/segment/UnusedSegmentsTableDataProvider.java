@@ -46,12 +46,9 @@ import org.apache.druid.server.system.table.SystemTableRowGroup;
 import org.apache.druid.server.system.table.SystemTableStringFilters;
 
 import javax.annotation.Nullable;
-import java.io.Closeable;
 import java.io.IOException;
-import java.util.Collections;
 import java.util.EnumMap;
 import java.util.EnumSet;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -191,10 +188,14 @@ public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
     );
     final Set<UnusedSegmentsFilter.Column> storeColumns = getStoreColumns(columns);
     final long failTime = queryContext.getOrDefault(QueryContextParameters.QUERY_FAIL_TIME, Long.MAX_VALUE);
-    final Iterable<Object[]> rows = () -> filter.matchesNothing()
-                                          ? Collections.emptyIterator()
-                                          : new RowIterator(reader.read(filter, storeColumns, failTime), columns);
-    return SystemTableRowGroup.fromRows(rows, columns, maxRows);
+    if (filter.matchesNothing()) {
+      return List.of();
+    }
+    return () -> new RowGroupIterator(
+        reader.read(filter, storeColumns, failTime),
+        new SystemTableRowGroup(columns.getRowSignature(), maxRows),
+        columns
+    );
   }
 
   /**
@@ -209,7 +210,7 @@ public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
         continue;
       }
       final String column = UnusedSegmentsTableDescriptor.ROW_SIGNATURE.getColumnName(i);
-      if (UnusedSegmentRowConverter.isPayloadColumn(column)) {
+      if (UnusedSegmentRowWriter.isPayloadColumn(column)) {
         storeColumns.add(UnusedSegmentsFilter.Column.PAYLOAD);
         // Errors about an unreadable payload name the segment.
         storeColumns.add(UnusedSegmentsFilter.Column.ID);
@@ -449,46 +450,56 @@ public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
   }
 
   /**
-   * Converts records into rows of {@link UnusedSegmentsTableDescriptor#ROW_SIGNATURE},
-   * closing the records when it is closed.
+   * Fills the same row group again and again with the records, and closes the records when it is closed.
    */
-  private class RowIterator implements Iterator<Object[]>, Closeable
+  private class RowGroupIterator implements CloseableIterator<SystemTableRowGroup>
   {
     private final CloseableIterator<UnusedSegmentRecord> records;
-    private final UnusedSegmentRowConverter converter;
-    private boolean closed;
+    private final SystemTableRowGroup rowGroup;
+    private final UnusedSegmentRowWriter writer;
+    /**
+     * Whether the row group holds rows that {@link #next()} hasn't returned.
+     */
+    private boolean ready;
 
-    private RowIterator(
+    private RowGroupIterator(
         final CloseableIterator<UnusedSegmentRecord> records,
+        final SystemTableRowGroup rowGroup,
         final SystemTableColumnSelection columns
     )
     {
       this.records = records;
-      this.converter = new UnusedSegmentRowConverter(columns, jsonMapper);
+      this.rowGroup = rowGroup;
+      this.writer = new UnusedSegmentRowWriter(rowGroup, columns, jsonMapper);
     }
 
     @Override
     public boolean hasNext()
     {
-      return !closed && records.hasNext();
+      if (!ready) {
+        int row = 0;
+        for (; row < rowGroup.capacity() && records.hasNext(); row++) {
+          writer.write(row, records.next());
+        }
+        rowGroup.setSize(row);
+        ready = row > 0;
+      }
+      return ready;
     }
 
     @Override
-    public Object[] next()
+    public SystemTableRowGroup next()
     {
       if (!hasNext()) {
         throw new NoSuchElementException();
       }
-      return converter.toRow(records.next());
+      ready = false;
+      return rowGroup;
     }
 
     @Override
     public void close() throws IOException
     {
-      if (closed) {
-        return;
-      }
-      closed = true;
       records.close();
     }
   }

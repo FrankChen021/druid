@@ -87,7 +87,6 @@ public final class SystemTableRowGroup
   /**
    * Returns the given rows as row groups that hold the selected columns.
    * For providers that build each row as an array.
-   * A value of a {@code STRING} column must be a {@link String} or a {@link JsonString}.
    *
    * @param rows    rows of the table, whose iterator is closed once the row groups' iterator is closed if it's
    *                {@link Closeable}
@@ -335,10 +334,10 @@ public final class SystemTableRowGroup
         }
         setLong(column, row, ((Number) value).longValue());
       } else if (stringColumns[column]) {
-        if (!(value instanceof String || value instanceof JsonString)) {
+        if (!(value instanceof String)) {
           throw invalidValue(signature, column, value);
         }
-        setString(column, row, value);
+        setString(column, row, (String) value);
       } else {
         setObject(column, row, value);
       }

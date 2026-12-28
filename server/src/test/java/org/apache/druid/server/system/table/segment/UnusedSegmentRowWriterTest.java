@@ -28,6 +28,7 @@ import org.apache.druid.metadata.UnusedSegmentRecord;
 import org.apache.druid.segment.TestHelper;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.server.system.table.SystemTableColumnSelection;
+import org.apache.druid.server.system.table.SystemTableRowGroup;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -37,7 +38,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 
-public class UnusedSegmentRowConverterTest
+public class UnusedSegmentRowWriterTest
 {
   private static final ObjectMapper JSON_MAPPER = TestHelper.makeJsonMapper();
   private static final RowSignature SIGNATURE = UnusedSegmentsTableDescriptor.ROW_SIGNATURE;
@@ -124,6 +125,46 @@ public class UnusedSegmentRowConverterTest
     }
   }
 
+  /**
+   * A row group is filled again and again, so a row must keep no value of the record it held before.
+   */
+  @Test
+  public void testReplacesEveryValueOfThePreviousRecord()
+  {
+    final UnusedSegmentRecord full = new UnusedSegmentRecord(
+        "id",
+        "wiki",
+        "2026-01-01T00:00:00.000Z",
+        "2026-01-02T00:00:00.000Z",
+        "v1",
+        "2026-01-10T00:00:00.000Z",
+        "2026-02-01T00:00:00.000Z",
+        "parent",
+        StringUtils.toUtf8(
+            """
+            {"dimensions": "page", "metrics": "count", "projections": "daily", "lastCompactionState": {},
+            "shardSpec": {"type": "numbered", "partitionNum": 3, "partitions": 4},
+            "binaryVersion": 9, "size": 100, "totalRows": 10}
+            """
+        )
+    );
+    final UnusedSegmentRecord empty =
+        new UnusedSegmentRecord(null, null, null, null, null, null, null, null, StringUtils.toUtf8("{}"));
+
+    Assertions.assertFalse(write(ALL_COLUMNS, full).containsValue(null));
+    Assertions.assertEquals(
+        toStrings(write(ALL_COLUMNS, empty)),
+        toStrings(write(ALL_COLUMNS, full, empty))
+    );
+  }
+
+  private static Map<String, String> toStrings(final Map<String, Object> row)
+  {
+    final Map<String, String> strings = new HashMap<>();
+    row.forEach((column, value) -> strings.put(column, value == null ? null : value.toString()));
+    return strings;
+  }
+
   @Test
   public void testPlaceholderBinaryVersionIsNull()
   {
@@ -165,10 +206,11 @@ public class UnusedSegmentRowConverterTest
   public void testSerializesListsOnlyWhenRead() throws Exception
   {
     final ObjectMapper jsonMapper = Mockito.spy(JSON_MAPPER);
-    final Object[] row = new UnusedSegmentRowConverter(select("dimensions"), jsonMapper)
-        .toRow(makeRecord("{\"dimensions\": \"page\"}", null));
+    final SystemTableRowGroup rowGroup = new SystemTableRowGroup(SIGNATURE, 1);
+    new UnusedSegmentRowWriter(rowGroup, select("dimensions"), jsonMapper)
+        .write(0, makeRecord("{\"dimensions\": \"page\"}", null));
     Mockito.verify(jsonMapper, Mockito.never()).writeValueAsString(Mockito.any());
-    Assertions.assertEquals("[\"page\"]", row[SIGNATURE.indexOf("dimensions")].toString());
+    Assertions.assertEquals("[\"page\"]", rowGroup.get(SIGNATURE.indexOf("dimensions"), 0).toString());
   }
 
   /**
@@ -189,13 +231,12 @@ public class UnusedSegmentRowConverterTest
   @Nullable
   private static Object readCreatedDate(@Nullable final String createdDate)
   {
-    return toMap(new UnusedSegmentRowConverter(ALL_COLUMNS, JSON_MAPPER).toRow(makeRecord(null, createdDate)))
-        .get("created_date");
+    return write(select("created_date"), makeRecord(null, createdDate)).get("created_date");
   }
 
   private static Map<String, Object> toRow(final String payload, final SystemTableColumnSelection columns)
   {
-    return toMap(new UnusedSegmentRowConverter(columns, JSON_MAPPER).toRow(makeRecord(payload, null)));
+    return write(columns, makeRecord(payload, null));
   }
 
   private static UnusedSegmentRecord makeRecord(@Nullable final String payload, @Nullable final String createdDate)
@@ -218,11 +259,22 @@ public class UnusedSegmentRowConverterTest
     return SystemTableColumnSelection.of(SIGNATURE, Set.of(column), Set.of());
   }
 
-  private static Map<String, Object> toMap(final Object[] row)
+  /**
+   * Writes the records to the same row one after another, and returns the values that the row holds in the end.
+   */
+  private static Map<String, Object> write(
+      final SystemTableColumnSelection columns,
+      final UnusedSegmentRecord... records
+  )
   {
+    final SystemTableRowGroup rowGroup = new SystemTableRowGroup(SIGNATURE, 1);
+    final UnusedSegmentRowWriter writer = new UnusedSegmentRowWriter(rowGroup, columns, JSON_MAPPER);
+    for (final UnusedSegmentRecord record : records) {
+      writer.write(0, record);
+    }
     final Map<String, Object> map = new HashMap<>();
-    for (int i = 0; i < row.length; i++) {
-      map.put(SIGNATURE.getColumnName(i), row[i]);
+    for (int i = 0; i < SIGNATURE.size(); i++) {
+      map.put(SIGNATURE.getColumnName(i), rowGroup.get(i, 0));
     }
     return map;
   }
