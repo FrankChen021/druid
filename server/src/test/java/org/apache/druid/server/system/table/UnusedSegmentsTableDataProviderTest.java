@@ -47,6 +47,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.mockito.Mockito;
 
 import javax.annotation.Nullable;
 import java.io.Closeable;
@@ -360,6 +361,31 @@ public class UnusedSegmentsTableDataProviderTest
   private static UnusedSegmentsFilter toFilter(final Filter... filters)
   {
     return UnusedSegmentsTableDataProvider.toUnusedSegmentsFilter(List.of(filters), 5, column -> true);
+  }
+
+  /**
+   * A payload column that holds JSON is serialized only if the query reads it, since serializing is costly.
+   * Other payload columns, like the size here, are read from the same payload without serializing anything.
+   */
+  @Test
+  public void testSerializesOnlyJsonColumnsThatAreRead() throws IOException
+  {
+    final ObjectMapper jsonMapper = Mockito.spy(JSON_MAPPER);
+    final UnusedSegmentsTableDataProvider spiedProvider =
+        new UnusedSegmentsTableDataProvider(Mockito.mock(SqlUnusedSegmentsReader.class), column -> true, jsonMapper);
+    final UnusedSegmentRecord record = new UnusedSegmentRecord(
+        "id", "wiki", null, null, null, null, null, null, JSON_MAPPER.writeValueAsBytes(WIKI)
+    );
+
+    final Map<String, Object> row = toMap(
+        spiedProvider.toRow(record, SystemTableColumnSelection.of(signature(), Set.of("size", "dimensions"), Set.of()))
+    );
+
+    Assertions.assertEquals(100L, row.get("size"));
+    Assertions.assertEquals("[\"page\"]", row.get("dimensions"));
+    Assertions.assertNull(row.get("metrics"));
+    Mockito.verify(jsonMapper).writeValueAsString(WIKI.getDimensions());
+    Mockito.verify(jsonMapper, Mockito.times(1)).writeValueAsString(Mockito.any());
   }
 
   /**

@@ -19,7 +19,6 @@
 
 package org.apache.druid.server.system.table;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Supplier;
@@ -525,11 +524,16 @@ public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
       row[column++] = (long) segment.getShardSpec().getPartitionNum();
       row[column++] = segment.getSize();
       row[column++] = segment.getTotalRows() == null ? null : (long) segment.getTotalRows();
-      row[column++] = toJson(segment.getShardSpec());
-      row[column++] = toJson(segment.getDimensions());
-      row[column++] = toJson(segment.getMetrics());
-      row[column++] = toJson(segment.getProjections());
-      row[column++] = toJson(segment.getLastCompactionState());
+      row[column] = toJson(segment.getShardSpec(), column, columns);
+      column++;
+      row[column] = toJson(segment.getDimensions(), column, columns);
+      column++;
+      row[column] = toJson(segment.getMetrics(), column, columns);
+      column++;
+      row[column] = toJson(segment.getProjections(), column, columns);
+      column++;
+      row[column] = toJson(segment.getLastCompactionState(), column, columns);
+      column++;
       // As in sys.segments, 0 is the placeholder version of segments that haven't been handed off.
       row[column++] = segment.getBinaryVersion() == null || segment.getBinaryVersion() == 0
                       ? null
@@ -577,21 +581,13 @@ public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
     }
   }
 
+  /**
+   * Returns the JSON of a value, or null if there is no value or the query doesn't read the column.
+   * Serializing a segment's columns costs a good part of reading its payload, so it's skipped for unread columns.
+   */
   @Nullable
-  private String toJson(@Nullable final Object value)
+  private String toJson(@Nullable final Object value, final int column, final SystemTableColumnSelection columns)
   {
-    if (value == null) {
-      return null;
-    }
-    try {
-      return jsonMapper.writeValueAsString(value);
-    }
-    catch (JsonProcessingException e) {
-      throw DruidException.defensive(
-          e,
-          "Could not serialize a column of system table[%s]",
-          UnusedSegmentsTableDescriptor.TABLE_NAME
-      );
-    }
+    return value == null || !columns.isRead(column) ? null : new JsonString(value, jsonMapper).toString();
   }
 }
