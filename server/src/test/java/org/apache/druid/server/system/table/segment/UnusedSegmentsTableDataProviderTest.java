@@ -27,7 +27,6 @@ import org.apache.druid.java.util.common.concurrent.Execs;
 import org.apache.druid.metadata.MetadataStorageTablesConfig;
 import org.apache.druid.metadata.SqlUnusedSegmentsReader;
 import org.apache.druid.metadata.TestDerbyConnector;
-import org.apache.druid.metadata.UnusedSegmentRecord;
 import org.apache.druid.metadata.UnusedSegmentsFilter;
 import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.filter.EqualityFilter;
@@ -50,7 +49,6 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
-import org.mockito.Mockito;
 
 import javax.annotation.Nullable;
 import java.io.Closeable;
@@ -349,55 +347,6 @@ public class UnusedSegmentsTableDataProviderTest
   private static UnusedSegmentsFilter toFilter(final Filter... filters)
   {
     return UnusedSegmentsTableDataProvider.toUnusedSegmentsFilter(List.of(filters), 5, column -> true);
-  }
-
-  /**
-   * Building a row serializes nothing, since serializing is costly:
-   * a JSON column is serialized only when its value is read.
-   * Unread columns are null.
-   */
-  @Test
-  public void testSerializesOnlyJsonColumnsThatAreRead() throws IOException
-  {
-    final ObjectMapper jsonMapper = Mockito.spy(JSON_MAPPER);
-    final UnusedSegmentsTableDataProvider spiedProvider =
-        new UnusedSegmentsTableDataProvider(Mockito.mock(SqlUnusedSegmentsReader.class), column -> true, jsonMapper);
-    final UnusedSegmentRecord record = new UnusedSegmentRecord(
-        "id", "wiki", null, null, null, null, null, null, JSON_MAPPER.writeValueAsBytes(WIKI)
-    );
-
-    final Map<String, Object> row = toMap(
-        spiedProvider.toRow(record, SystemTableColumnSelection.of(signature(), Set.of("size", "dimensions"), Set.of()))
-    );
-
-    Assertions.assertEquals(100L, row.get("size"));
-    Assertions.assertNull(row.get("metrics"));
-    Mockito.verify(jsonMapper, Mockito.never()).writeValueAsString(Mockito.any());
-    Assertions.assertEquals("[\"page\"]", row.get("dimensions").toString());
-  }
-
-  /**
-   * Times are read whatever their offset, and a time that can't be parsed is null rather than failing the query.
-   */
-  @Test
-  public void testTimestampForms()
-  {
-    for (final Map.Entry<String, Long> entry : Map.of(
-        "2010-01-01T00:00:00.000-08:00", DateTimes.of("2010-01-01T08:00:00").getMillis(),
-        "2010-01-01T00:00:00.000Z", DateTimes.of("2010-01-01").getMillis()
-    ).entrySet()) {
-      Assertions.assertEquals(entry.getValue(), readCreatedDate(entry.getKey()));
-    }
-    Assertions.assertNull(readCreatedDate("not a time"));
-    Assertions.assertNull(readCreatedDate(null));
-  }
-
-  @Nullable
-  private static Object readCreatedDate(@Nullable final String createdDate)
-  {
-    final UnusedSegmentRecord record =
-        new UnusedSegmentRecord("id", "wiki", null, null, null, createdDate, null, null, null);
-    return toMap(provider.toRow(record, SystemTableColumnSelection.all(signature()))).get("created_date");
   }
 
   private static List<Object[]> read(

@@ -25,7 +25,6 @@ import com.google.common.base.Supplier;
 import com.google.common.base.Suppliers;
 import com.google.common.collect.Sets;
 import com.google.inject.Inject;
-import org.apache.druid.error.DruidException;
 import org.apache.druid.guice.annotations.Json;
 import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.concurrent.Execs;
@@ -41,12 +40,10 @@ import org.apache.druid.query.filter.EqualityFilter;
 import org.apache.druid.query.filter.Filter;
 import org.apache.druid.query.filter.RangeFilter;
 import org.apache.druid.segment.column.ColumnType;
-import org.apache.druid.server.system.table.JsonString;
 import org.apache.druid.server.system.table.SystemTableColumnSelection;
 import org.apache.druid.server.system.table.SystemTableDataProvider;
 import org.apache.druid.server.system.table.SystemTableRowGroup;
 import org.apache.druid.server.system.table.SystemTableStringFilters;
-import org.apache.druid.timeline.DataSegment;
 
 import javax.annotation.Nullable;
 import java.io.Closeable;
@@ -107,21 +104,6 @@ public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
   private static final Set<UnusedSegmentsFilter.Column> STRING_TIMESTAMP_COLUMNS = Set.of(
       UnusedSegmentsFilter.Column.START,
       UnusedSegmentsFilter.Column.END
-  );
-
-  /**
-   * Columns read from the segment's payload rather than from columns of the segments table.
-   */
-  private static final Set<String> PAYLOAD_COLUMNS = Set.of(
-      "partition_num",
-      "size",
-      "num_rows",
-      "shard_spec",
-      "dimensions",
-      "metrics",
-      "projections",
-      "last_compaction_state",
-      "binary_version"
   );
 
   private final SqlUnusedSegmentsReader reader;
@@ -227,7 +209,7 @@ public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
         continue;
       }
       final String column = UnusedSegmentsTableDescriptor.ROW_SIGNATURE.getColumnName(i);
-      if (PAYLOAD_COLUMNS.contains(column)) {
+      if (UnusedSegmentRowConverter.isPayloadColumn(column)) {
         storeColumns.add(UnusedSegmentsFilter.Column.PAYLOAD);
         // Errors about an unreadable payload name the segment.
         storeColumns.add(UnusedSegmentsFilter.Column.ID);
@@ -473,7 +455,7 @@ public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
   private class RowIterator implements Iterator<Object[]>, Closeable
   {
     private final CloseableIterator<UnusedSegmentRecord> records;
-    private final SystemTableColumnSelection columns;
+    private final UnusedSegmentRowConverter converter;
     private boolean closed;
 
     private RowIterator(
@@ -482,7 +464,7 @@ public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
     )
     {
       this.records = records;
-      this.columns = columns;
+      this.converter = new UnusedSegmentRowConverter(columns, jsonMapper);
     }
 
     @Override
@@ -497,7 +479,7 @@ public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
       if (!hasNext()) {
         throw new NoSuchElementException();
       }
-      return toRow(records.next(), columns);
+      return converter.toRow(records.next());
     }
 
     @Override
@@ -508,78 +490,6 @@ public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
       }
       closed = true;
       records.close();
-    }
-  }
-
-  /**
-   * Converts a record into a row of {@link UnusedSegmentsTableDescriptor#ROW_SIGNATURE}.
-   * Columns that {@code columns} doesn't select are left null.
-   * JSON columns hold {@link JsonString}s, so that they're serialized only for the rows that the query reads them of.
-   */
-  @VisibleForTesting
-  Object[] toRow(final UnusedSegmentRecord record, final SystemTableColumnSelection columns)
-  {
-    final DataSegment segment = record.payload() != null ? readSegment(record) : null;
-    final Object[] row = new Object[UnusedSegmentsTableDescriptor.ROW_SIGNATURE.size()];
-    int column = 0;
-    row[column++] = record.id();
-    row[column++] = record.dataSource();
-    row[column++] = record.start();
-    row[column++] = record.end();
-    row[column++] = record.version();
-    if (segment != null) {
-      row[column++] = (long) segment.getShardSpec().getPartitionNum();
-      row[column++] = segment.getSize();
-      row[column++] = segment.getTotalRows() == null ? null : (long) segment.getTotalRows();
-      row[column++] = JsonString.of(segment.getShardSpec(), jsonMapper);
-      row[column++] = JsonString.of(segment.getDimensions(), jsonMapper);
-      row[column++] = JsonString.of(segment.getMetrics(), jsonMapper);
-      row[column++] = JsonString.of(segment.getProjections(), jsonMapper);
-      row[column++] = JsonString.of(segment.getLastCompactionState(), jsonMapper);
-      // As in sys.segments, 0 is the placeholder version of segments that haven't been handed off.
-      row[column++] = segment.getBinaryVersion() == null || segment.getBinaryVersion() == 0
-                      ? null
-                      : (long) segment.getBinaryVersion();
-    } else {
-      column += PAYLOAD_COLUMNS.size();
-    }
-    row[column++] = toMillis(record.createdDate());
-    row[column++] = toMillis(record.usedStatusLastUpdated());
-    row[column] = record.upgradedFromSegmentId();
-    for (int i = 0; i < row.length; i++) {
-      if (!columns.isRead(i)) {
-        row[i] = null;
-      }
-    }
-    return row;
-  }
-
-  /**
-   * Returns the time of a timestamp in milliseconds, or null if there is none or it can't be parsed.
-   */
-  @Nullable
-  private static Long toMillis(@Nullable final String timestamp)
-  {
-    if (timestamp == null) {
-      return null;
-    }
-    try {
-      return DateTimes.of(timestamp).getMillis();
-    }
-    catch (IllegalArgumentException e) {
-      return null;
-    }
-  }
-
-  private DataSegment readSegment(final UnusedSegmentRecord record)
-  {
-    try {
-      return jsonMapper.readValue(record.payload(), DataSegment.class);
-    }
-    catch (IOException e) {
-      throw DruidException.forPersona(DruidException.Persona.OPERATOR)
-                          .ofCategory(DruidException.Category.RUNTIME_FAILURE)
-                          .build(e, "Could not read the payload of unused segment[%s]", record.id());
     }
   }
 }

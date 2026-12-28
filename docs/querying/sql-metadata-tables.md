@@ -297,15 +297,17 @@ A query without such filters reads every unused segment in the metadata store, w
 |partition_num|BIGINT|Partition number of the segment|
 |size|BIGINT|Size of segment in bytes|
 |num_rows|BIGINT|Number of rows in the segment, if the segment records it. Null otherwise.|
-|shard_spec|VARCHAR|JSON-serialized form of the segment `ShardSpec`|
+|shard_spec|VARCHAR|JSON form of the segment `ShardSpec`, as stored in the metadata store|
 |dimensions|VARCHAR|JSON-serialized form of the segment dimensions|
 |metrics|VARCHAR|JSON-serialized form of the segment metrics|
 |projections|VARCHAR|JSON-serialized form of the segment projections|
-|last_compaction_state|VARCHAR|JSON-serialized form of the compaction task's config (compaction task which created this segment). May be null if segment was not created by compaction task.|
+|last_compaction_state|VARCHAR|JSON form of the compaction task's config (compaction task which created this segment), as stored in the metadata store. May be null if segment was not created by compaction task.|
 |binary_version|BIGINT|Binary format version of the segment file, such as `9` or `10`. Null if unknown.|
 |created_date|TIMESTAMP|Time at which the segment was published to the metadata store|
 |used_status_last_updated|TIMESTAMP|Time at which the segment was last marked used or unused. May be null for segments that were marked unused before Druid recorded this time.|
 |upgraded_from_segment_id|VARCHAR|ID of the segment that this segment was upgraded from by a concurrent replace, if any|
+
+The metadata store can hold `shard_spec` and `last_compaction_state` without some default values that `sys.segments` shows, so don't compare their text between the two tables.
 
 Each row requires `READ` permission on the segment's datasource, as in `sys.segments`.
 
