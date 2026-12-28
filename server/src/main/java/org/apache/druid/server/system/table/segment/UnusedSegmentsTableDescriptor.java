@@ -50,15 +50,11 @@ public class UnusedSegmentsTableDescriptor implements SystemTableDescriptor
   public static final SystemTableColumn COL_DIMENSIONS = new SystemTableColumn("dimensions", ColumnType.STRING, 9);
   public static final SystemTableColumn COL_METRICS = new SystemTableColumn("metrics", ColumnType.STRING, 10);
   public static final SystemTableColumn COL_PROJECTIONS = new SystemTableColumn("projections", ColumnType.STRING, 11);
-  public static final SystemTableColumn COL_LAST_COMPACTION_STATE =
-      new SystemTableColumn("last_compaction_state", ColumnType.STRING, 12);
-  public static final SystemTableColumn COL_BINARY_VERSION =
-      new SystemTableColumn("binary_version", ColumnType.LONG, 13);
+  public static final SystemTableColumn COL_LAST_COMPACTION_STATE = new SystemTableColumn("last_compaction_state", ColumnType.STRING, 12);
+  public static final SystemTableColumn COL_BINARY_VERSION = new SystemTableColumn("binary_version", ColumnType.LONG, 13);
   public static final SystemTableColumn COL_CREATED_DATE = new SystemTableColumn("created_date", ColumnType.LONG, 14);
-  public static final SystemTableColumn COL_USED_STATUS_LAST_UPDATED =
-      new SystemTableColumn("used_status_last_updated", ColumnType.LONG, 15);
-  public static final SystemTableColumn COL_UPGRADED_FROM_SEGMENT_ID =
-      new SystemTableColumn("upgraded_from_segment_id", ColumnType.STRING, 16);
+  public static final SystemTableColumn COL_USED_STATUS_LAST_UPDATED = new SystemTableColumn("used_status_last_updated", ColumnType.LONG, 15);
+  public static final SystemTableColumn COL_UPGRADED_FROM_SEGMENT_ID = new SystemTableColumn("upgraded_from_segment_id", ColumnType.STRING, 16);
 
   public static final RowSignature ROW_SIGNATURE = SystemTableColumn.toRowSignature(
       COL_SEGMENT_ID,
