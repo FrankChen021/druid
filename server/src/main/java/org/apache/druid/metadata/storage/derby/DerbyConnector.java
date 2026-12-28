@@ -130,8 +130,8 @@ public class DerbyConnector extends SQLMetadataConnector
   }
 
   /**
-   * Derby compares the strings of every column exactly, apart from trailing spaces, when the database uses its default
-   * {@code UCS_BASIC} collation.
+   * Derby compares the strings of every column exactly, apart from trailing spaces,
+   * when the database uses its default {@code UCS_BASIC} collation.
    */
   @Override
   public boolean comparesColumnExactly(final String tableName, final String columnName)

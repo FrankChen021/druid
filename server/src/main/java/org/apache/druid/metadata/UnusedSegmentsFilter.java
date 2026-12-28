@@ -101,8 +101,8 @@ public record UnusedSegmentsFilter(
    * @param upperStrict        whether the upper bound itself is excluded
    * @param selectNonCanonical whether values that aren't 24 characters long, and so aren't canonical UTC timestamps,
    *                           are selected whatever the bounds.
-   *                           The metadata store may order such values differently from Druid, so a column that can
-   *                           hold them must select them and leave them to Druid's filter.
+   *                           The metadata store may order such values differently from Druid,
+   *                           so a column that can hold them must select them and leave them to Druid's filter.
    */
   public record Range(
       @Nullable String lower,

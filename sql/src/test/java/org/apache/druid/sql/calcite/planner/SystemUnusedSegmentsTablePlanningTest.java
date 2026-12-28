@@ -63,8 +63,9 @@ import java.util.Map;
 import java.util.Properties;
 
 /**
- * Tests that {@code sys.unused_segments} is planned on the Druid engine whatever {@code useDruidEngineForSystemTables}
- * says, and fails with an explanation where the Druid engine can't serve it.
+ * Tests that {@code sys.unused_segments} is always planned on the Druid engine,
+ * whatever {@code useDruidEngineForSystemTables} says,
+ * and fails with an explanation where the Druid engine can't serve it.
  */
 @ParameterizedClass(name = "plannerStrategy={0}")
 @EnumSource(QueryContexts.PlannerStrategy.class)
@@ -169,8 +170,8 @@ public class SystemUnusedSegmentsTablePlanningTest
   }
 
   /**
-   * Comparisons of a time column with a timestamp, or with a string that is implicitly cast to one, are planned as
-   * filters on its milliseconds, which the Coordinator sends to the metadata store.
+   * Comparisons of a time column with a timestamp, or with a string that is implicitly cast to one,
+   * are planned as filters on its milliseconds, which the Coordinator sends to the metadata store.
    */
   @Test
   public void testTimeFiltersAreRangesOfMillis()
@@ -204,8 +205,8 @@ public class SystemUnusedSegmentsTablePlanningTest
   }
 
   /**
-   * A query that also reads a table only the Broker's SQL interpreter serves runs on that interpreter, which can't read
-   * this table.
+   * A query that also reads a table only the Broker's SQL interpreter serves runs on that interpreter,
+   * which can't read this table.
    */
   @Test
   public void testFailsWithInterpreterOnlyTable()

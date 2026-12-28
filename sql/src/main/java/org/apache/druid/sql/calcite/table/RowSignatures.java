@@ -136,8 +136,8 @@ public class RowSignatures
   }
 
   /**
-   * Like {@link #toRelDataType(RowSignature, RelDataTypeFactory)}, with the given LONG columns, which hold milliseconds
-   * since the epoch, as nullable TIMESTAMP.
+   * Like {@link #toRelDataType(RowSignature, RelDataTypeFactory)}, with the given LONG columns,
+   * which hold milliseconds since the epoch, as nullable TIMESTAMP.
    */
   public static RelDataType toRelDataType(
       final RowSignature rowSignature,

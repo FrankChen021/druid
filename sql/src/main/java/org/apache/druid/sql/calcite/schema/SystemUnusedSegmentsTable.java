@@ -41,10 +41,10 @@ import org.apache.druid.sql.calcite.table.RowSignatures;
 import javax.annotation.Nullable;
 
 /**
- * {@code sys.unused_segments}: the segments of the metadata store that are marked unused, read from a Coordinator on
- * each query.
- * Only the Druid engine serves it, so the native SQL engine plans it with the Druid engine whatever
- * {@link QueryContextParameters#USE_DRUID_ENGINE_FOR_SYSTEM_TABLES} says.
+ * {@code sys.unused_segments}: the segments of the metadata store that are marked unused,
+ * read from a Coordinator on each query.
+ * Only the Druid engine serves it, so the native SQL engine always plans it with the Druid engine,
+ * whatever {@link QueryContextParameters#USE_DRUID_ENGINE_FOR_SYSTEM_TABLES} says.
  */
 public class SystemUnusedSegmentsTable extends AbstractTable
     implements SystemTableDataSourceTable, ScannableTable, TranslatableTable
@@ -86,8 +86,8 @@ public class SystemUnusedSegmentsTable extends AbstractTable
   }
 
   /**
-   * Fails unless the Druid engine can serve this table, which {@link SystemSchema#canUseSystemTableDataSource} decides
-   * from the {@link PlannerContext} of the query.
+   * Fails unless the Druid engine can serve this table,
+   * which {@link SystemSchema#canUseSystemTableDataSource} decides from the {@link PlannerContext} of the query.
    */
   @Override
   public RelNode toRel(final RelOptTable.ToRelContext context, final RelOptTable table)

@@ -157,8 +157,7 @@ public abstract class SQLMetadataConnector implements MetadataStorageConnector
   public abstract String limitClause(int limit);
 
   /**
-   * Returns the clause that limits the rows of a query that doesn't order them, to append after its {@code WHERE}
-   * clause.
+   * Returns the clause that limits the rows of a query that doesn't order them, to append after its {@code WHERE} clause.
    * By default, it's {@link #limitClause(int)}.
    */
   public String unorderedLimitClause(final int limit)

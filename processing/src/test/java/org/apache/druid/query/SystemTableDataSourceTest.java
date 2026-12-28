@@ -51,8 +51,8 @@ public class SystemTableDataSourceTest
   }
 
   /**
-   * Neither the access, the scope nor the row limit that a server attaches is serialized, so a client can't supply
-   * them: a table read from JSON has no access, the local scope and no row limit.
+   * Neither the access, the scope nor the row limit that a server attaches is serialized, so a client can't supply them:
+   * a table read from JSON has no access, the local scope and no row limit.
    * Without access, the table read from JSON can't be processed, while the same table with access attached can.
    */
   @Test

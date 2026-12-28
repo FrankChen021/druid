@@ -247,8 +247,8 @@ public class SystemTableCursorFactoryTest
   }
 
   /**
-   * The provider gets the row limit only when every row it returns reaches the caller: when it gets the whole filter
-   * and the caller may read every row.
+   * The provider gets the row limit only when every row it returns reaches the caller:
+   * when it gets the whole filter and the caller may read every row.
    */
   @Test
   public void testProviderGetsRowLimitOnlyWhenEveryRowReachesCaller()

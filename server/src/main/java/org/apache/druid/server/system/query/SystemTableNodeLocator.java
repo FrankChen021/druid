@@ -69,8 +69,8 @@ public class SystemTableNodeLocator
 
   /**
    * Returns the services to read the table from.
-   * For a {@link SystemTableTargetNodes#LEADER_ONLY} table, this is the current leader, located within the deadline of
-   * the given query.
+   * For a {@link SystemTableTargetNodes#LEADER_ONLY} table, this is the current leader,
+   * located within the deadline of the given query.
    * For a {@link SystemTableTargetNodes#ANY_NODE} table, these are all the services that serve it, in a random order,
    * to be tried in that order.
    */

@@ -68,8 +68,8 @@ public final class SystemTableStringFilters
   }
 
   /**
-   * Returns the column and the string values that a filter requires it to equal one of, or null if the filter doesn't
-   * have that form.
+   * Returns the column and the string values that a filter requires it to equal one of,
+   * or null if the filter doesn't have that form.
    * A filter with that form matches exactly the rows whose column equals one of the values.
    */
   @Nullable

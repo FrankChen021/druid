@@ -84,10 +84,11 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 /**
- * Tests how {@link SystemTableQueryClient} reads a {@link SystemTableDescriptor#isStreamable() streamable} table that
- * {@link org.apache.druid.server.system.table.SystemTableTargetNodes#ANY_NODE any one} service serves, such as
- * {@code sys.unused_segments}: which services it reads, whether it streams the rows into the query, and whether it pushes the
- * query's limit to the service.
+ * Tests how {@link SystemTableQueryClient} reads a table such as {@code sys.unused_segments},
+ * which is {@link SystemTableDescriptor#isStreamable() streamable},
+ * and which {@link org.apache.druid.server.system.table.SystemTableTargetNodes#ANY_NODE any one} service serves:
+ * which services it reads, whether it streams the rows into the query,
+ * and whether it pushes the query's limit to the service.
  */
 public class SystemTableQueryClientStreamingTest
 {
@@ -222,8 +223,8 @@ public class SystemTableQueryClientStreamingTest
   }
 
   /**
-   * A subquery that stops reading early would hold the node scans open until the whole query ends, so the rows of a
-   * subquery's table are collected first, even when the subquery reads them once.
+   * A subquery that stops reading early would hold the node scans open until the whole query ends,
+   * so the rows of a subquery's table are collected first, even when the subquery reads them once.
    */
   @Test
   public void testSubqueryCollectsRows()
@@ -385,8 +386,9 @@ public class SystemTableQueryClientStreamingTest
   }
 
   /**
-   * A client whose located services are {@link #COORDINATOR_1} and then {@link #COORDINATOR_2}, each answering node
-   * scans with the given function, and which runs the resolved query by returning the rows of its inline datasource.
+   * A client whose located services are {@link #COORDINATOR_1} and then {@link #COORDINATOR_2},
+   * each answering node scans with the given function,
+   * and which runs the resolved query by returning the rows of its inline datasource.
    */
   private static class Harness
   {
@@ -457,8 +459,8 @@ public class SystemTableQueryClientStreamingTest
     }
 
     /**
-     * Returns the query's datasource with its system table authorized and gathered from the cluster, as the Broker
-     * plans it.
+     * Returns the query's datasource with its system table authorized and gathered from the cluster,
+     * as the Broker plans it.
      */
     private static DataSource gathered(final Query<?> query, final SystemTableAccess access)
     {

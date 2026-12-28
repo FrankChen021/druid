@@ -45,9 +45,9 @@ import java.util.Set;
  * <p>The server that authorizes a query attaches a {@link SystemTableAccess} with {@link #withAccess}, which says which
  * rows the caller may read. The table can't be read without it.</p>
  *
- * <p>Neither the access, the scope nor the {@link #getRowLimit() row limit} is serialized, so a client can't supply
- * them, and a query that is sent to another service reads only that service's rows, under the access that service
- * attaches.</p>
+ * <p>Neither the access, the scope nor the {@link #getRowLimit() row limit} is serialized,
+ * so a client can't supply them, and a query that is sent to another service reads only that service's rows,
+ * under the access that service attaches.</p>
  */
 public class SystemTableDataSource extends LeafDataSource
 {

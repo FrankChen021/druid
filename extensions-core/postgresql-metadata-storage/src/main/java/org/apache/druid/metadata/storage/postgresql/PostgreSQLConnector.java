@@ -156,8 +156,8 @@ public class PostgreSQLConnector extends SQLMetadataConnector
   }
 
   /**
-   * A PostgreSQL column compares strings exactly when its collation is deterministic, which every collation is unless
-   * it was created as nondeterministic.
+   * A PostgreSQL column compares strings exactly when its collation is deterministic,
+   * which every collation is unless it was created as nondeterministic.
    * Druid creates its tables with unquoted names, which PostgreSQL stores in lower case.
    */
   @Override

@@ -122,10 +122,10 @@ public class SystemTableQueryClient
   private static final Logger log = new Logger(SystemTableQueryClient.class);
 
   /**
-   * Rows per batch of the scans of a {@link SystemTableDescriptor#isStreamable() streamable} table, on the service that
-   * serves it and on the Broker.
-   * A Scan returns a batch only once it is full, so small batches let rows reach the client soon after the service
-   * reads them.
+   * Rows per batch of the scans of a {@link SystemTableDescriptor#isStreamable() streamable} table,
+   * on the service that serves it and on the Broker.
+   * A Scan returns a batch only once it is full,
+   * so small batches let rows reach the client soon after the service reads them.
    */
   static final int STREAMING_BATCH_SIZE = 512;
 
@@ -174,11 +174,12 @@ public class SystemTableQueryClient
   }
 
   /**
-   * Replaces each system table in the query that has the cluster scope with the rows of the table that the caller may
-   * read. The rows are gathered from every service before this method returns, except those of a
-   * {@link SystemTableDescriptor#isStreamable() streamable} table that the query reads once, which are read while the
-   * resolved query runs. The returned closer cancels any node queries that are still running; the caller must close it
-   * once the resolved query is done.
+   * Replaces each system table in the query that has the cluster scope with the rows of the table that the caller may read.
+   * The rows are gathered from every service before this method returns,
+   * except those of a {@link SystemTableDescriptor#isStreamable() streamable} table that the query reads once,
+   * which are read while the resolved query runs.
+   * The returned closer cancels any node queries that are still running;
+   * the caller must close it once the resolved query is done.
    */
   public <T> ResolvedQuery<T> resolve(final Query<T> query)
   {
@@ -204,8 +205,8 @@ public class SystemTableQueryClient
   }
 
   /**
-   * Returns a Scan over rows that stream from a service with batches of at most {@link #STREAMING_BATCH_SIZE} rows, so
-   * that it returns its rows as they arrive rather than once it has read a full batch of the default size.
+   * Returns a Scan over rows that stream from a service with batches of at most {@link #STREAMING_BATCH_SIZE} rows,
+   * so that it returns its rows as they arrive rather than once it has read a full batch of the default size.
    */
   @SuppressWarnings("unchecked")
   private static <T> Query<T> withStreamingBatchSize(final Query<T> query)
@@ -381,8 +382,8 @@ public class SystemTableQueryClient
   }
 
   /**
-   * Whether the owning query reads the table's rows only once, in order, so they can stream into it: a Scan, a
-   * timeseries query, or a GROUP BY query without subtotals, directly over the table.
+   * Whether the owning query reads the table's rows only once, in order, so they can stream into it:
+   * a Scan, a timeseries query, or a GROUP BY query without subtotals, directly over the table.
    * Other queries, such as TopN queries, joins and window queries, may read their rows more than once or as a list.
    */
   private static boolean readsRowsOnce(final SystemTableDataSource dataSource, final Query<?> owningQuery)
@@ -424,11 +425,11 @@ public class SystemTableQueryClient
 
   /**
    * Returns the most rows the node Scan needs to return, or {@link Long#MAX_VALUE} for every row.
-   * A limited Scan over a {@link SystemTableDescriptor#isStreamable() streamable} table, without an ordering, needs
-   * only its limit plus its offset in rows, as long as every row the node Scan returns reaches it: when the node Scan
-   * has the Scan's whole filter, and the caller may read every row the filter matches.
-   * Otherwise the Broker drops some returned rows, so the node Scan must return them all; the Broker still stops
-   * reading them once the Scan has its rows.
+   * A limited Scan over a {@link SystemTableDescriptor#isStreamable() streamable} table, without an ordering,
+   * needs only its limit plus its offset in rows, as long as every row the node Scan returns reaches it:
+   * when the node Scan has the Scan's whole filter, and the caller may read every row the filter matches.
+   * Otherwise the Broker drops some returned rows, so the node Scan must return them all;
+   * the Broker still stops reading them once the Scan has its rows.
    */
   private static long getNodeLimit(
       final SystemTableDataSource dataSource,
@@ -457,8 +458,9 @@ public class SystemTableQueryClient
 
   /**
    * Whether the caller may read every row that matches all the given filters.
-   * That holds when the caller may read every row, or when the table's access reads one column and the filters require
-   * it to equal one of a few values, each of which the access allows.
+   * That holds when the caller may read every row,
+   * or when the table's access reads one column and the filters require it to equal one of a few values,
+   * each of which the access allows.
    */
   private static boolean allowsEveryRow(
       final List<DimFilter> filters,
@@ -580,8 +582,8 @@ public class SystemTableQueryClient
 
   /**
    * Returns a runner that reads the table from the first of the given services, each of which serves the whole table.
-   * If that service can't be reached before it returns its first batch of rows, it reads from the next one instead, up
-   * to {@link #ANY_NODE_ATTEMPTS} services.
+   * If that service can't be reached before it returns its first batch of rows, it reads from the next one instead,
+   * up to {@link #ANY_NODE_ATTEMPTS} services.
    * A failure after the first batch fails the query, since retrying would return the earlier rows again.
    */
   private QueryRunner<ScanResultValue> makeAnyNodeRunner(

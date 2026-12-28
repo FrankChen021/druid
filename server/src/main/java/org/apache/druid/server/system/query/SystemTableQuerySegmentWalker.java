@@ -112,8 +112,8 @@ public class SystemTableQuerySegmentWalker implements QuerySegmentWalker
   }
 
   /**
-   * Returns the query with the {@link SystemTableDataSource#getRowLimit() row limit} of the system table it reads, if
-   * the query is a Scan directly over the table.
+   * Returns the query with the {@link SystemTableDataSource#getRowLimit() row limit} of the system table it reads,
+   * if the query is a Scan directly over the table.
    * The limit of any other query doesn't bound the rows it reads.
    */
   @SuppressWarnings("unchecked")
@@ -125,8 +125,8 @@ public class SystemTableQuerySegmentWalker implements QuerySegmentWalker
   }
 
   /**
-   * Returns a Scan directly over a system table with the table's row limit set to the most rows the Scan reads: its
-   * limit plus its offset.
+   * Returns a Scan directly over a system table with the table's row limit set to the most rows the Scan reads:
+   * its limit plus its offset.
    * The table has no row limit when the Scan has no limit or sorts its rows.
    */
   static ScanQuery withRowLimit(final ScanQuery query)

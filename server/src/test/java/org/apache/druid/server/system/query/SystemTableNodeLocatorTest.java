@@ -212,8 +212,8 @@ public class SystemTableNodeLocatorTest
   }
 
   /**
-   * Any node serves the whole of an {@link SystemTableTargetNodes#ANY_NODE} table, so queries are spread across the
-   * nodes by listing them in a random order.
+   * Any node serves the whole of an {@link SystemTableTargetNodes#ANY_NODE} table,
+   * so queries are spread across the nodes by listing them in a random order.
    */
   @Test
   public void testListsNodesOfAnyNodeTableInRandomOrder()

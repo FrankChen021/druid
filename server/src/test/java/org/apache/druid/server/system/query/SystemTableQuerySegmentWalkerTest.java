@@ -67,8 +67,8 @@ public class SystemTableQuerySegmentWalkerTest
   }
 
   /**
-   * Queries on system tables run locally, under the server's timeout and scatter-gather limits, and the table gets the
-   * Scan's row limit.
+   * Queries on system tables run locally, under the server's timeout and scatter-gather limits,
+   * and the table gets the Scan's row limit.
    */
   @Test
   public void testQueryOnSystemTableRunsLocally()

@@ -30,8 +30,7 @@ import org.apache.druid.server.system.table.SystemTableTargetNodes;
 import java.util.Set;
 
 /**
- * Descriptor for the native {@code sys.unused_segments} table: the segments of the metadata store that are marked
- * unused.
+ * Descriptor for the native {@code sys.unused_segments} table: the segments of the metadata store that are marked unused.
  * Any Coordinator serves the whole table, reading the metadata store directly.
  */
 public class UnusedSegmentsTableDescriptor implements SystemTableDescriptor

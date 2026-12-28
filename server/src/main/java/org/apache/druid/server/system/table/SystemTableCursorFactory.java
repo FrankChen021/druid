@@ -321,10 +321,10 @@ public class SystemTableCursorFactory implements ResidentCursorFactory
 
   /**
    * Returns the row limit the provider gets, or null if it must return every row that matches the pushdown filters.
-   * The provider gets the query's row limit only when every one of those rows reaches the caller: when the pushdown
-   * filters are the whole filter and the caller may read every row.
-   * Otherwise the cursor drops rows the provider returns, so a provider that stopped after the limit could return too
-   * few.
+   * The provider gets the query's row limit only when every one of those rows reaches the caller:
+   * when the pushdown filters are the whole filter and the caller may read every row.
+   * Otherwise the cursor drops rows the provider returns,
+   * so a provider that stopped after the limit could return too few.
    */
   @Nullable
   static Integer getProviderRowLimit(

@@ -129,8 +129,8 @@ public class SqlUnusedSegmentsReaderDeadlineTest
   }
 
   /**
-   * Returns an answer that blocks until the connection is aborted, then fails as a driver does when its connection is
-   * aborted.
+   * Returns an answer that blocks until the connection is aborted,
+   * then fails as a driver does when its connection is aborted.
    */
   private Answer<Object> blockUntilAborted()
   {

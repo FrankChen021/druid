@@ -50,14 +50,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 /**
- * Streams the unused segments of the segments table that match an {@link UnusedSegmentsFilter}, straight from the
- * metadata store, without going through any cache.
+ * Streams the unused segments of the segments table that match an {@link UnusedSegmentsFilter},
+ * straight from the metadata store, without going through any cache.
  *
- * <p>Each read opens its own pooled connection, in a read-only transaction so that every database streams its rows, and
- * holds it until the returned iterator is closed.
+ * <p>Each read opens its own pooled connection, in a read-only transaction so that every database streams its rows,
+ * and holds it until the returned iterator is closed.
  * A read that hasn't finished by its deadline is stopped by a watchdog, even while it waits for the metadata store.
- * On MySQL and MariaDB, a read that stops before its last row aborts its connection, since closing a streaming result
- * set there would read every remaining row.
+ * On MySQL and MariaDB, a read that stops before its last row aborts its connection,
+ * since closing a streaming result set there would read every remaining row.
  * A connection that can't be returned to the pool as it was borrowed is aborted, so that the pool discards it.</p>
  */
 public class SqlUnusedSegmentsReader
@@ -86,8 +86,8 @@ public class SqlUnusedSegmentsReader
 
   /**
    * Returns the unused segments that match the filter.
-   * The returned iterator holds a metadata-store connection until it is closed, which the caller must do, even if it
-   * stops reading early.
+   * The returned iterator holds a metadata-store connection until it is closed,
+   * which the caller must do, even if it stops reading early.
    *
    * @param filter        conditions on the segments to read
    * @param columns       columns to select; the others are null in the returned records.
@@ -116,8 +116,8 @@ public class SqlUnusedSegmentsReader
   }
 
   /**
-   * Returns the SQL that reads the rows the filter selects, with {@code ?} placeholders for the values that
-   * {@link #bindValues} binds, in the same order.
+   * Returns the SQL that reads the rows the filter selects,
+   * with {@code ?} placeholders for the values that {@link #bindValues} binds, in the same order.
    */
   @VisibleForTesting
   String buildSql(
@@ -264,8 +264,8 @@ public class SqlUnusedSegmentsReader
     private volatile boolean abortSucceeded;
 
     /**
-     * Makes releasing the connection and the watchdog's timeout exclusive, so that neither acts on the connection while
-     * the other is aborting or restoring it.
+     * Makes releasing the connection and the watchdog's timeout exclusive,
+     * so that neither acts on the connection while the other is aborting or restoring it.
      * Reads don't take it, so that the watchdog can stop a read that waits for the metadata store.
      */
     private final Object releaseLock = new Object();

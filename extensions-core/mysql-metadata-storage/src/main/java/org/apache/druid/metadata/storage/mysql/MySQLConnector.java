@@ -203,8 +203,8 @@ public class MySQLConnector extends SQLMetadataConnector
   }
 
   /**
-   * A MySQL column compares strings exactly, apart from trailing spaces under a {@code PAD SPACE} collation, when its
-   * collation is binary, such as {@code utf8mb4_bin}.
+   * A MySQL column compares strings exactly, apart from trailing spaces under a {@code PAD SPACE} collation,
+   * when its collation is binary, such as {@code utf8mb4_bin}.
    */
   @Override
   public boolean comparesColumnExactly(final String tableName, final String columnName)

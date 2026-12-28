@@ -109,8 +109,8 @@ public class SystemSchema extends AbstractTableSchema
 
   /**
    * Whether a system table is planned as a {@code SystemTableDataSource} instead of on the Bindable path.
-   * The native engine does so when {@code useDruidEngineForSystemTables} is set, or always for a table that only the
-   * Druid engine can serve, if the table offers a datasource representation.
+   * The native engine does so when {@code useDruidEngineForSystemTables} is set,
+   * or always for a table that only the Druid engine can serve, if the table offers a datasource representation.
    */
   public static boolean canUseSystemTableDataSource(
       final RelOptTable table,

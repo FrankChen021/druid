@@ -66,15 +66,15 @@ import java.util.function.Function;
 
 /**
  * Native row supplier for {@code sys.unused_segments}, served by any Coordinator.
- * It streams the unused segments of the metadata store that match the pushdown filters, reading the store directly on
- * each query.
+ * It streams the unused segments of the metadata store that match the pushdown filters,
+ * reading the store directly on each query.
  *
  * <p>Filters on {@code segment_id}, {@code datasource}, {@code version}, {@code start}, {@code end},
  * {@code created_date} and {@code used_status_last_updated} narrow the rows the metadata store returns.
- * The query applies its whole filter to the returned rows, so the metadata store may return more rows than the filters
- * match, never fewer.
- * When this provider gets a row limit, the metadata store stops after that many rows, but only when it returns exactly
- * the rows the filters match.</p>
+ * The query applies its whole filter to the returned rows,
+ * so the metadata store may return more rows than the filters match, never fewer.
+ * When this provider gets a row limit, the metadata store stops after that many rows,
+ * but only when it returns exactly the rows the filters match.</p>
  */
 public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
 {
@@ -101,8 +101,8 @@ public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
   );
 
   /**
-   * Columns of type {@code STRING} whose values are timestamps, so that range filters on them are sent to the metadata
-   * store.
+   * Columns of type {@code STRING} whose values are timestamps,
+   * so that range filters on them are sent to the metadata store.
    */
   private static final Set<UnusedSegmentsFilter.Column> STRING_TIMESTAMP_COLUMNS = Set.of(
       UnusedSegmentsFilter.Column.START,
@@ -289,8 +289,8 @@ public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
   }
 
   /**
-   * Returns the column that a filter restricts to a range of times, and that range, or null if the filter isn't one
-   * that the metadata store can apply.
+   * Returns the column that a filter restricts to a range of times, and that range,
+   * or null if the filter isn't one that the metadata store can apply.
    */
   @Nullable
   private static Map.Entry<UnusedSegmentsFilter.Column, UnusedSegmentsFilter.Range> getRange(final Filter filter)
@@ -330,10 +330,10 @@ public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
   }
 
   /**
-   * Converts a range of milliseconds into bounds in the form in which the metadata store holds times, or returns null
-   * if neither bound can be converted.
-   * Druid always writes {@code used_status_last_updated} as a canonical timestamp, so the range selects no other values
-   * of it, which lets the metadata store seek to the range in an index.
+   * Converts a range of milliseconds into bounds in the form in which the metadata store holds times,
+   * or returns null if neither bound can be converted.
+   * Druid always writes {@code used_status_last_updated} as a canonical timestamp,
+   * so the range selects no other values of it, which lets the metadata store seek to the range in an index.
    * {@code created_date} can end in an offset in segments that old versions of Druid published.
    */
   @Nullable
@@ -375,13 +375,14 @@ public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
   }
 
   /**
-   * Converts a range on a string column of timestamps into bounds the metadata store compares as Druid does, or returns
-   * null if neither bound can be converted.
+   * Converts a range on a string column of timestamps into bounds the metadata store compares as Druid does,
+   * or returns null if neither bound can be converted.
    * Druid compares strings by their UTF-16 code units, which collations of the metadata store may not.
-   * Two canonical timestamps, though, have the same punctuation at the same places and differ first in a digit, which
-   * every collation orders the same way.
-   * So a bound that is a prefix of a canonical timestamp is completed to the canonical timestamp that every canonical
-   * value at or past the prefix is at or past, and other bounds are dropped.
+   * Two canonical timestamps, though, have the same punctuation at the same places and differ first in a digit,
+   * which every collation orders the same way.
+   * So a bound that is a prefix of a canonical timestamp is completed to a canonical timestamp,
+   * such that every canonical value at or past the prefix is at or past it.
+   * Other bounds are dropped.
    * Values that aren't canonical timestamps are selected whatever the bounds.
    */
   @Nullable
@@ -409,8 +410,8 @@ public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
   }
 
   /**
-   * Whether a string is a non-empty prefix of a canonical UTC timestamp: digits where the timestamp has digits, and its
-   * punctuation elsewhere.
+   * Whether a string is a non-empty prefix of a canonical UTC timestamp:
+   * digits where the timestamp has digits, and its punctuation elsewhere.
    */
   private static boolean isCanonicalTimestampPrefix(final String value)
   {
@@ -466,8 +467,8 @@ public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
   }
 
   /**
-   * Converts records into rows of {@link UnusedSegmentsTableDescriptor#ROW_SIGNATURE}, closing the records when it is
-   * closed.
+   * Converts records into rows of {@link UnusedSegmentsTableDescriptor#ROW_SIGNATURE},
+   * closing the records when it is closed.
    */
   private class RowIterator implements Iterator<Object[]>, Closeable
   {

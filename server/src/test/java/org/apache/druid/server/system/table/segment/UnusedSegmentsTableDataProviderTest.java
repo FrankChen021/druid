@@ -127,8 +127,8 @@ public class UnusedSegmentsTableDataProviderTest
   }
 
   /**
-   * Only the segments-table columns behind the columns the query reads are read, as for {@code COUNT(*)}, which reads
-   * only the datasource, for authorization.
+   * Only the segments-table columns behind the columns the query reads are read, as for {@code COUNT(*)},
+   * which reads only the datasource, for authorization.
    */
   @Test
   public void testReadsOnlyNeededStoreColumns()
@@ -328,8 +328,8 @@ public class UnusedSegmentsTableDataProviderTest
   }
 
   /**
-   * Filters that the metadata store would apply differently from Druid are left to the query: those that compare the
-   * milliseconds as strings, and bounds that have no canonical timestamp.
+   * Filters that the metadata store would apply differently from Druid are left to the query:
+   * those that compare the milliseconds as strings, and bounds that have no canonical timestamp.
    */
   @Test
   public void testTimestampFiltersThatAreNotPushed()
@@ -352,8 +352,8 @@ public class UnusedSegmentsTableDataProviderTest
   }
 
   /**
-   * Building a row serializes nothing, since serializing is costly: a JSON column is serialized only when its value is
-   * read.
+   * Building a row serializes nothing, since serializing is costly:
+   * a JSON column is serialized only when its value is read.
    * Unread columns are null.
    */
   @Test

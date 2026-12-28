@@ -76,14 +76,14 @@ public interface SystemTableDataProvider
                                              int maxRows);
 
   /**
-   * Returns the table's rows like {@link #getRowGroups(List, SystemTableColumnSelection, int)}, for a query with the
-   * given row limit and context.
-   * Providers that can stop early, or that read the context, for example for the query's deadline, override this
-   * method; the default ignores both.
+   * Returns the table's rows like {@link #getRowGroups(List, SystemTableColumnSelection, int)},
+   * for a query with the given row limit and context.
+   * Providers that can stop early, or that read the context, for example for the query's deadline, override this method;
+   * the default ignores both.
    *
-   * @param rowLimit     if not null, every row that matches the filters reaches the caller, which needs only this many
-   *                     rows, so a provider may stop after them, as long as the rows it returns match the filters
-   *                     exactly
+   * @param rowLimit     if not null, every row that matches the filters reaches the caller,
+   *                     which needs only this many rows,
+   *                     so a provider may stop after them, as long as the rows it returns match the filters exactly
    * @param queryContext context of the query that reads the table
    */
   default Iterable<SystemTableRowGroup> getRowGroups(

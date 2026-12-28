@@ -160,8 +160,8 @@ public class SqlUnusedSegmentsReaderTest
   }
 
   /**
-   * An exact filter reads only as many rows as its limit, and compares values with their length too, so a value with a
-   * trailing space doesn't match even where the store ignores trailing spaces.
+   * An exact filter reads only as many rows as its limit, and compares values with their length too,
+   * so a value with a trailing space doesn't match even where the store ignores trailing spaces.
    */
   @Test
   public void testLimit()
