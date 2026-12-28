@@ -68,8 +68,8 @@ import java.util.function.Function;
  * {@code created_date} and {@code used_status_last_updated} narrow the rows the metadata store returns.
  * The query applies its whole filter to the returned rows, so the metadata store may return more rows than the filters
  * match, never fewer.
- * When the query's limit reaches this provider as {@link QueryContextParameters#SYSTEM_TABLE_ROW_LIMIT}, the metadata
- * store stops after that many rows, but only when it returns exactly the rows the filters match.</p>
+ * When this provider gets a row limit, the metadata store stops after that many rows, but only when it returns exactly
+ * the rows the filters match.</p>
  */
 public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
 {
@@ -185,7 +185,7 @@ public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
       final int maxRows
   )
   {
-    return getRowGroups(filters, columns, maxRows, QueryContext.empty());
+    return getRowGroups(filters, columns, maxRows, null, QueryContext.empty());
   }
 
   @Override
@@ -193,12 +193,13 @@ public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
       final List<Filter> filters,
       final SystemTableColumnSelection columns,
       final int maxRows,
+      @Nullable final Integer rowLimit,
       final QueryContext queryContext
   )
   {
     final UnusedSegmentsFilter filter = toUnusedSegmentsFilter(
         filters,
-        queryContext.get(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT),
+        rowLimit,
         column -> exactColumns.get(column).get()
     );
     final Set<UnusedSegmentsFilter.Column> storeColumns = getStoreColumns(columns);

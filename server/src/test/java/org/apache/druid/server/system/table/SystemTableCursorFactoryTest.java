@@ -22,9 +22,7 @@ package org.apache.druid.server.system.table;
 import org.apache.druid.java.util.common.CloseableIterators;
 import org.apache.druid.math.expr.ExprMacroTable;
 import org.apache.druid.math.expr.ExpressionProcessing;
-import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.SystemTableAccess;
-import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.filter.EqualityFilter;
 import org.apache.druid.query.filter.Filter;
 import org.apache.druid.segment.ColumnValueSelector;
@@ -253,29 +251,24 @@ public class SystemTableCursorFactoryTest
    * and the caller may read every row.
    */
   @Test
-  public void testProviderContextKeepsRowLimitOnlyWhenEveryRowReachesCaller()
+  public void testProviderGetsRowLimitOnlyWhenEveryRowReachesCaller()
   {
-    final QueryContext context = QueryContext.of(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT, 10);
     final Filter a = new EqualityFilter("a", ColumnType.STRING, "x", null);
     final Filter b = new EqualityFilter("b", ColumnType.STRING, "y", null);
     final Filter both = new AndFilter(List.of(a, b));
     final SystemTableAccess someRows = new SystemTableAccess(row -> true);
 
-    Assertions.assertTrue(
-        SystemTableCursorFactory.getProviderContext(context, null, List.of(), SystemTableAccess.ALL_ROWS)
-                                .has(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT)
+    Assertions.assertEquals(
+        10,
+        SystemTableCursorFactory.getProviderRowLimit(10, null, List.of(), SystemTableAccess.ALL_ROWS)
     );
-    Assertions.assertTrue(
-        SystemTableCursorFactory.getProviderContext(context, both, List.of(a, b), SystemTableAccess.ALL_ROWS)
-                                .has(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT)
+    Assertions.assertEquals(
+        10,
+        SystemTableCursorFactory.getProviderRowLimit(10, both, List.of(a, b), SystemTableAccess.ALL_ROWS)
     );
-    Assertions.assertFalse(
-        SystemTableCursorFactory.getProviderContext(context, both, List.of(a), SystemTableAccess.ALL_ROWS)
-                                .has(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT)
+    Assertions.assertNull(
+        SystemTableCursorFactory.getProviderRowLimit(10, both, List.of(a), SystemTableAccess.ALL_ROWS)
     );
-    Assertions.assertFalse(
-        SystemTableCursorFactory.getProviderContext(context, a, List.of(a), someRows)
-                                .has(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT)
-    );
+    Assertions.assertNull(SystemTableCursorFactory.getProviderRowLimit(10, a, List.of(a), someRows));
   }
 }

@@ -562,7 +562,7 @@ public class SystemTableQueryClient
       // Derive the row limit the provider may stop at from the Scan's limit, as the other services do.
       final ScanQuery localQuery = SystemTableQuerySegmentWalker.withRowLimit(subNativeQuery.withDataSource(localDataSource));
       final Segment segment = Iterables.getOnlyElement(
-          segmentWrangler.getSegmentsForIntervals(localDataSource, localQuery.getIntervals())
+          segmentWrangler.getSegmentsForIntervals(localQuery.getDataSource(), localQuery.getIntervals())
       );
       final QueryRunnerFactory<ScanResultValue, ScanQuery> factory = conglomerate.findFactory(localQuery);
       // The Scan runner reads the deadline from the response context, and has none without it.

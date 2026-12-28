@@ -20,9 +20,9 @@
 package org.apache.druid.server.system.table;
 
 import org.apache.druid.query.QueryContext;
-import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.filter.Filter;
 
+import javax.annotation.Nullable;
 import java.util.List;
 import java.util.Set;
 
@@ -77,20 +77,20 @@ public interface SystemTableDataProvider
 
   /**
    * Returns the table's rows like {@link #getRowGroups(List, SystemTableColumnSelection, int)}, for a query with the
-   * given context.
-   * Providers that read the context, for example for the query's deadline, override this method; the default ignores
-   * it.
+   * given row limit and context.
+   * Providers that can stop early, or that read the context, for example for the query's deadline, override this
+   * method; the default ignores both.
    *
-   * <p>If the context has {@link QueryContextParameters#SYSTEM_TABLE_ROW_LIMIT}, every row that matches the filters
-   * reaches the caller, so a provider may stop after that many rows, as long as the rows it returns match the filters
-   * exactly.</p>
-   *
+   * @param rowLimit     if not null, every row that matches the filters reaches the caller, which needs only this many
+   *                     rows, so a provider may stop after them, as long as the rows it returns match the filters
+   *                     exactly
    * @param queryContext context of the query that reads the table
    */
   default Iterable<SystemTableRowGroup> getRowGroups(
       final List<Filter> filters,
       final SystemTableColumnSelection columns,
       final int maxRows,
+      @Nullable final Integer rowLimit,
       final QueryContext queryContext
   )
   {

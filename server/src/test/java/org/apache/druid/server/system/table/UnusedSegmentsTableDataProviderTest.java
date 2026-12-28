@@ -30,7 +30,6 @@ import org.apache.druid.metadata.TestDerbyConnector;
 import org.apache.druid.metadata.UnusedSegmentRecord;
 import org.apache.druid.metadata.UnusedSegmentsFilter;
 import org.apache.druid.query.QueryContext;
-import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.filter.EqualityFilter;
 import org.apache.druid.query.filter.Filter;
 import org.apache.druid.query.filter.InDimFilter;
@@ -155,7 +154,7 @@ public class UnusedSegmentsTableDataProviderTest
   @Test
   public void testRowHasEveryColumn()
   {
-    final List<Object[]> rows = read(List.of(datasourceIs("wiki")), SystemTableColumnSelection.all(signature()), Map.of());
+    final List<Object[]> rows = read(List.of(datasourceIs("wiki")), SystemTableColumnSelection.all(signature()), null);
     Assertions.assertEquals(1, rows.size());
     final Map<String, Object> row = toMap(rows.get(0));
     Assertions.assertEquals(WIKI.getId().toString(), row.get("segment_id"));
@@ -183,7 +182,7 @@ public class UnusedSegmentsTableDataProviderTest
   public void testUnreadColumnsAreNull()
   {
     final SystemTableColumnSelection columns = SystemTableColumnSelection.of(signature(), Set.of("segment_id"), Set.of("datasource"));
-    final Map<String, Object> row = toMap(read(List.of(datasourceIs("koala")), columns, Map.of()).get(0));
+    final Map<String, Object> row = toMap(read(List.of(datasourceIs("koala")), columns, null).get(0));
     Assertions.assertEquals(KOALA.getId().toString(), row.get("segment_id"));
     Assertions.assertEquals("koala", row.get("datasource"));
     Assertions.assertNull(row.get("size"));
@@ -196,17 +195,16 @@ public class UnusedSegmentsTableDataProviderTest
   @Test
   public void testRowLimit()
   {
-    final Map<String, Object> limitOne = Map.of(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT.getName(), 1);
-    Assertions.assertEquals(1, read(List.of(), SystemTableColumnSelection.all(signature()), limitOne).size());
+    Assertions.assertEquals(1, read(List.of(), SystemTableColumnSelection.all(signature()), 1).size());
     Assertions.assertEquals(
         1,
-        read(List.of(new InDimFilter("datasource", Set.of("wiki", "koala"))), SystemTableColumnSelection.all(signature()), limitOne)
+        read(List.of(new InDimFilter("datasource", Set.of("wiki", "koala"))), SystemTableColumnSelection.all(signature()), 1)
             .size()
     );
     // LIKE isn't sent to the metadata store, so the provider must return every row for the query to filter.
     Assertions.assertEquals(
         2,
-        read(List.of(new LikeDimFilter("datasource", "%a%", null, null, null).toFilter()), SystemTableColumnSelection.all(signature()), limitOne)
+        read(List.of(new LikeDimFilter("datasource", "%a%", null, null, null).toFilter()), SystemTableColumnSelection.all(signature()), 1)
             .size()
     );
   }
@@ -426,12 +424,12 @@ public class UnusedSegmentsTableDataProviderTest
   private static List<Object[]> read(
       final List<Filter> filters,
       final SystemTableColumnSelection columns,
-      final Map<String, Object> context
+      @Nullable final Integer rowLimit
   )
   {
     final List<Object[]> rows = new ArrayList<>();
     final Iterator<Object[]> iterator = SystemTableRowGroup.toRows(
-        provider.getRowGroups(filters, columns, SystemTableCursorFactory.ROW_GROUP_SIZE, QueryContext.of(context)),
+        provider.getRowGroups(filters, columns, SystemTableCursorFactory.ROW_GROUP_SIZE, rowLimit, QueryContext.empty()),
         columns
     ).iterator();
     try {

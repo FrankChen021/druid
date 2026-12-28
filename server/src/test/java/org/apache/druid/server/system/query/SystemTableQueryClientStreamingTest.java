@@ -266,8 +266,6 @@ public class SystemTableQueryClientStreamingTest
     final ScanQuery nodeQuery = captureNodeQuery(scan(datasourceIs("wiki"), 10, 5), SystemTableAccess.ALL_ROWS);
     Assertions.assertEquals(15, nodeQuery.getScanRowsLimit());
     Assertions.assertEquals(0, nodeQuery.getScanRowsOffset());
-    // The service derives its provider's row limit from the Scan's limit, so the Broker doesn't send it.
-    Assertions.assertFalse(nodeQuery.context().has(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT));
   }
 
   /**
