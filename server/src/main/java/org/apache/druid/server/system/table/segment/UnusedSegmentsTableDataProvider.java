@@ -17,7 +17,7 @@
  * under the License.
  */
 
-package org.apache.druid.server.system.table;
+package org.apache.druid.server.system.table.segment;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.annotations.VisibleForTesting;
@@ -41,6 +41,11 @@ import org.apache.druid.query.filter.EqualityFilter;
 import org.apache.druid.query.filter.Filter;
 import org.apache.druid.query.filter.RangeFilter;
 import org.apache.druid.segment.column.ColumnType;
+import org.apache.druid.server.system.table.JsonString;
+import org.apache.druid.server.system.table.SystemTableColumnSelection;
+import org.apache.druid.server.system.table.SystemTableDataProvider;
+import org.apache.druid.server.system.table.SystemTableRowGroup;
+import org.apache.druid.server.system.table.SystemTableStringFilters;
 import org.apache.druid.timeline.DataSegment;
 
 import javax.annotation.Nullable;

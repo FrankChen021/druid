@@ -35,7 +35,7 @@ import org.apache.druid.server.system.table.SupervisorTableDescriptor;
 import org.apache.druid.server.system.table.SystemTableDataProvider;
 import org.apache.druid.server.system.table.SystemTableDescriptor;
 import org.apache.druid.server.system.table.SystemTableSegmentWrangler;
-import org.apache.druid.server.system.table.UnusedSegmentsTableDescriptor;
+import org.apache.druid.server.system.table.segment.UnusedSegmentsTableDescriptor;
 
 import java.util.Properties;
 

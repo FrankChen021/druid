@@ -18,7 +18,7 @@
  */
 
 
-package org.apache.druid.server.system.table;
+package org.apache.druid.server.system.table.segment;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.druid.java.util.common.DateTimes;
@@ -38,6 +38,10 @@ import org.apache.druid.query.filter.RangeFilter;
 import org.apache.druid.segment.TestHelper;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
+import org.apache.druid.server.system.table.JsonString;
+import org.apache.druid.server.system.table.SystemTableColumnSelection;
+import org.apache.druid.server.system.table.SystemTableCursorFactory;
+import org.apache.druid.server.system.table.SystemTableRowGroup;
 import org.apache.druid.timeline.DataSegment;
 import org.apache.druid.timeline.SegmentId;
 import org.apache.druid.timeline.partition.NumberedShardSpec;
@@ -412,7 +416,7 @@ public class UnusedSegmentsTableDataProviderTest
         // Convert JSON columns to strings, as a cursor does when a query reads them.
         for (int column = 0; column < row.length; column++) {
           if (row[column] instanceof JsonString) {
-            SystemTableCursorFactory.readString(row, column);
+            row[column] = row[column].toString();
           }
         }
         rows.add(row);

@@ -35,7 +35,7 @@ import org.apache.druid.rpc.indexing.OverlordClient;
 import org.apache.druid.server.DruidNode;
 import org.apache.druid.server.system.table.SystemTableDescriptor;
 import org.apache.druid.server.system.table.SystemTableTargetNodes;
-import org.apache.druid.server.system.table.UnusedSegmentsTableDescriptor;
+import org.apache.druid.server.system.table.segment.UnusedSegmentsTableDescriptor;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;

@@ -34,7 +34,7 @@ import org.apache.druid.error.DruidException;
 import org.apache.druid.error.InvalidInput;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.server.system.module.SystemTableModule;
-import org.apache.druid.server.system.table.UnusedSegmentsTableDescriptor;
+import org.apache.druid.server.system.table.segment.UnusedSegmentsTableDescriptor;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.table.RowSignatures;
 

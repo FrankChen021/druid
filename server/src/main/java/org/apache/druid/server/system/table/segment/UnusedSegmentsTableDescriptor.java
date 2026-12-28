@@ -17,11 +17,15 @@
  * under the License.
  */
 
-package org.apache.druid.server.system.table;
+package org.apache.druid.server.system.table.segment;
 
 import org.apache.druid.discovery.NodeRole;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
+import org.apache.druid.server.system.table.SystemTableAuthorization;
+import org.apache.druid.server.system.table.SystemTableDescriptor;
+import org.apache.druid.server.system.table.SystemTableRowAuthorizer;
+import org.apache.druid.server.system.table.SystemTableTargetNodes;
 
 import java.util.Set;
 

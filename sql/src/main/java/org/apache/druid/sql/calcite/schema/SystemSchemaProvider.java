@@ -38,7 +38,7 @@ import org.apache.druid.server.security.AuthorizerMapper;
 import org.apache.druid.server.system.table.SegmentsTableDescriptor;
 import org.apache.druid.server.system.table.ServerSegmentsTableDescriptor;
 import org.apache.druid.server.system.table.SupervisorTableDescriptor;
-import org.apache.druid.server.system.table.UnusedSegmentsTableDescriptor;
+import org.apache.druid.server.system.table.segment.UnusedSegmentsTableDescriptor;
 import org.apache.druid.sql.calcite.planner.PlannerConfig;
 import org.apache.druid.sql.http.SqlEngineRegistry;
 
