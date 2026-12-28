@@ -655,7 +655,7 @@ public class ConfigurationTableDataProviderTest
     final List<Object[]> rows = rows(provider(injector));
     for (final String name : List.of("password", "credentials")) {
       final Object[] row = find(rows, "druid.example." + name);
-      Assertions.assertFalse(java.util.Arrays.toString(row).contains("secret"));
+      Assertions.assertFalse(Arrays.toString(row).contains("secret"));
       Assertions.assertTrue(isMasked(row));
       Assertions.assertEquals("AVAILABLE", row[12]);
     }
@@ -733,8 +733,8 @@ public class ConfigurationTableDataProviderTest
         find(rows, "druid.env.password")[8]
     );
     Assertions.assertEquals("<masked>", find(rows, "druid.env.subclass")[8]);
-    Assertions.assertFalse(rows.stream().anyMatch(r -> java.util.Arrays.toString(r).contains("hunter2")));
-    Assertions.assertFalse(rows.stream().anyMatch(r -> java.util.Arrays.toString(r).contains("leak")));
+    Assertions.assertFalse(rows.stream().anyMatch(r -> Arrays.toString(r).contains("hunter2")));
+    Assertions.assertFalse(rows.stream().anyMatch(r -> Arrays.toString(r).contains("leak")));
   }
 
   /**
@@ -809,7 +809,7 @@ public class ConfigurationTableDataProviderTest
     final Object[] row = find(rows, "druid.env.configured");
     Assertions.assertEquals("{\"type\":\"environment\",\"variable\":\"PW_VAR\"}", row[9]);
     Assertions.assertFalse(isMasked(row));
-    Assertions.assertFalse(rows.stream().anyMatch(r -> java.util.Arrays.toString(r).contains("hunter2")));
+    Assertions.assertFalse(rows.stream().anyMatch(r -> Arrays.toString(r).contains("hunter2")));
   }
 
   /**
@@ -857,7 +857,7 @@ public class ConfigurationTableDataProviderTest
     final Object[] row = find(rows(provider(injector)), "druid.example.broken");
     Assertions.assertEquals("ERROR", row[12]);
     Assertions.assertEquals("Unable to read configuration property", row[13]);
-    Assertions.assertFalse(java.util.Arrays.toString(row).contains("secret"));
+    Assertions.assertFalse(Arrays.toString(row).contains("secret"));
   }
 
   /**
