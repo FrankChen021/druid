@@ -362,8 +362,9 @@ public class UnusedSegmentsTableDataProviderTest
   }
 
   /**
-   * A payload column that holds JSON is serialized only if the query reads it, since serializing is costly.
-   * Other payload columns, like the size here, are read from the same payload without serializing anything.
+   * Building a row serializes nothing, since serializing is costly: a JSON column is serialized only when its value is
+   * read.
+   * Unread columns are null.
    */
   @Test
   public void testSerializesOnlyJsonColumnsThatAreRead() throws IOException
@@ -380,10 +381,9 @@ public class UnusedSegmentsTableDataProviderTest
     );
 
     Assertions.assertEquals(100L, row.get("size"));
-    Assertions.assertEquals("[\"page\"]", row.get("dimensions"));
     Assertions.assertNull(row.get("metrics"));
-    Mockito.verify(jsonMapper).writeValueAsString(WIKI.getDimensions());
-    Mockito.verify(jsonMapper, Mockito.times(1)).writeValueAsString(Mockito.any());
+    Mockito.verify(jsonMapper, Mockito.never()).writeValueAsString(Mockito.any());
+    Assertions.assertEquals("[\"page\"]", row.get("dimensions").toString());
   }
 
   /**
@@ -433,7 +433,15 @@ public class UnusedSegmentsTableDataProviderTest
         columns
     ).iterator();
     try {
-      iterator.forEachRemaining(rows::add);
+      iterator.forEachRemaining(row -> {
+        // Convert JSON columns to strings, as a cursor does when a query reads them.
+        for (int column = 0; column < row.length; column++) {
+          if (row[column] instanceof JsonString) {
+            SystemTableCursorFactory.readString(row, column);
+          }
+        }
+        rows.add(row);
+      });
     }
     finally {
       try {

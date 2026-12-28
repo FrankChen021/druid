@@ -509,6 +509,7 @@ public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
   /**
    * Converts a record into a row of {@link UnusedSegmentsTableDescriptor#ROW_SIGNATURE}.
    * Columns that {@code columns} doesn't select are left null.
+   * JSON columns hold {@link JsonString}s, so that they're serialized only for the rows that the query reads them of.
    */
   @VisibleForTesting
   Object[] toRow(final UnusedSegmentRecord record, final SystemTableColumnSelection columns)
@@ -525,16 +526,11 @@ public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
       row[column++] = (long) segment.getShardSpec().getPartitionNum();
       row[column++] = segment.getSize();
       row[column++] = segment.getTotalRows() == null ? null : (long) segment.getTotalRows();
-      row[column] = toJson(segment.getShardSpec(), column, columns);
-      column++;
-      row[column] = toJson(segment.getDimensions(), column, columns);
-      column++;
-      row[column] = toJson(segment.getMetrics(), column, columns);
-      column++;
-      row[column] = toJson(segment.getProjections(), column, columns);
-      column++;
-      row[column] = toJson(segment.getLastCompactionState(), column, columns);
-      column++;
+      row[column++] = JsonString.of(segment.getShardSpec(), jsonMapper);
+      row[column++] = JsonString.of(segment.getDimensions(), jsonMapper);
+      row[column++] = JsonString.of(segment.getMetrics(), jsonMapper);
+      row[column++] = JsonString.of(segment.getProjections(), jsonMapper);
+      row[column++] = JsonString.of(segment.getLastCompactionState(), jsonMapper);
       // As in sys.segments, 0 is the placeholder version of segments that haven't been handed off.
       row[column++] = segment.getBinaryVersion() == null || segment.getBinaryVersion() == 0
                       ? null
@@ -580,15 +576,5 @@ public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
                           .ofCategory(DruidException.Category.RUNTIME_FAILURE)
                           .build(e, "Could not read the payload of unused segment[%s]", record.id());
     }
-  }
-
-  /**
-   * Returns the JSON of a value, or null if there is no value or the query doesn't read the column.
-   * Serializing a segment's columns costs a good part of reading its payload, so it's skipped for unread columns.
-   */
-  @Nullable
-  private String toJson(@Nullable final Object value, final int column, final SystemTableColumnSelection columns)
-  {
-    return value == null || !columns.isRead(column) ? null : new JsonString(value, jsonMapper).toString();
   }
 }
