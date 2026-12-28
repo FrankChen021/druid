@@ -80,6 +80,7 @@ import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.ISE;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.java.util.common.concurrent.Execs;
+import org.apache.druid.java.util.common.concurrent.HelperThreadPool;
 import org.apache.druid.java.util.emitter.EmittingLogger;
 import org.apache.druid.metadata.PendingSegmentRecord;
 import org.apache.druid.query.DruidMetrics;
@@ -442,7 +443,7 @@ public abstract class SeekableStreamIndexTaskRunner<PartitionIdType, SequenceOff
     );
 
     // Now we can initialize StreamChunkReader with the given toolbox.
-    final StreamChunkReader reader = new StreamChunkReader<RecordType>(
+    final Supplier<StreamChunkReader<RecordType>> createReader = () -> new StreamChunkReader<>(
         inputFormat,
         inputRowSchema,
         task.getDataSchema().getTransformSpec(),
@@ -451,6 +452,7 @@ public abstract class SeekableStreamIndexTaskRunner<PartitionIdType, SequenceOff
         rowIngestionMeters,
         parseExceptionHandler
     );
+    final StreamChunkReader<RecordType> reader = createReader.get();
 
     initializeSequences();
 
@@ -657,9 +659,18 @@ public abstract class SeekableStreamIndexTaskRunner<PartitionIdType, SequenceOff
       boolean stillReading = !assignment.isEmpty();
       status = Status.READING;
       markReadingStarted();
-      try {
+      try (final StreamReadAhead<PartitionIdType, SequenceOffsetType, RecordType> readAhead = new StreamReadAhead<>(
+          reader,
+          StreamReadAhead.isSupported(inputFormat, task.getDataSchema().getTransformSpec())
+          ? getHelperThreadPool()
+          : null,
+          createReader,
+          numRecords -> pollAhead(recordSupplier, numRecords)
+      )) {
         while (stillReading) {
           if (possiblyPause()) {
+            readAhead.awaitPoll();
+
             // The partition assignments may have changed while paused by a call to setEndOffsets() so reassign
             // partitions upon resuming. Don't call "seekToStartingSequence" after "assignPartitions", because there's
             // no need to re-seek here. All we're going to be doing is dropping partitions.
@@ -705,7 +716,7 @@ public abstract class SeekableStreamIndexTaskRunner<PartitionIdType, SequenceOff
           // are handled in the subclasses.
           List<OrderedPartitionableRecord<PartitionIdType, SequenceOffsetType, RecordType>> records;
           try {
-            records = getRecords(recordSupplier, toolbox);
+            records = readAhead.getRecords(() -> getRecords(recordSupplier, toolbox));
 
             // note: getRecords() also updates assignment
             stillReading = !assignment.isEmpty();
@@ -736,11 +747,7 @@ public abstract class SeekableStreamIndexTaskRunner<PartitionIdType, SequenceOff
             );
 
             if (shouldProcess) {
-              final List<InputRow> rows = reader.parse(
-                  record.getData(),
-                  isEndOfShard(record.getSequenceNumber()),
-                  record.isFiltered()
-              );
+              final List<InputRow> rows = readAhead.parse(record, isEndOfShard(record.getSequenceNumber()));
               boolean isPersistRequired = false;
 
               final SequenceMetadata<PartitionIdType, SequenceOffsetType> sequenceToUse =
@@ -830,6 +837,7 @@ public abstract class SeekableStreamIndexTaskRunner<PartitionIdType, SequenceOff
 
             if (!moreToReadAfterThisRecord && assignment.remove(record.getStreamPartition())) {
               log.info("Finished reading stream[%s], partition[%s].", record.getStream(), record.getPartitionId());
+              readAhead.awaitPoll();
               recordSupplier.assign(assignment);
               stillReading = !assignment.isEmpty();
             }
@@ -2468,6 +2476,32 @@ public abstract class SeekableStreamIndexTaskRunner<PartitionIdType, SequenceOff
       RecordSupplier<PartitionIdType, SequenceOffsetType, RecordType> recordSupplier,
       TaskToolbox toolbox
   ) throws Exception;
+
+  /**
+   * Polls the records that are available without waiting, while the run thread still processes the previous ones.
+   * The run thread uses the result, or throws the exception, when it is done with the batches before this one.
+   * <p>
+   * This is called by a helper thread, or by the run thread if all helpers are busy,
+   * but never while another thread uses the record supplier.
+   * It must not do anything but polling, since the task may be paused or stopped before it uses the records.
+   * If anything else is needed, return an empty list. The run thread then calls {@link #getRecords}.
+   * Does so by default, so nothing is polled or parsed ahead.
+   *
+   * @param numRecords number of records that the last poll returned
+   */
+  protected List<OrderedPartitionableRecord<PartitionIdType, SequenceOffsetType, RecordType>> pollAhead(
+      final RecordSupplier<PartitionIdType, SequenceOffsetType, RecordType> recordSupplier,
+      final int numRecords
+  )
+  {
+    return Collections.emptyList();
+  }
+
+  @VisibleForTesting
+  protected HelperThreadPool getHelperThreadPool()
+  {
+    return HelperThreadPool.getInstance();
+  }
 
   /**
    * creates specific implementations of kafka/kinesis datasource metadata

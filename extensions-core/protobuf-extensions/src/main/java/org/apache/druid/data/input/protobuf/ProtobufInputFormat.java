@@ -64,6 +64,12 @@ public class ProtobufInputFormat extends NestedInputFormat
   }
 
   @Override
+  public boolean supportsConcurrentReaders()
+  {
+    return protobufBytesDecoder instanceof DescriptorBasedProtobufBytesDecoder;
+  }
+
+  @Override
   public boolean equals(final Object o)
   {
     if (this == o) {

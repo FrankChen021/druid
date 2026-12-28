@@ -149,6 +149,14 @@ public class KafkaInputFormat implements InputFormat
     );
   }
 
+  @Override
+  public boolean supportsConcurrentReaders()
+  {
+    return valueFormat.supportsConcurrentReaders()
+           && (keyFormat == null || keyFormat.supportsConcurrentReaders())
+           && (headerFormat == null || headerFormat instanceof KafkaStringHeaderFormat);
+  }
+
   @Nullable
   @JsonProperty
   public KafkaHeaderFormat getHeaderFormat()

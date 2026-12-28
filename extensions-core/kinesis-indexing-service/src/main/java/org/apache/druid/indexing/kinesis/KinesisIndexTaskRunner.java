@@ -84,6 +84,16 @@ public class KinesisIndexTaskRunner extends SeekableStreamIndexTaskRunner<String
   }
 
   @Override
+  protected List<OrderedPartitionableRecord<String, String, KinesisRecordEntity>> pollAhead(
+      final RecordSupplier<String, String, KinesisRecordEntity> recordSupplier,
+      final int numRecords
+  )
+  {
+    // Takes what the background fetch has already buffered.
+    return recordSupplier.poll(0);
+  }
+
+  @Override
   protected SeekableStreamEndSequenceNumbers<String, String> deserializePartitionsFromMetadata(
       ObjectMapper mapper,
       Object object

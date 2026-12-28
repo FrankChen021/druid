@@ -41,6 +41,7 @@ import org.apache.druid.java.util.common.ISE;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.java.util.emitter.EmittingLogger;
 import org.apache.druid.utils.CollectionUtils;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.OffsetOutOfRangeException;
 import org.apache.kafka.common.TopicPartition;
 
@@ -54,6 +55,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 /**
  * Kafka indexing task runner that supports incremental segment publishing.
@@ -66,6 +68,13 @@ public class KafkaIndexTaskRunner extends SeekableStreamIndexTaskRunner<KafkaTop
   private static final TypeReference<TreeMap<Integer, Map<KafkaTopicPartition, Long>>>
       TYPE_REFERENCE_CHECKPOINTS = new TypeReference<>() {};
   private final KafkaIndexTask task;
+
+  /**
+   * Thrown while polling ahead, for the next {@link #getRecords} to handle.
+   * Polling again is not enough, since the consumer throws some exceptions only once.
+   */
+  @Nullable
+  private OffsetOutOfRangeException pollAheadException;
 
   KafkaIndexTaskRunner(
       KafkaIndexTask task,
@@ -90,6 +99,11 @@ public class KafkaIndexTaskRunner extends SeekableStreamIndexTaskRunner<KafkaTop
   ) throws Exception
   {
     try {
+      if (pollAheadException != null) {
+        final OffsetOutOfRangeException e = pollAheadException;
+        pollAheadException = null;
+        throw e;
+      }
       return recordSupplier.poll(task.getIOConfig().getPollTimeout());
     }
     catch (OffsetOutOfRangeException e) {
@@ -100,7 +114,43 @@ public class KafkaIndexTaskRunner extends SeekableStreamIndexTaskRunner<KafkaTop
       // is totally legitimate). See possiblyResetOffsetsOrWait for how each case is handled.
       //
       log.warn("OffsetOutOfRangeException with message [%s]", e.getMessage());
-      possiblyResetOffsetsOrWait(e.offsetOutOfRangePartitions(), recordSupplier, toolbox);
+      final Map<TopicPartition, Long> outOfRangePartitions = new HashMap<>(e.offsetOutOfRangePartitions());
+      // The task may have finished reading a partition since it was polled ahead.
+      outOfRangePartitions.keySet().retainAll(
+          recordSupplier.getAssignment()
+                        .stream()
+                        .map(partition -> partition.getPartitionId().asTopicPartition(partition.getStream()))
+                        .collect(Collectors.toSet())
+      );
+      if (!outOfRangePartitions.isEmpty()) {
+        possiblyResetOffsetsOrWait(outOfRangePartitions, recordSupplier, toolbox);
+      }
+      return Collections.emptyList();
+    }
+  }
+
+  @Override
+  protected List<OrderedPartitionableRecord<KafkaTopicPartition, Long, KafkaRecordEntity>> pollAhead(
+      final RecordSupplier<KafkaTopicPartition, Long, KafkaRecordEntity> recordSupplier,
+      final int numRecords
+  )
+  {
+    // Only if the last poll returned as many records as it could, so that there are probably more.
+    // Polls that find nothing would lower the idle ratio of the consumer, which the autoscaler uses.
+    final Object maxPollRecords = task.getIOConfig()
+                                      .getConsumerProperties()
+                                      .getOrDefault(
+                                          ConsumerConfig.MAX_POLL_RECORDS_CONFIG,
+                                          ConsumerConfig.DEFAULT_MAX_POLL_RECORDS
+                                      );
+    if (numRecords < Integer.parseInt(maxPollRecords.toString().trim())) {
+      return Collections.emptyList();
+    }
+    try {
+      return recordSupplier.poll(0);
+    }
+    catch (OffsetOutOfRangeException e) {
+      pollAheadException = e;
       return Collections.emptyList();
     }
   }

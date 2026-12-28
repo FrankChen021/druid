@@ -26,6 +26,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Iterables;
 import org.apache.druid.data.input.ColumnsFilter;
 import org.apache.druid.data.input.InputEntityReader;
+import org.apache.druid.data.input.InputFormat;
 import org.apache.druid.data.input.InputRow;
 import org.apache.druid.data.input.InputRowSchema;
 import org.apache.druid.data.input.MapBasedInputRow;
@@ -63,6 +64,7 @@ import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.header.Headers;
 import org.apache.kafka.common.header.internals.RecordHeader;
 import org.apache.kafka.common.header.internals.RecordHeaders;
+import org.easymock.EasyMock;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -1206,6 +1208,32 @@ public class KafkaInputFormatTest
             Optional.empty()
         )
     );
+  }
+
+  @Test
+  public void testSupportsConcurrentReaders()
+  {
+    final InputFormat json = new JsonInputFormat(null, null, null, null, null);
+    // Does not say that it supports them.
+    final InputFormat other = EasyMock.createNiceMock(InputFormat.class);
+    EasyMock.replay(other);
+    final KafkaHeaderFormat stringHeaders = new KafkaStringHeaderFormat(null);
+    final KafkaHeaderFormat otherHeaders = (headers, prefix) -> null;
+
+    Assertions.assertTrue(createFormat(null, null, json).supportsConcurrentReaders());
+    Assertions.assertTrue(createFormat(stringHeaders, json, json).supportsConcurrentReaders());
+    Assertions.assertFalse(createFormat(otherHeaders, json, json).supportsConcurrentReaders());
+    Assertions.assertFalse(createFormat(stringHeaders, other, json).supportsConcurrentReaders());
+    Assertions.assertFalse(createFormat(stringHeaders, json, other).supportsConcurrentReaders());
+  }
+
+  private static KafkaInputFormat createFormat(
+      @Nullable final KafkaHeaderFormat headerFormat,
+      @Nullable final InputFormat keyFormat,
+      final InputFormat valueFormat
+  )
+  {
+    return new KafkaInputFormat(headerFormat, keyFormat, valueFormat, null, null, null, null, null, null, null);
   }
 
   private void verifyHeader(InputRow row)

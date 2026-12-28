@@ -57,4 +57,10 @@ public class LinesInputFormat implements InputFormat
   {
     return size * CompressionUtils.estimatedCompressionFactor(CompressionUtils.Format.fromFileName(path));
   }
+
+  @Override
+  public boolean supportsConcurrentReaders()
+  {
+    return true;
+  }
 }

@@ -58,9 +58,9 @@ public class KafkaHeaderBasedFilterEvaluator
 
   /**
    * Reused across decode calls to avoid allocating a new {@link CharsetDecoder} per record / cache-miss on the
-   * hot polling path. A {@code KafkaRecordSupplier} (and therefore this evaluator) is only ever accessed from its
-   * single polling thread, and the one-arg {@link CharsetDecoder#decode(ByteBuffer)} resets the decoder before
-   * every call, so reuse is safe. The decoder is stateful and must not be shared across threads.
+   * hot polling path. A {@code KafkaRecordSupplier} (and therefore this evaluator) is only ever accessed by one thread at a time,
+   * and the one-arg {@link CharsetDecoder#decode(ByteBuffer)} resets the decoder before every call,
+   * so reuse is safe. The decoder is stateful and must not be shared across threads.
    */
   private final CharsetDecoder decoder;
 

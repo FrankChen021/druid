@@ -163,6 +163,12 @@ public abstract class FlatTextInputFormat implements InputFormat
   }
 
   @Override
+  public boolean supportsConcurrentReaders()
+  {
+    return true;
+  }
+
+  @Override
   public boolean equals(Object o)
   {
     if (this == o) {
