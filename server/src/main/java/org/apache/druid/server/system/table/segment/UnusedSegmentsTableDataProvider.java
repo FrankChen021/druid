@@ -85,13 +85,13 @@ public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
   private static final String CANONICAL_TIMESTAMP_TEMPLATE = "0000-00-00T00:00:00.000Z";
 
   private static final Map<String, UnusedSegmentsFilter.Column> PUSHDOWN_COLUMNS = Map.of(
-      "segment_id", UnusedSegmentsFilter.Column.ID,
-      "datasource", UnusedSegmentsFilter.Column.DATASOURCE,
-      "version", UnusedSegmentsFilter.Column.VERSION,
-      "start", UnusedSegmentsFilter.Column.START,
-      "end", UnusedSegmentsFilter.Column.END,
-      "created_date", UnusedSegmentsFilter.Column.CREATED_DATE,
-      "used_status_last_updated", UnusedSegmentsFilter.Column.USED_STATUS_LAST_UPDATED
+      UnusedSegmentsTableDescriptor.COL_SEGMENT_ID.name, UnusedSegmentsFilter.Column.ID,
+      UnusedSegmentsTableDescriptor.COL_DATASOURCE.name, UnusedSegmentsFilter.Column.DATASOURCE,
+      UnusedSegmentsTableDescriptor.COL_VERSION.name, UnusedSegmentsFilter.Column.VERSION,
+      UnusedSegmentsTableDescriptor.COL_START.name, UnusedSegmentsFilter.Column.START,
+      UnusedSegmentsTableDescriptor.COL_END.name, UnusedSegmentsFilter.Column.END,
+      UnusedSegmentsTableDescriptor.COL_CREATED_DATE.name, UnusedSegmentsFilter.Column.CREATED_DATE,
+      UnusedSegmentsTableDescriptor.COL_USED_STATUS_LAST_UPDATED.name, UnusedSegmentsFilter.Column.USED_STATUS_LAST_UPDATED
   );
 
   /**
@@ -214,7 +214,7 @@ public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
         storeColumns.add(UnusedSegmentsFilter.Column.PAYLOAD);
         // Errors about an unreadable payload name the segment.
         storeColumns.add(UnusedSegmentsFilter.Column.ID);
-      } else if ("upgraded_from_segment_id".equals(column)) {
+      } else if (UnusedSegmentsTableDescriptor.COL_UPGRADED_FROM_SEGMENT_ID.name.equals(column)) {
         storeColumns.add(UnusedSegmentsFilter.Column.UPGRADED_FROM_SEGMENT_ID);
       } else {
         storeColumns.add(PUSHDOWN_COLUMNS.get(column));
