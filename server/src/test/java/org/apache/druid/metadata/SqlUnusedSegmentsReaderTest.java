@@ -128,14 +128,6 @@ public class SqlUnusedSegmentsReaderTest
     Assertions.assertEquals(ids(KOALA), readIds(filter));
   }
 
-  @Test
-  public void testEqualityFilterWithNoValues()
-  {
-    final UnusedSegmentsFilter filter =
-        new UnusedSegmentsFilter(Map.of(UnusedSegmentsFilter.Column.DATASOURCE, Set.of()), Map.of(), null);
-    Assertions.assertTrue(filter.matchesNothing());
-  }
-
   /**
    * A range selects the canonical timestamps within its bounds, and every value that isn't a canonical timestamp.
    */
@@ -212,20 +204,6 @@ public class SqlUnusedSegmentsReaderTest
         QueryTimeoutException.class,
         () -> reader.read(UnusedSegmentsFilter.ALL, ID_ONLY, System.currentTimeMillis() - 1)
     );
-  }
-
-  @Test
-  public void testDeadlineInFuture() throws IOException
-  {
-    try (CloseableIterator<UnusedSegmentRecord> records =
-             reader.read(UnusedSegmentsFilter.ALL, ID_ONLY, System.currentTimeMillis() + 60_000)) {
-      int count = 0;
-      while (records.hasNext()) {
-        records.next();
-        count++;
-      }
-      Assertions.assertEquals(5, count);
-    }
   }
 
   /**

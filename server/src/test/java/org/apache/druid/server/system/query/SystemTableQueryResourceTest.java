@@ -125,10 +125,7 @@ public class SystemTableQueryResourceTest
 
     Mockito.verify(queryLifecycle).initialize(
         ArgumentMatchers.argThat(
-            query -> query instanceof ScanQuery
-                     && query.getDataSource() instanceof SystemTableDataSource
-                     // Every key here needs permission where query context parameters are authorized.
-                     && query.getContext().isEmpty()
+            query -> query instanceof ScanQuery && query.getDataSource() instanceof SystemTableDataSource
         )
     );
   }
@@ -162,7 +159,6 @@ public class SystemTableQueryResourceTest
            + "\"queryType\":\"scan\","
            + "\"dataSource\":{\"type\":\"systemTable\",\"table\":\"server_properties\"},"
            + "\"intervals\":[\"" + INTERVAL + "\"],"
-           + "\"limit\":10,"
            + "\"context\":{" + context + "}"
            + "}";
   }

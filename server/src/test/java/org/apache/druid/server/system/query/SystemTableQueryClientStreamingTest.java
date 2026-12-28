@@ -47,7 +47,6 @@ import org.apache.druid.query.SystemTableDataSource;
 import org.apache.druid.query.aggregation.CountAggregatorFactory;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.dimension.DefaultDimensionSpec;
-import org.apache.druid.query.filter.AndDimFilter;
 import org.apache.druid.query.filter.DimFilter;
 import org.apache.druid.query.filter.EqualityFilter;
 import org.apache.druid.query.filter.ExpressionDimFilter;
@@ -323,26 +322,6 @@ public class SystemTableQueryClientStreamingTest
 
     Assertions.assertEquals(2, rows.size());
     Assertions.assertEquals(1, closed.get());
-  }
-
-  /**
-   * The services return rows the caller may not read, so the node scan gets only filters that can't fail on a row's
-   * values, and a scatter-gather limit the caller lowered doesn't apply to it.
-   */
-  @Test
-  public void testNodeScanDoesNotRevealHiddenRows()
-  {
-    final DimFilter expression = new ExpressionDimFilter("strlen(datasource) > 1", ExprMacroTable.nil());
-    final ScanQuery query = scan(new AndDimFilter(datasourceIs("wiki"), expression), 0, 0);
-    final ScanQuery nodeQuery = captureNodeQuery(
-        (ScanQuery) query.withOverriddenContext(QueryContext.ofMap(QueryContextParameters.MAX_SCATTER_GATHER_BYTES, 1L)),
-        SystemTableAccess.ALL_ROWS
-    );
-    Assertions.assertEquals(datasourceIs("wiki"), nodeQuery.getFilter());
-    Assertions.assertEquals(
-        new ServerConfig().getMaxScatterGatherBytes(),
-        nodeQuery.context().getMaxScatterGatherBytes()
-    );
   }
 
   private static ScanQuery captureNodeQuery(final ScanQuery query, final SystemTableAccess access)

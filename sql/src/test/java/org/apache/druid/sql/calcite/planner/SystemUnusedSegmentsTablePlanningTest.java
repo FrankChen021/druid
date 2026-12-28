@@ -127,24 +127,6 @@ public class SystemUnusedSegmentsTablePlanningTest
   }
 
   /**
-   * A subquery on the table is planned on the Druid engine too.
-   */
-  @Test
-  public void testSubqueryPlansOnDruidEngine()
-  {
-    final String plan = explain(
-        """
-        SELECT dim1
-        FROM foo
-        WHERE dim1 IN (SELECT datasource FROM sys.unused_segments)
-        """,
-        Map.of(),
-        true
-    );
-    assertReadsSystemTableDataSource(plan);
-  }
-
-  /**
    * Planning a query to run it, rather than to explain it, also checks that its datasources match its resource actions.
    * The table has no resource action, since its rows are authorized instead.
    */

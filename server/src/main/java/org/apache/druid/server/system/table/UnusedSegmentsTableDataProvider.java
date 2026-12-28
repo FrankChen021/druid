@@ -407,8 +407,7 @@ public class UnusedSegmentsTableDataProvider implements SystemTableDataProvider
    * Whether a string is a non-empty prefix of a canonical UTC timestamp: digits where the timestamp has digits, and its
    * punctuation elsewhere.
    */
-  @VisibleForTesting
-  static boolean isCanonicalTimestampPrefix(final String value)
+  private static boolean isCanonicalTimestampPrefix(final String value)
   {
     if (value.isEmpty() || value.length() > CANONICAL_TIMESTAMP_TEMPLATE.length()) {
       return false;

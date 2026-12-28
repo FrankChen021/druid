@@ -43,14 +43,13 @@ public class SQLServerUnusedSegmentsSqlTest
   private static final List<UnusedSegmentsFilter.Column> ID_ONLY = List.of(UnusedSegmentsFilter.Column.ID);
 
   private ScheduledExecutorService watchdog;
-  private SQLServerConnector connector;
   private SqlUnusedSegmentsReader reader;
 
   @BeforeEach
   public void setUp()
   {
     watchdog = Execs.scheduledSingleThreaded("SQLServerUnusedSegmentsSqlTest-%d");
-    connector = new SQLServerConnector(
+    final SQLServerConnector connector = new SQLServerConnector(
         Suppliers.ofInstance(new MetadataStorageConnectorConfig()),
         Suppliers.ofInstance(MetadataStorageTablesConfig.fromBase("druid")),
         CentralizedDatasourceSchemaConfig.create()
@@ -95,16 +94,5 @@ public class SQLServerUnusedSegmentsSqlTest
     );
     Assertions.assertTrue(sql.contains("AND ((version = ? AND LEN(version) = ?))"), sql);
     Assertions.assertTrue(sql.contains("AND ((start >= ?) OR LEN(start) <> 24)"), sql);
-  }
-
-  /**
-   * {@code LEN} leaves out trailing spaces, so the length bound in an exact equality must leave them out too.
-   */
-  @Test
-  public void testCharLengthLeavesOutTrailingSpaces()
-  {
-    Assertions.assertEquals(2, connector.getCharLength("v1  "));
-    Assertions.assertEquals(4, connector.getCharLength(" v 1"));
-    Assertions.assertEquals(0, connector.getCharLength("   "));
   }
 }

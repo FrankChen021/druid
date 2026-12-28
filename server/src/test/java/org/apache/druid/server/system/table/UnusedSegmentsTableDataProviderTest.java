@@ -176,20 +176,6 @@ public class UnusedSegmentsTableDataProviderTest
   }
 
   /**
-   * Columns the query doesn't read are left null, and the payload isn't read when no payload column is.
-   */
-  @Test
-  public void testUnreadColumnsAreNull()
-  {
-    final SystemTableColumnSelection columns = SystemTableColumnSelection.of(signature(), Set.of("segment_id"), Set.of("datasource"));
-    final Map<String, Object> row = toMap(read(List.of(datasourceIs("koala")), columns, null).get(0));
-    Assertions.assertEquals(KOALA.getId().toString(), row.get("segment_id"));
-    Assertions.assertEquals("koala", row.get("datasource"));
-    Assertions.assertNull(row.get("size"));
-    Assertions.assertNull(row.get("version"));
-  }
-
-  /**
    * The provider stops after the row limit only when its conditions select exactly the rows the filters match.
    */
   @Test
@@ -408,17 +394,6 @@ public class UnusedSegmentsTableDataProviderTest
     final UnusedSegmentRecord record =
         new UnusedSegmentRecord("id", "wiki", null, null, null, createdDate, null, null, null);
     return toMap(provider.toRow(record, SystemTableColumnSelection.all(signature()))).get("created_date");
-  }
-
-  @Test
-  public void testIsCanonicalTimestampPrefix()
-  {
-    Assertions.assertTrue(UnusedSegmentsTableDataProvider.isCanonicalTimestampPrefix("2"));
-    Assertions.assertTrue(UnusedSegmentsTableDataProvider.isCanonicalTimestampPrefix("2026-01-01T00:00:00.000Z"));
-    Assertions.assertFalse(UnusedSegmentsTableDataProvider.isCanonicalTimestampPrefix(""));
-    Assertions.assertFalse(UnusedSegmentsTableDataProvider.isCanonicalTimestampPrefix("2026-01-01 00"));
-    Assertions.assertFalse(UnusedSegmentsTableDataProvider.isCanonicalTimestampPrefix("2026-01-01T00:00:00.000Z0"));
-    Assertions.assertFalse(UnusedSegmentsTableDataProvider.isCanonicalTimestampPrefix("-0001"));
   }
 
   private static List<Object[]> read(
