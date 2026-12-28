@@ -145,7 +145,7 @@ class UnusedSegmentRowWriter
     setNull(UnusedSegmentsTableDescriptor.COL_LAST_COMPACTION_STATE);
     setNull(UnusedSegmentsTableDescriptor.COL_BINARY_VERSION);
     try {
-      readPropertiesFromPayload(record.payload());
+      setPropertiesFromPayload(record.payload());
     }
     catch (IOException e) {
       throw DruidException.forPersona(DruidException.Persona.OPERATOR)
@@ -154,7 +154,7 @@ class UnusedSegmentRowWriter
     }
   }
 
-  private void readPropertiesFromPayload(final byte[] payload) throws IOException
+  private void setPropertiesFromPayload(final byte[] payload) throws IOException
   {
     try (JsonParser parser = jsonMapper.getFactory().createParser(payload)) {
       if (parser.nextToken() != JsonToken.START_OBJECT) {
