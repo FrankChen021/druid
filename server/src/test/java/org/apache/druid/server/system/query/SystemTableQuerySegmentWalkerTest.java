@@ -23,7 +23,9 @@ import org.apache.druid.error.DruidException;
 import org.apache.druid.java.util.common.Intervals;
 import org.apache.druid.java.util.common.guava.Sequences;
 import org.apache.druid.query.Druids;
+import org.apache.druid.query.OrderBy;
 import org.apache.druid.query.Query;
+import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.QueryPlus;
 import org.apache.druid.query.QueryRunner;
@@ -64,7 +66,8 @@ public class SystemTableQuerySegmentWalkerTest
   }
 
   /**
-   * Queries on system tables run locally, under the server's timeout and scatter-gather limits.
+   * Queries on system tables run locally, under the server's timeout and scatter-gather limits, and the table's provider gets the Scan's
+   * row limit.
    */
   @Test
   public void testQueryOnSystemTableRunsLocally()
@@ -81,6 +84,7 @@ public class SystemTableQuerySegmentWalkerTest
                                           .withAccess(SystemTableAccess.ALL_ROWS)
                                   )
                                   .eternityInterval()
+                                  .limit(10)
                                   .build();
 
     final QueryRunner<?> runner = walker.getQueryRunnerForIntervals(query, query.getIntervals());
@@ -90,6 +94,7 @@ public class SystemTableQuerySegmentWalkerTest
         executed.get().context().getMaxScatterGatherBytes()
     );
     Assertions.assertTrue(executed.get().context().has(QueryContextParameters.QUERY_FAIL_TIME));
+    Assertions.assertEquals(10, executed.get().context().get(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT));
     Mockito.verifyNoInteractions(delegate);
   }
 
@@ -156,5 +161,47 @@ public class SystemTableQuerySegmentWalkerTest
     );
     Assertions.assertEquals(DruidException.Category.UNSUPPORTED, e.getCategory());
     Mockito.verifyNoInteractions(delegate, localWalker);
+  }
+
+  /**
+   * The row limit the provider may stop at is the Scan's limit plus its offset, whatever value the caller sent.
+   */
+  @Test
+  public void testRowLimitIsLimitPlusOffset()
+  {
+    final ScanQuery query = Druids.newScanQueryBuilder()
+                                  .dataSource(new SystemTableDataSource("unused_segments"))
+                                  .eternityInterval()
+                                  .limit(10)
+                                  .offset(5)
+                                  .context(QueryContext.ofMap(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT, 1))
+                                  .build();
+    Assertions.assertEquals(
+        15,
+        SystemTableQuerySegmentWalker.withRowLimit(query).context().get(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT)
+    );
+  }
+
+  /**
+   * Without a limit, or when the Scan sorts its rows, the provider must return every row.
+   */
+  @Test
+  public void testNoRowLimitWithoutLimitOrWithOrdering()
+  {
+    final ScanQuery unlimited = Druids.newScanQueryBuilder()
+                                      .dataSource(new SystemTableDataSource("unused_segments"))
+                                      .eternityInterval()
+                                      .context(QueryContext.ofMap(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT, 1))
+                                      .build();
+    Assertions.assertFalse(
+        SystemTableQuerySegmentWalker.withRowLimit(unlimited).context().has(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT)
+    );
+    final ScanQuery sorted = Druids.ScanQueryBuilder.copy(unlimited)
+                                                    .limit(10)
+                                                    .orderBy(List.of(OrderBy.ascending("start")))
+                                                    .build();
+    Assertions.assertFalse(
+        SystemTableQuerySegmentWalker.withRowLimit(sorted).context().has(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT)
+    );
   }
 }

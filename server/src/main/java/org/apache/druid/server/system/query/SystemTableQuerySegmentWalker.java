@@ -23,12 +23,15 @@ import com.google.inject.BindingAnnotation;
 import com.google.inject.Inject;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.query.DataSource;
+import org.apache.druid.query.Druids;
 import org.apache.druid.query.Query;
 import org.apache.druid.query.QueryRunner;
 import org.apache.druid.query.QuerySegmentWalker;
 import org.apache.druid.query.SegmentDescriptor;
 import org.apache.druid.query.SystemTableDataSource;
+import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.planning.ExecutionVertex;
+import org.apache.druid.query.scan.ScanQuery;
 import org.apache.druid.server.LocalQuerySegmentWalker;
 import org.apache.druid.server.SetAndVerifyContextQueryRunner;
 import org.apache.druid.server.initialization.ServerConfig;
@@ -38,6 +41,9 @@ import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * Runs queries on system tables on services whose own walker reads only segments, such as Historicals and the
@@ -95,7 +101,12 @@ public class SystemTableQuerySegmentWalker implements QuerySegmentWalker
     }
     // LocalQuerySegmentWalker doesn't apply the server's timeout and scatter-gather limits, unlike the walkers that
     // read segments, so apply them here.
-    return new SetAndVerifyContextQueryRunner<>(serverConfig, localWalker.getQueryRunnerForIntervals(query, intervals));
+    final QueryRunner<T> localRunner = localWalker.getQueryRunnerForIntervals(query, intervals);
+    return new SetAndVerifyContextQueryRunner<>(
+        serverConfig,
+        (queryPlus, responseContext) ->
+            localRunner.run(queryPlus.withQuery(withProviderRowLimit(queryPlus.getQuery())), responseContext)
+    );
   }
 
   @Override
@@ -107,6 +118,44 @@ public class SystemTableQuerySegmentWalker implements QuerySegmentWalker
                           .build("System tables can't be queried for specific segments");
     }
     return delegate.getQueryRunnerForSegments(query, specs);
+  }
+
+  /**
+   * Returns the query with the row limit its provider may stop at, if it is a Scan directly over a system table.
+   * The limit of any other query doesn't bound the rows it reads, so a value the caller sent is removed.
+   */
+  @SuppressWarnings("unchecked")
+  private static <T> Query<T> withProviderRowLimit(final Query<T> query)
+  {
+    if (query instanceof ScanQuery scanQuery && query.getDataSource() instanceof SystemTableDataSource) {
+      return (Query<T>) withRowLimit(scanQuery);
+    }
+    if (!query.context().has(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT)) {
+      return query;
+    }
+    return query.withOverriddenContext(
+        Collections.singletonMap(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT.getName(), null)
+    );
+  }
+
+  /**
+   * Sets {@link QueryContextParameters#SYSTEM_TABLE_ROW_LIMIT} to the most rows the Scan returns, or removes it when
+   * the Scan has no limit or sorts its rows, overwriting any value the caller sent.
+   * Call this only once the query is authorized: the caller didn't set the parameter, so it must not need permission to
+   * set it where {@code druid.auth.authorizeQueryContextParams} is on.
+   */
+  static ScanQuery withRowLimit(final ScanQuery query)
+  {
+    final Map<String, Object> context = new HashMap<>(query.getContext());
+    context.remove(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT.getName());
+    if (query.isLimited() && query.getOrderBys().isEmpty()) {
+      final long rowLimit = query.getScanRowsLimit() + query.getScanRowsOffset();
+      // A sum that overflows means no useful limit.
+      if (rowLimit > 0 && rowLimit <= Integer.MAX_VALUE) {
+        context.put(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT.getName(), (int) rowLimit);
+      }
+    }
+    return Druids.ScanQueryBuilder.copy(query).context(context).build();
   }
 
   private static boolean readsUnauthorizedSystemTable(final DataSource dataSource)

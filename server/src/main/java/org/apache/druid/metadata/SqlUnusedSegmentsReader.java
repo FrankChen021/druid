@@ -102,7 +102,7 @@ public class SqlUnusedSegmentsReader
   {
     final Handle handle = connector.getDBI().open();
     try {
-      return new RecordIterator(handle, filter, columns, failTimeMillis);
+      return new RecordIterator(this, handle, filter, columns, failTimeMillis);
     }
     catch (Throwable t) {
       try {
@@ -245,7 +245,7 @@ public class SqlUnusedSegmentsReader
     void run() throws SQLException;
   }
 
-  private class RecordIterator implements CloseableIterator<UnusedSegmentRecord>
+  private static class RecordIterator implements CloseableIterator<UnusedSegmentRecord>
   {
     private final Handle handle;
     private final Connection connection;
@@ -286,6 +286,7 @@ public class SqlUnusedSegmentsReader
     private volatile boolean closed;
 
     private RecordIterator(
+        final SqlUnusedSegmentsReader reader,
         final Handle handle,
         final UnusedSegmentsFilter filter,
         final Set<UnusedSegmentsFilter.Column> columns,
@@ -298,7 +299,7 @@ public class SqlUnusedSegmentsReader
       final boolean hasDeadline = hasDeadline(failTimeMillis);
       // Enforce the deadline from here on, so that the watchdog can stop the read while it is still being set up.
       this.watchdogTask = hasDeadline
-                          ? watchdog.schedule(this::timeOut, getRemainingMillis(failTimeMillis), TimeUnit.MILLISECONDS)
+                          ? reader.watchdog.schedule(this::timeOut, getRemainingMillis(failTimeMillis), TimeUnit.MILLISECONDS)
                           : null;
 
       final boolean mariaDb;
@@ -342,17 +343,17 @@ public class SqlUnusedSegmentsReader
             selectHint = StringUtils.format("/*+ MAX_EXECUTION_TIME(%d) */ ", Math.min(remainingMillis, Integer.MAX_VALUE));
           }
         }
-        final String sql = statementPrefix + buildSql(filter, selectedColumns, selectHint);
+        final String sql = statementPrefix + reader.buildSql(filter, selectedColumns, selectHint);
         preparedStatement = connection.prepareStatement(sql, ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY);
         this.statement = preparedStatement;
-        preparedStatement.setFetchSize(connector.getStreamingFetchSize());
+        preparedStatement.setFetchSize(reader.connector.getStreamingFetchSize());
         if (hasDeadline) {
           // A timeout of 0 means none, so round up to at least a second.
           preparedStatement.setQueryTimeout(
               (int) Math.min(Integer.MAX_VALUE, Math.max(1, (getRemainingMillis(failTimeMillis) + 999) / 1000))
           );
         }
-        bindValues(preparedStatement, filter);
+        reader.bindValues(preparedStatement, filter);
         this.resultSet = preparedStatement.executeQuery();
       }
       catch (Throwable e) {

@@ -21,12 +21,8 @@ package org.apache.druid.server.system.query;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.druid.jackson.DefaultObjectMapper;
-import org.apache.druid.query.Druids;
-import org.apache.druid.query.OrderBy;
-import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.QueryUnsupportedException;
 import org.apache.druid.query.SystemTableDataSource;
-import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.scan.ScanQuery;
 import org.apache.druid.server.QueryLifecycle;
 import org.apache.druid.server.QueryLifecycleFactory;
@@ -48,7 +44,6 @@ import javax.ws.rs.core.Response;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.util.List;
 
 public class SystemTableQueryResourceTest
 {
@@ -130,7 +125,10 @@ public class SystemTableQueryResourceTest
 
     Mockito.verify(queryLifecycle).initialize(
         ArgumentMatchers.argThat(
-            query -> query instanceof ScanQuery && query.getDataSource() instanceof SystemTableDataSource
+            query -> query instanceof ScanQuery
+                     && query.getDataSource() instanceof SystemTableDataSource
+                     // Every key here needs permission where query context parameters are authorized.
+                     && query.getContext().isEmpty()
         )
     );
   }
@@ -164,49 +162,8 @@ public class SystemTableQueryResourceTest
            + "\"queryType\":\"scan\","
            + "\"dataSource\":{\"type\":\"systemTable\",\"table\":\"server_properties\"},"
            + "\"intervals\":[\"" + INTERVAL + "\"],"
+           + "\"limit\":10,"
            + "\"context\":{" + context + "}"
            + "}";
-  }
-
-  /**
-   * The row limit the provider may stop at is the Scan's limit plus its offset, whatever value the caller sent.
-   */
-  @Test
-  public void testRowLimitIsLimitPlusOffset()
-  {
-    final ScanQuery query = Druids.newScanQueryBuilder()
-                                  .dataSource(new SystemTableDataSource("unused_segments"))
-                                  .eternityInterval()
-                                  .limit(10)
-                                  .offset(5)
-                                  .context(QueryContext.ofMap(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT, 1))
-                                  .build();
-    Assertions.assertEquals(
-        15,
-        SystemTableQueryResource.withRowLimit(query).context().get(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT)
-    );
-  }
-
-  /**
-   * Without a limit, or when the Scan sorts its rows, the provider must return every row.
-   */
-  @Test
-  public void testNoRowLimitWithoutLimitOrWithOrdering()
-  {
-    final ScanQuery unlimited = Druids.newScanQueryBuilder()
-                                      .dataSource(new SystemTableDataSource("unused_segments"))
-                                      .eternityInterval()
-                                      .context(QueryContext.ofMap(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT, 1))
-                                      .build();
-    Assertions.assertFalse(
-        SystemTableQueryResource.withRowLimit(unlimited).context().has(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT)
-    );
-    final ScanQuery sorted = Druids.ScanQueryBuilder.copy(unlimited)
-                                                    .limit(10)
-                                                    .orderBy(List.of(OrderBy.ascending("start")))
-                                                    .build();
-    Assertions.assertFalse(
-        SystemTableQueryResource.withRowLimit(sorted).context().has(QueryContextParameters.SYSTEM_TABLE_ROW_LIMIT)
-    );
   }
 }
