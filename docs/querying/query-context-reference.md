@@ -571,6 +571,17 @@ The following parameters apply to SQL queries only. For how to set them, see [SQ
 |**Engine**|Native, MSQ, Dart|
 |**Since**|0.22.0|
 
+### `enableJoinRightFilterPushDown`
+
+| | |
+|---|---|
+|**Description**|If `true`, the SQL planner moves filters on the right input of a broadcast join into that input, when the input runs as a subquery anyway. This reduces the rows that the subquery returns. Filters on inputs that Druid can join directly, such as lookups, stay above the join.|
+|**Type**|Boolean|
+|**Default**|`true`|
+|**Query**|SQL|
+|**Engine**|Native, MSQ, Dart|
+|**Since**|41.0.0|
+
 ### `enableTimeBoundaryPlanning`
 
 | | |

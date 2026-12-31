@@ -432,10 +432,13 @@ and how to detect it.
 For example, since lookup keys are always strings, the condition `druid.d JOIN lookup.l ON d.field = l.field` will
 perform best if `d.field` is a string.
 4. The join operator must evaluate the condition for each row. 
-5. Currently, Druid does not support pushing down predicates (condition and filter) past a Join (i.e. into
-Join's children). Druid only supports pushing predicates into the join if they originated from
-above the join. Hence, the location of predicates and filters in your Druid SQL is very important.
-Also, as a result of this, comma joins should be avoided.
+5. Druid SQL moves a filter on the right-hand side of a join into that side when it runs as a subquery, which reduces the
+rows the subquery returns.
+Filters on lookups and other datasources that Druid joins directly stay above the join.
+Filters on the left-hand side also stay above the join, and Druid applies them while it reads that side.
+To turn this off, set [`enableJoinRightFilterPushDown`](query-context-reference.md#enablejoinrightfilterpushdown) to
+`false`.
+6. Comma joins should be avoided, since Druid may run them as a cartesian product followed by a filter.
 
 #### Limitations for joins
 

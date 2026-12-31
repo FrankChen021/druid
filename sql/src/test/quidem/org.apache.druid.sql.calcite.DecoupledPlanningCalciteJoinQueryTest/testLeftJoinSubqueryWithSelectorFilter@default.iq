@@ -25,18 +25,18 @@ WHERE l1.k = 'abc'
 LogicalJoin(condition=[=($0, $1)], joinType=[inner])
   LogicalProject(dim1=[$1])
     LogicalTableScan(table=[[druid, foo]])
-  LogicalFilter(condition=[=($0, 'abc')])
-    LogicalAggregate(group=[{0}])
-      LogicalProject(k=[||($0, '')])
+  LogicalAggregate(group=[{0}])
+    LogicalProject(k=[||($0, '')])
+      LogicalFilter(condition=[=(||($0, ''), 'abc')])
         LogicalTableScan(table=[[lookup, lookyloo]])
 
 !logicalPlan
 DruidJoin(condition=[=($0, $1)], joinType=[inner])
   DruidProject(dim1=[$1], druid=[logical])
     DruidTableScan(table=[[druid, foo]], druid=[logical])
-  DruidFilter(condition=[=($0, 'abc')])
-    DruidAggregate(group=[{0}], druid=[logical])
-      DruidProject(k=[||($0, '')], druid=[logical])
+  DruidAggregate(group=[{0}], druid=[logical])
+    DruidProject(k=[||($0, '')], druid=[logical])
+      DruidFilter(condition=[=(||($0, ''), 'abc')])
         DruidTableScan(table=[[lookup, lookyloo]], druid=[logical])
 
 !druidPlan
@@ -66,6 +66,12 @@ DruidJoin(condition=[=($0, $1)], joinType=[inner])
           "expression" : "concat(\"k\",'')",
           "outputType" : "STRING"
         } ],
+        "filter" : {
+          "type" : "equals",
+          "column" : "v0",
+          "matchValueType" : "STRING",
+          "matchValue" : "abc"
+        },
         "granularity" : {
           "type" : "all"
         },
@@ -75,16 +81,6 @@ DruidJoin(condition=[=($0, $1)], joinType=[inner])
           "outputName" : "d0",
           "outputType" : "STRING"
         } ],
-        "having" : {
-          "type" : "filter",
-          "filter" : {
-            "type" : "equals",
-            "column" : "d0",
-            "matchValueType" : "STRING",
-            "matchValue" : "abc"
-          },
-          "finalize" : true
-        },
         "limitSpec" : {
           "type" : "NoopLimitSpec"
         }
