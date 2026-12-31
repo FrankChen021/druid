@@ -24,6 +24,7 @@ import org.apache.calcite.plan.Contexts;
 import org.apache.calcite.plan.RelOptLattice;
 import org.apache.calcite.plan.RelOptMaterialization;
 import org.apache.calcite.plan.RelOptPlanner;
+import org.apache.calcite.plan.RelOptRule;
 import org.apache.calcite.plan.RelOptUtil;
 import org.apache.calcite.plan.RelTraitSet;
 import org.apache.calcite.rel.RelFieldCollation;
@@ -36,6 +37,7 @@ import org.apache.calcite.rel.core.Project;
 import org.apache.calcite.rel.core.Sort;
 import org.apache.calcite.rel.core.TableScan;
 import org.apache.calcite.rel.core.Union;
+import org.apache.calcite.rel.rules.FilterMergeRule;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.rex.RexNode;
@@ -98,7 +100,7 @@ public class JoinLeftInputPullUpProgram implements Program
    * Combines filters without simplifying them.
    * If two filters contradict each other, Calcite would replace them by an empty table, and the rules that run after this program can't convert it.
    */
-  public static final RelBuilderFactory REL_BUILDER =
+  private static final RelBuilderFactory REL_BUILDER =
       RelBuilder.proto(Contexts.of(RelBuilder.Config.DEFAULT.withSimplify(false)));
 
   private final PlannerContext plannerContext;
@@ -106,6 +108,26 @@ public class JoinLeftInputPullUpProgram implements Program
   public JoinLeftInputPullUpProgram(final PlannerContext plannerContext)
   {
     this.plannerContext = plannerContext;
+  }
+
+  /**
+   * Creates the rule that merges the filters that this program moved above a join with the filters that were already there.
+   * <p>
+   * Filters above a RIGHT or FULL join stay in separate queries. The native engine checks filters on left columns before the join,
+   * so the rows without a match skip all such filters of the query that reads the join. Only the next query checks these rows, too.
+   */
+  public RelOptRule filterMergeRule()
+  {
+    return FilterMergeRule.Config.DEFAULT
+        .withRelBuilderFactory(REL_BUILDER)
+        .withOperandSupplier(
+            upper -> upper.operand(Filter.class).oneInput(
+                lower -> lower.operand(Filter.class)
+                              .predicate(filter -> !readsRightOrFullJoin(filter.getInput().stripped()))
+                              .anyInputs()
+            )
+        )
+        .toRule();
   }
 
   @Override
@@ -216,7 +238,7 @@ public class JoinLeftInputPullUpProgram implements Program
     }
 
     if (!needsSubquery(source, !filters.isEmpty(), hasComputedFields)
-        || readsJoin(source, Set.of(JoinRelType.RIGHT, JoinRelType.FULL))
+        || readsRightOrFullJoin(source)
         || readsUnnest(source)) {
       return join;
     }
@@ -288,13 +310,19 @@ public class JoinLeftInputPullUpProgram implements Program
            || (!(rel instanceof Aggregate) && !rel.getInputs().isEmpty() && readsUnnest(rel.getInput(0)));
   }
 
+  private boolean readsRightOrFullJoin(final RelNode rel)
+  {
+    return readsJoin(rel, Set.of(JoinRelType.RIGHT, JoinRelType.FULL));
+  }
+
   /**
    * Whether the datasource that a rel stands for contains a join of one of these types, outside of its subqueries.
    */
   private boolean readsJoin(final RelNode rel, final Set<JoinRelType> joinTypes)
   {
     return isPartOfDataSource(rel)
-           && ((rel instanceof Join join && joinTypes.contains(join.getJoinType())) || readsJoin(rel.getInput(0), joinTypes));
+           && ((rel instanceof Join join && joinTypes.contains(join.getJoinType()))
+               || readsJoin(rel.getInput(0).stripped(), joinTypes));
   }
 
   /**

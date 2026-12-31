@@ -251,6 +251,32 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
   }
 
   /**
+   * The native engine checks the filter of the subquery before the RIGHT join, so the join returns too many rows without a match.
+   * The upper filter doesn't let them through, but only if it isn't a part of the same query.
+   */
+  @Test
+  public void testFiltersOverRightJoin()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT a.dim1, a.k, m.v
+                FROM (
+                  SELECT
+                    f.dim1,
+                    l.k
+                  FROM foo f
+                  RIGHT JOIN lookup.lookyloo l ON f.dim2 = l.k
+                  WHERE ABS(f.m1) > 1
+                ) a
+                LEFT JOIN lookup.lookyloo m ON a.k = m.k
+                WHERE a.dim1 <> 'def'"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{"1", "a", "xa"}))
+        .run();
+  }
+
+  /**
    * If the UNNEST reads the INNER join without a subquery, the join drops the columns of numfoo, because the query itself doesn't read them.
    */
   @Test
