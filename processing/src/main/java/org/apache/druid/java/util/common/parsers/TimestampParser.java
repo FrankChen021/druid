@@ -49,6 +49,11 @@ public class TimestampParser
         for (int i = 0; i < input.length(); i++) {
           if (input.charAt(i) < '0' || input.charAt(i) > '9') {
             input = ParserUtils.stripQuotes(input);
+            final long millis = FastIsoTimestampParser.tryParse(input, true, DateTimeZone.UTC);
+            if (millis != FastIsoTimestampParser.NOT_PARSED) {
+              return DateTimes.utc(millis);
+            }
+
             int lastIndex = input.lastIndexOf(' ');
             DateTimeZone timeZone = DateTimeZone.UTC;
             if (lastIndex > 0) {
@@ -68,7 +73,9 @@ public class TimestampParser
     } else if ("iso".equalsIgnoreCase(format)) {
       return input -> {
         Preconditions.checkArgument(!Strings.isNullOrEmpty(input), "null timestamp");
-        return DateTimes.of(ParserUtils.stripQuotes(input));
+        final String timestamp = ParserUtils.stripQuotes(input);
+        final long millis = FastIsoTimestampParser.tryParse(timestamp, false, DateTimeZone.UTC);
+        return millis == FastIsoTimestampParser.NOT_PARSED ? DateTimes.of(timestamp) : DateTimes.utc(millis);
       };
     } else if ("posix".equalsIgnoreCase(format)
                || "millis".equalsIgnoreCase(format)

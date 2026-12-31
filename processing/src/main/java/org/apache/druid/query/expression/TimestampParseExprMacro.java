@@ -20,6 +20,7 @@
 package org.apache.druid.query.expression;
 
 import org.apache.druid.java.util.common.DateTimes;
+import org.apache.druid.java.util.common.parsers.FastIsoTimestampParser;
 import org.apache.druid.math.expr.Expr;
 import org.apache.druid.math.expr.ExprEval;
 import org.apache.druid.math.expr.ExprMacroTable;
@@ -79,6 +80,13 @@ public class TimestampParseExprMacro implements ExprMacroTable.ExprMacro
         final String value = arg.eval(bindings).asString();
         if (value == null) {
           return ExprEval.ofLong(null);
+        }
+
+        if (formatString == null) {
+          final long millis = FastIsoTimestampParser.tryParse(value, true, timeZone);
+          if (millis != FastIsoTimestampParser.NOT_PARSED) {
+            return ExprEval.of(millis);
+          }
         }
 
         try {
