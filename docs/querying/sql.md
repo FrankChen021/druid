@@ -295,7 +295,8 @@ grouping expressions or aggregated values. It can only be used together with GRO
 The ORDER BY clause refers to columns that are present after execution of GROUP BY. It can be used to order the results
 based on either grouping expressions or aggregated values. ORDER BY can refer to an expression or a select clause
 ordinal position (like `ORDER BY 2` to order by the second selected column). For non-aggregation queries, ORDER BY
-can only order by the `__time` column. For aggregation queries, ORDER BY can order by any column.
+can only order by the `__time` column, unless the rows come from a `VALUES` list. For aggregation queries, ORDER BY can
+order by any column.
 
 ## LIMIT
 
