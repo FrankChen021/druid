@@ -578,7 +578,7 @@ public class CalciteWindowOrderQueryTest extends BaseCalciteQueryTest
   }
 
   /**
-   * MSQ tasks can use four workers for this query, Dart computes four partitions on a single worker.
+   * MSQ tasks can use four workers for this query. The other engines ignore that.
    */
   private void assertRowsWithSeveralWorkers(final String sql, final Object[]... expectedRows)
   {
@@ -588,7 +588,6 @@ public class CalciteWindowOrderQueryTest extends BaseCalciteQueryTest
             QueryContext.builder()
                         .putAll(QUERY_CONTEXT_DEFAULT)
                         .put(QueryContextParameters.MAX_NUM_TASKS, 5)
-                        .put(QueryContextParameters.TARGET_PARTITIONS_PER_WORKER, 4)
                         .toMap()
         )
         .sql(sql)
