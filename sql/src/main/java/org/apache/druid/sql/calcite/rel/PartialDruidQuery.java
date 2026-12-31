@@ -596,12 +596,14 @@ public class PartialDruidQuery
   }
 
   /**
-   * Returns the order of the rows that this query returns, as far as it is known. Filters don't change it.
+   * Returns the order of the rows that this query returns, as far as it is known.
    *
    * The traits can claim another order that the rows don't have:
    * <ul>
    * <li>Calcite assumes that a window function keeps the order of its input.
    * But Druid sorts the rows again if the window function needs another order, and MSQ shuffles them.</li>
+   * <li>Calcite assumes that filters and projections keep the order of a subquery.
+   * But in MSQ, several workers can process its rows at the same time, so they return them in any order.</li>
    * <li>Calcite assumes that the result of a CAST or FLOOR is sorted if its operand is any of the sort keys.
    * But that's only true for the first sort key.</li>
    * <li>Druid doesn't always sort by grouping keys when grouping, see {@link #isSortedByGroupingKeys}.</li>
@@ -620,7 +622,9 @@ public class PartialDruidQuery
     } else if (aggregate != null) {
       return isSortedByGroupingKeys(plannerContext) ? computeGroupingCollation() : RelCollations.EMPTY;
     } else {
-      return projectCollation(inputCollation, selectProject);
+      return plannerContext.featureAvailable(EngineFeature.WINDOW_KEEPS_ORDER)
+             ? projectCollation(inputCollation, selectProject)
+             : RelCollations.EMPTY;
     }
   }
 

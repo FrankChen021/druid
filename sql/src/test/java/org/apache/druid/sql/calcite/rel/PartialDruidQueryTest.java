@@ -265,6 +265,16 @@ public class PartialDruidQueryTest extends InitializedNullHandlingTest
   }
 
   @Test
+  public void test_computeInputCollation_filterOfSubquery()
+  {
+    final PartialDruidQuery query = outerQuery(sorted(asc(C), desc(B)));
+    // In MSQ, a single worker returns the sorted rows.
+    Assertions.assertEquals(RelCollations.of(asc(C), desc(B)), query.computeInputCollation(plannerContext(false)));
+    // But several workers can filter them.
+    assertInputOrder(outerQuery(query.withWhereFilter(filter(query))), asc(C), desc(B));
+  }
+
+  @Test
   public void test_computeInputCollation_castOfSortKey()
   {
     final PartialDruidQuery query = sorted(asc(B), desc(A));

@@ -23,9 +23,11 @@ import com.google.common.collect.ImmutableList;
 import org.apache.druid.query.OperatorFactoryBuilders;
 import org.apache.druid.query.Order;
 import org.apache.druid.query.Query;
+import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.WindowOperatorQueryBuilder;
 import org.apache.druid.query.aggregation.DoubleSumAggregatorFactory;
+import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.operator.ColumnWithDirection;
 import org.apache.druid.query.operator.window.WindowFrame;
 import org.apache.druid.query.operator.window.ranking.WindowRowNumberProcessor;
@@ -412,6 +414,50 @@ public class CalciteWindowOrderQueryTest extends BaseCalciteQueryTest
   }
 
   /**
+   * MSQ can compute the partitions of a window function in parallel, so the rows need a sort after it.
+   */
+  @Test
+  public void testWindowFunctionWithParallelPartitions()
+  {
+    assertRowsWithSeveralWorkers(
+        """
+            SELECT dim1, m1, COUNT(*) OVER (PARTITION BY dim1) AS c
+            FROM foo
+            GROUP BY dim1, m1
+            ORDER BY dim1
+            """,
+        new Object[]{"", 1.0f, 1L},
+        new Object[]{"1", 4.0f, 1L},
+        new Object[]{"10.1", 2.0f, 1L},
+        new Object[]{"2", 3.0f, 1L},
+        new Object[]{"abc", 6.0f, 1L},
+        new Object[]{"def", 5.0f, 1L}
+    );
+  }
+
+  /**
+   * In MSQ, several workers can filter the rows of the subquery, so the window function has to sort them again.
+   */
+  @Test
+  public void testWindowFunctionAboveFilterOfSubquery()
+  {
+    assertRowsWithSeveralWorkers(
+        """
+            SELECT dim1, m1, SUM(m1) OVER (ORDER BY m1 ROWS UNBOUNDED PRECEDING) AS total
+            FROM (SELECT dim1, m1 FROM foo GROUP BY dim1, m1 ORDER BY m1 LIMIT 10)
+            WHERE dim1 <> 'a'
+            ORDER BY m1
+            """,
+        new Object[]{"", 1.0f, 1.0},
+        new Object[]{"10.1", 2.0f, 3.0},
+        new Object[]{"2", 3.0f, 6.0},
+        new Object[]{"1", 4.0f, 10.0},
+        new Object[]{"def", 5.0f, 15.0},
+        new Object[]{"abc", 6.0f, 21.0}
+    );
+  }
+
+  /**
    * The window function has sorted the rows already, so the native engine doesn't sort them again.
    */
   @Test
@@ -526,6 +572,25 @@ public class CalciteWindowOrderQueryTest extends BaseCalciteQueryTest
   {
     testBuilder()
         .skipVectorize(true)
+        .sql(sql)
+        .expectedResults(ImmutableList.copyOf(expectedRows))
+        .run();
+  }
+
+  /**
+   * MSQ tasks can use four workers for this query, Dart computes four partitions on a single worker.
+   */
+  private void assertRowsWithSeveralWorkers(final String sql, final Object[]... expectedRows)
+  {
+    testBuilder()
+        .skipVectorize(true)
+        .queryContext(
+            QueryContext.builder()
+                        .putAll(QUERY_CONTEXT_DEFAULT)
+                        .put(QueryContextParameters.MAX_NUM_TASKS, 5)
+                        .put(QueryContextParameters.TARGET_PARTITIONS_PER_WORKER, 4)
+                        .toMap()
+        )
         .sql(sql)
         .expectedResults(ImmutableList.copyOf(expectedRows))
         .run();
