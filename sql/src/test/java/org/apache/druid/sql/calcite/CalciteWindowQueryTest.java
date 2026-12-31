@@ -284,6 +284,28 @@ public class CalciteWindowQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
+  /**
+   * Calcite takes this list for sorted because it sorts NULL last, but Druid sorts NULL first.
+   */
+  @Test
+  public void testWindowOverValuesWithNullAtEnd()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT x, ROW_NUMBER() OVER (ORDER BY x)
+                FROM (VALUES ('a'), ('b'), (NULL)) t(x)"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, 1L},
+                new Object[]{"a", 2L},
+                new Object[]{"b", 3L}
+            )
+        )
+        .run();
+  }
+
   @Test
   public void testFailure_partitionByMVD()
   {

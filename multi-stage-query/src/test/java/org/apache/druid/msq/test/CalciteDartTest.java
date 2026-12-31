@@ -160,6 +160,29 @@ public class CalciteDartTest extends BaseCalciteQueryTest
         .run();
   }
 
+  /**
+   * Java sorts the first character before the second one, because it compares UTF-16 code units.
+   * But Druid compares code points here, so the list isn't sorted yet.
+   */
+  @Test
+  public void testOrderValuesByCodePoints()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT x
+                FROM (VALUES (U&'\\D83D\\DE00'), (U&'\\FFFD')) t(x)
+                ORDER BY x"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"\uFFFD"},
+                new Object[]{"\uD83D\uDE00"}
+            )
+        )
+        .run();
+  }
+
   @Test
   public void testCount()
   {
