@@ -112,6 +112,7 @@ public class Filtration
         ImmutableList.of(
             CombineAndSimplifyBounds.instance(),
             MoveTimeFiltersToIntervals.instance(),
+            ExcludeNullFromUpperBounds.create(rowSignature),
             ConvertBoundsToSelectors.create(rowSignature),
             ConvertSelectorsToIns.create(rowSignature),
             RemoveRedundantIsTrue.instance(),
@@ -136,6 +137,7 @@ public class Filtration
         this,
         ImmutableList.of(
             CombineAndSimplifyBounds.instance(),
+            ExcludeNullFromUpperBounds.create(rowSignature),
             ConvertBoundsToSelectors.create(rowSignature),
             ConvertSelectorsToIns.create(rowSignature),
             RemoveRedundantIsTrue.instance()

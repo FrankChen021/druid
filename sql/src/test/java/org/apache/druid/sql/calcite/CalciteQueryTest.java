@@ -94,13 +94,16 @@ import org.apache.druid.query.dimension.ExtractionDimensionSpec;
 import org.apache.druid.query.expression.TestExprMacroTable;
 import org.apache.druid.query.extraction.RegexDimExtractionFn;
 import org.apache.druid.query.extraction.SubstringDimExtractionFn;
+import org.apache.druid.query.filter.BoundDimFilter;
 import org.apache.druid.query.filter.DimFilter;
 import org.apache.druid.query.filter.EqualityFilter;
+import org.apache.druid.query.filter.IsFalseDimFilter;
 import org.apache.druid.query.filter.LikeDimFilter;
 import org.apache.druid.query.filter.NotDimFilter;
 import org.apache.druid.query.filter.NullFilter;
 import org.apache.druid.query.filter.RangeFilter;
 import org.apache.druid.query.filter.RegexDimFilter;
+import org.apache.druid.query.filter.SelectorDimFilter;
 import org.apache.druid.query.groupby.GroupByQuery;
 import org.apache.druid.query.groupby.orderby.DefaultLimitSpec;
 import org.apache.druid.query.groupby.orderby.NoopLimitSpec;
@@ -151,6 +154,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+
+import javax.annotation.Nullable;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -7078,6 +7083,120 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
             new Object[]{1L}
         )
     );
+  }
+
+  @Test
+  public void testUpperBoundOnStringWithLegacyFilters()
+  {
+    final Map<String, Object> queryContext = QueryContexts.override(
+        QUERY_CONTEXT_DEFAULT,
+        QueryContextParameters.SQL_USE_BOUND_AND_SELECTORS,
+        true
+    );
+    testQuery(
+        """
+            SELECT dim2, COUNT(*)
+            FROM foo
+            WHERE dim2 < 'b'
+            GROUP BY dim2""",
+        queryContext,
+        ImmutableList.of(
+            GroupByQuery.builder()
+                        .setDataSource(CalciteTests.DATASOURCE1)
+                        .setInterval(querySegmentSpec(Filtration.eternity()))
+                        .setGranularity(Granularities.ALL)
+                        .setDimensions(dimensions(new DefaultDimensionSpec("dim2", "d0")))
+                        .setDimFilter(legacyRange("dim2", "", "b"))
+                        .setAggregatorSpecs(aggregators(new CountAggregatorFactory("a0")))
+                        .setContext(queryContext)
+                        .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"", 1L},
+            new Object[]{"a", 2L},
+            new Object[]{"abc", 1L}
+        )
+    );
+  }
+
+  @Test
+  public void testUpperBoundsInFilterClausesWithLegacyFilters()
+  {
+    cannotVectorizeUnlessFallback();
+    final Map<String, Object> queryContext = QueryContexts.override(
+        QUERY_CONTEXT_DEFAULT,
+        QueryContextParameters.SQL_USE_BOUND_AND_SELECTORS,
+        true
+    );
+    // Only filters that must not match null get '' as the lower bound.
+    testQuery(
+        """
+            SELECT
+              COUNT(*) FILTER (WHERE dim2 < 'b'),
+              COUNT(*) FILTER (WHERE (dim2 < 'b') IS NOT TRUE),
+              COUNT(*) FILTER (WHERE (dim2 < 'b') IS NOT FALSE),
+              COUNT(*) FILTER (WHERE dim2 < 'b' OR dim2 IS NULL),
+              COUNT(*) FILTER (WHERE dim2 >= 'a' AND dim2 < 'b'),
+              COUNT(*) FILTER (WHERE UPPER(dim2) < 'B'),
+              COUNT(*) FILTER (WHERE dim3 < 'b'),
+              COUNT(*) FILTER (WHERE l1 < 3)
+            FROM numfoo""",
+        queryContext,
+        ImmutableList.of(
+            Druids.newTimeseriesQueryBuilder()
+                  .dataSource(CalciteTests.DATASOURCE3)
+                  .intervals(querySegmentSpec(Filtration.eternity()))
+                  .granularity(Granularities.ALL)
+                  .virtualColumns(expressionVirtualColumn("v0", "upper(\"dim2\")", ColumnType.STRING))
+                  .aggregators(aggregators(
+                      new FilteredAggregatorFactory(
+                          new CountAggregatorFactory("a0"),
+                          legacyRange("dim2", "", "b")
+                      ),
+                      new FilteredAggregatorFactory(
+                          new CountAggregatorFactory("a1"),
+                          not(istrue(legacyRange("dim2", "", "b")))
+                      ),
+                      new FilteredAggregatorFactory(
+                          new CountAggregatorFactory("a2"),
+                          not(new IsFalseDimFilter(legacyRange("dim2", null, "b")))
+                      ),
+                      new FilteredAggregatorFactory(
+                          new CountAggregatorFactory("a3"),
+                          or(new SelectorDimFilter("dim2", null, null), legacyRange("dim2", null, "b"))
+                      ),
+                      new FilteredAggregatorFactory(
+                          new CountAggregatorFactory("a4"),
+                          legacyRange("dim2", "a", "b")
+                      ),
+                      new FilteredAggregatorFactory(
+                          new CountAggregatorFactory("a5"),
+                          legacyRange("v0", "", "B")
+                      ),
+                      new FilteredAggregatorFactory(
+                          new CountAggregatorFactory("a6"),
+                          legacyRange("dim3", "", "b")
+                      ),
+                      new FilteredAggregatorFactory(
+                          new CountAggregatorFactory("a7"),
+                          new BoundDimFilter("l1", null, "3", false, true, null, null, StringComparators.NUMERIC)
+                      )
+                  ))
+                  .context(queryContext)
+                  .build()
+        ),
+        ImmutableList.of(
+            new Object[]{4L, 2L, 6L, 6L, 3L, 4L, 2L, 1L}
+        )
+    );
+  }
+
+  /**
+   * The bound filter for {@code lower <= column < upper} on strings.
+   */
+  private static DimFilter legacyRange(final String column, @Nullable final String lower, final String upper)
+  {
+    return new BoundDimFilter(column, lower, upper, false, true, null, null, StringComparators.LEXICOGRAPHIC);
   }
 
   @Test

@@ -3829,6 +3829,31 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
+  @Test
+  public void testNestedJoinWithLegacyFilters_withLeftDirectAccess()
+  {
+    skipVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT COUNT(*)
+                FROM (
+                  SELECT *
+                  FROM foo
+                  WHERE dim2 < 'b'
+                ) t1
+                INNER JOIN foo t2 ON t1.dim1 = t2.dim1
+                INNER JOIN foo t3 ON t1.dim1 = t3.dim1"""
+        )
+        .queryContext(withLeftDirectAccessEnabled(QueryContexts.override(
+            QUERY_CONTEXT_DEFAULT,
+            QueryContextParameters.SQL_USE_BOUND_AND_SELECTORS,
+            true
+        )))
+        .expectedResults(ImmutableList.of(new Object[]{4L}))
+        .run();
+  }
+
   // This query is expected to fail as we do not support join with constant in the on condition
   // (see issue https://github.com/apache/druid/issues/9942 for more information)
   // TODO: Remove expected Exception when https://github.com/apache/druid/issues/9942 is fixed

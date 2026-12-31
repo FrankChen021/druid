@@ -52,6 +52,9 @@ import org.apache.druid.segment.join.JoinConditionAnalysis;
 import org.apache.druid.segment.join.JoinType;
 import org.apache.druid.sql.calcite.expression.DruidExpression;
 import org.apache.druid.sql.calcite.expression.Expressions;
+import org.apache.druid.sql.calcite.filtration.CombineAndSimplifyBounds;
+import org.apache.druid.sql.calcite.filtration.ExcludeNullFromUpperBounds;
+import org.apache.druid.sql.calcite.filtration.Filtration;
 import org.apache.druid.sql.calcite.planner.Calcites;
 import org.apache.druid.sql.calcite.planner.PlannerConfig;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
@@ -512,8 +515,16 @@ public class DruidJoinQueryRel extends DruidRel<DruidJoinQueryRel>
     );
     if (dimFilter == null) {
       throw new CannotBuildQueryException(filter, condition);
-    } else {
+    }
+
+    // Only the left filter of the outermost join is optimized later on, so keep null out of upper bounds here.
+    // Combine the bounds first, as Filtration#optimize does, since NOT BETWEEN can't be recognized afterwards.
+    // All other filters stay as they are.
+    final Filtration filtration = Filtration.create(dimFilter);
+    final ExcludeNullFromUpperBounds excludeNull = ExcludeNullFromUpperBounds.create(rowSignature);
+    if (excludeNull.apply(filtration).equals(filtration)) {
       return dimFilter;
     }
+    return excludeNull.apply(CombineAndSimplifyBounds.instance().apply(filtration)).getDimFilter();
   }
 }
