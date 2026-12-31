@@ -331,6 +331,149 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
   }
 
   /**
+   * A GROUP BY that reads the column dim1 itself ignores the cast. It returns NULL for '10.1', but the cast returns 10.
+   */
+  @Test
+  public void testGroupByCastOfLeftTable()
+  {
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT a.x, COUNT(*)
+                FROM (
+                  SELECT
+                    dim2,
+                    CAST(dim1 AS BIGINT) AS x
+                  FROM foo
+                  WHERE m1 > 1
+                ) a
+                LEFT JOIN lookup.lookyloo l ON a.dim2 = l.k
+                GROUP BY a.x"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, 2L},
+                new Object[]{1L, 1L},
+                new Object[]{2L, 1L},
+                new Object[]{10L, 1L}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * Table a has the values 1, 1 and 0. Without the cast, they would be 1.0, 1.7 and 0.0.
+   */
+  @Test
+  public void testAggregationsOfCastOfLeftTable()
+  {
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  COUNT(DISTINCT a.x),
+                  AVG(a.x),
+                  COUNT(*) FILTER (WHERE a.x = 1)
+                FROM (
+                  SELECT
+                    dim2,
+                    CAST(dbl1 AS BIGINT) AS x
+                  FROM numfoo
+                  WHERE m1 < 4
+                ) a
+                LEFT JOIN lookup.lookyloo l ON a.dim2 = l.k"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{2L, 2 / 3.0, 2L}))
+        .run();
+  }
+
+  /**
+   * A filter that reads the column dim1 itself doesn't find '10.1'.
+   */
+  @Test
+  public void testFilterOnCastOfLeftTableAndLookup()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT a.dim1, a.x, l.v
+                FROM (
+                  SELECT
+                    dim1,
+                    dim2,
+                    CAST(dim1 AS BIGINT) AS x
+                  FROM foo
+                  WHERE m1 > 1
+                ) a
+                LEFT JOIN lookup.lookyloo l ON a.dim2 = l.k
+                WHERE a.x = 10 OR l.v = 'xabc'"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"10.1", 10L, null},
+                new Object[]{"def", null, "xabc"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The cast of 1.0 returns the string '1.0'. A filter that reads the column dbl1 itself finds this row, because the numbers 1.0 and 1 are equal.
+   */
+  @Test
+  public void testFilterOnCastToStringOfLeftTableAndLookup()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT a.x, l.v
+                FROM (
+                  SELECT
+                    dim2,
+                    CAST(dbl1 AS VARCHAR) AS x
+                  FROM numfoo
+                  WHERE m1 < 6
+                ) a
+                LEFT JOIN lookup.lookyloo l ON a.dim2 = l.k
+                WHERE a.x = '1' OR l.v = 'xabc'"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{null, "xabc"}))
+        .run();
+  }
+
+  /**
+   * Both casts together return to the type of the column dim1. A query that reads dim1 itself returns '10.1' instead of '10', and 'def' instead of NULL.
+   */
+  @Test
+  public void testCastOfCastOfLeftTable()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT CAST(a.x AS VARCHAR), l.v
+                FROM (
+                  SELECT
+                    dim2,
+                    CAST(dim1 AS BIGINT) AS x
+                  FROM foo
+                  WHERE m1 > 1 AND m1 < 6
+                ) a
+                LEFT JOIN lookup.lookyloo l ON a.dim2 = l.k"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"10", null},
+                new Object[]{"2", null},
+                new Object[]{"1", "xa"},
+                new Object[]{null, "xabc"}
+            )
+        )
+        .run();
+  }
+
+  /**
    * If the UNNEST reads the INNER join without a subquery, the join drops the columns of numfoo, because the query itself doesn't read them.
    */
   @Test

@@ -472,6 +472,151 @@ public class JoinLeftInputPullUpProgramTest
     assertUnchanged();
   }
 
+  /**
+   * If the GROUP BY could read the column s, it would ignore the cast.
+   */
+  @Test
+  public void test_groupByCast()
+  {
+    scan("a").project(builder.field("s"), number("s"));
+    scan("b");
+    join(JoinRelType.INNER);
+    builder.aggregate(builder.groupKey("n"));
+    assertUnchanged();
+  }
+
+  @Test
+  public void test_aggregationWithFilterOnCast()
+  {
+    scan("a").project(builder.field("s"), number("s"));
+    scan("b");
+    join(JoinRelType.INNER);
+    builder.aggregate(builder.groupKey("s"), builder.count(false, "c").filter(isPositive("n")));
+    assertUnchanged();
+  }
+
+  @Test
+  public void test_filterOnCast()
+  {
+    scan("a").project(builder.field("s"), number("s"));
+    scan("b");
+    join(JoinRelType.LEFT);
+    builder.filter(builder.or(isPositive("n"), isPositive("l")));
+    assertUnchanged();
+  }
+
+  /**
+   * The string of a number isn't equal to '01'. Without the cast, the number 1 is equal to it.
+   */
+  @Test
+  public void test_filterOnCastToString()
+  {
+    scan("a").project(builder.field("s"), builder.alias(builder.cast(builder.field("l"), SqlTypeName.VARCHAR), "t"));
+    scan("b");
+    join(JoinRelType.LEFT);
+    builder.filter(builder.or(builder.equals(builder.field("t"), builder.literal("01")), isPositive("l")));
+    assertUnchanged();
+  }
+
+  /**
+   * Together, the two casts return to the type of the column s. Then a query would read the column s without any cast.
+   */
+  @Test
+  public void test_castOfCast()
+  {
+    scan("a").project(builder.field("s"), number("s"));
+    scan("b");
+    join(JoinRelType.INNER);
+    builder.project(builder.cast(builder.field("n"), SqlTypeName.VARCHAR));
+    assertUnchanged();
+  }
+
+  @Test
+  public void test_unnestAboveFilterOnCast()
+  {
+    scan("a").project(builder.field("s"), number("s"));
+    scan("b");
+    join(JoinRelType.LEFT);
+    builder.filter(builder.or(isPositive("n"), isPositive("l")));
+    unnestFirstField();
+    assertUnchanged();
+  }
+
+  /**
+   * The GROUP BY reads the cast through the UNNEST and both joins.
+   */
+  @Test
+  public void test_groupByCastBelowSeveralJoins()
+  {
+    scan("a").project(builder.field("s"), number("s"));
+    scan("b");
+    join(JoinRelType.LEFT);
+    builder.filter(isPositive("l"));
+    scan("c");
+    join(JoinRelType.LEFT);
+    unnestFirstField();
+    builder.filter(isPositive("l0")).project(builder.cast(builder.field("n"), SqlTypeName.VARCHAR));
+    builder.aggregate(builder.groupKey(0));
+    assertPlan(
+        """
+            LogicalAggregate(group=[{0}])
+              LogicalProject(n=[CAST($1):VARCHAR NOT NULL])
+                LogicalFilter(condition=[>($5, 0)])
+                  LogicalUnnest(unnestExpr=[$0])
+                    LogicalJoin(condition=[=($0, $4)], joinType=[left])
+                      LogicalFilter(condition=[>($3, 0)])
+                        LogicalProject(s=[$0], n=[CAST($0):BIGINT NOT NULL], s0=[$2], l=[$3])
+                          LogicalJoin(condition=[=($0, $2)], joinType=[left])
+                            LogicalTableScan(table=[[a]])
+                            LogicalTableScan(table=[[b]])
+                      LogicalTableScan(table=[[c]])
+            """
+    );
+  }
+
+  /**
+   * The join condition and the output don't ignore this cast.
+   */
+  @Test
+  public void test_castInJoinConditionAndOutput()
+  {
+    scan("a").project(number("s"));
+    scan("b").project(builder.field("l"));
+    join(JoinRelType.INNER);
+    builder.project(builder.field("n"));
+    assertPlan(
+        """
+            LogicalProject(n=[$0])
+              LogicalProject(n=[CAST($0):BIGINT NOT NULL], l=[$2])
+                LogicalJoin(condition=[=(CAST($0):BIGINT NOT NULL, $2)], joinType=[inner])
+                  LogicalTableScan(table=[[a]])
+                  LogicalProject(l=[$1])
+                    LogicalTableScan(table=[[b]])
+            """
+    );
+  }
+
+  /**
+   * Both SQL types are LONG in Druid.
+   */
+  @Test
+  public void test_groupByCastToSameType()
+  {
+    scan("a").project(builder.field("s"), builder.alias(builder.cast(builder.field("l"), SqlTypeName.INTEGER), "n"));
+    scan("b");
+    join(JoinRelType.INNER);
+    builder.aggregate(builder.groupKey("n"));
+    assertPlan(
+        """
+            LogicalAggregate(group=[{1}])
+              LogicalProject(s=[$0], n=[CAST($1):INTEGER NOT NULL], s0=[$2], l=[$3])
+                LogicalJoin(condition=[=($0, $2)], joinType=[inner])
+                  LogicalTableScan(table=[[a]])
+                  LogicalTableScan(table=[[b]])
+            """
+    );
+  }
+
   @Test
   public void test_leftInputIsUnnest()
   {
@@ -768,6 +913,14 @@ public class JoinLeftInputPullUpProgramTest
   private RexNode isPositive(final String field)
   {
     return builder.greaterThan(builder.field(field), builder.literal(0));
+  }
+
+  /**
+   * The cast of a string field to a number. The new field is called "n".
+   */
+  private RexNode number(final String field)
+  {
+    return builder.alias(builder.cast(builder.field(field), SqlTypeName.BIGINT), "n");
   }
 
   private RexNode upper(final String field)

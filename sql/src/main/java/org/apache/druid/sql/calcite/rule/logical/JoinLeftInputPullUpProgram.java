@@ -40,18 +40,23 @@ import org.apache.calcite.rel.core.Union;
 import org.apache.calcite.rel.logical.LogicalFilter;
 import org.apache.calcite.rel.rules.FilterMergeRule;
 import org.apache.calcite.rex.RexBuilder;
+import org.apache.calcite.rex.RexCall;
 import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.rex.RexShuttle;
 import org.apache.calcite.rex.RexSimplify;
 import org.apache.calcite.rex.RexUtil;
+import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.tools.Program;
 import org.apache.calcite.tools.RelBuilder;
 import org.apache.calcite.tools.RelBuilderFactory;
+import org.apache.calcite.util.ImmutableBitSet;
 import org.apache.druid.query.JoinDataSource;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.segment.column.ColumnHolder;
 import org.apache.druid.segment.join.filter.JoinFilterAnalyzer;
+import org.apache.druid.sql.calcite.expression.builtin.CastOperatorConversion;
+import org.apache.druid.sql.calcite.planner.Calcites;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.QueryUtils;
 import org.apache.druid.sql.calcite.planner.querygen.DruidQueryGenerator;
@@ -61,6 +66,7 @@ import org.apache.druid.sql.calcite.run.QueryMaker;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.UnaryOperator;
 
@@ -83,6 +89,11 @@ import java.util.function.UnaryOperator;
  * </li>
  * <li>
  * The native engine can sort the rows of a table only by time. Other sorts need the rows of a subquery.
+ * </li>
+ * <li>
+ * Filters, GROUP BY and most aggregations ignore the cast of a column and read the column itself, see {@link CastOperatorConversion}.
+ * If they read a column that the left input casts to another type, the subquery converts the values before.
+ * It's the same if a query casts such a column again.
  * </li>
  * <li>
  * If an UNNEST reads the rows of another one, their columns can get the same name.
@@ -164,6 +175,9 @@ public class JoinLeftInputPullUpProgram implements Program
    */
   private RelNode visit(final RelNode rel)
   {
+    if (ignoresCastOfLeftColumn(rel)) {
+      return visitInputs(rel, this::visitFilteredDataSource);
+    }
     if (rel instanceof Join join && isBroadcastJoin(join)) {
       return isInnerOrLeftJoin(join)
              ? pullUp((Join) visitInputs(join, this::visit))
@@ -181,7 +195,7 @@ public class JoinLeftInputPullUpProgram implements Program
    */
   private RelNode visitInputOfUnnest(final RelNode rel)
   {
-    if (!NativeSqlEngine.NAME.equals(plannerContext.getEngine().name())) {
+    if (!NativeSqlEngine.NAME.equals(plannerContext.getEngine().name()) || ignoresCastOfLeftColumn(rel)) {
       return visitFilteredDataSource(rel);
     }
     if (rel instanceof Join join && isBroadcastJoin(join) && isInnerOrLeftJoin(join)) {
@@ -381,6 +395,65 @@ public class JoinLeftInputPullUpProgram implements Program
     }
     return rel instanceof TableScan
            && ColumnHolder.TIME_COLUMN_NAME.equals(rel.getRowType().getFieldNames().get(field));
+  }
+
+  /**
+   * Whether a rel reads a column that the left input of a join below it casts to another type, and would ignore this cast without a subquery.
+   */
+  private static boolean ignoresCastOfLeftColumn(final RelNode rel)
+  {
+    final ImmutableBitSet fields = switch (rel) {
+      case Filter filter -> RelOptUtil.InputFinder.bits(filter.getCondition());
+      case Aggregate aggregate -> ImmutableBitSet.of(RelOptUtil.getAllFields(aggregate));
+      // Other expressions compute the cast.
+      case Project project -> RelOptUtil.InputFinder.bits(
+          project.getProjects().stream().filter(JoinLeftInputPullUpProgram::castsColumn).toList(),
+          null
+      );
+      default -> ImmutableBitSet.of();
+    };
+    return !fields.isEmpty() && readsCastOfLeftColumn(rel.getInput(0), fields, false);
+  }
+
+  /**
+   * Whether one of these fields, or an expression that reads it, comes from such a cast.
+   *
+   * @param isLeftInput whether the rel is a part of a join's left input
+   */
+  private static boolean readsCastOfLeftColumn(final RelNode rel, final ImmutableBitSet fields, final boolean isLeftInput)
+  {
+    if (rel instanceof Filter) {
+      return readsCastOfLeftColumn(rel.getInput(0), fields, isLeftInput);
+    } else if (rel instanceof Join || rel instanceof Unnest) {
+      // The fields of the first input come first.
+      return readsCastOfLeftColumn(rel.getInput(0), fields, isLeftInput || rel instanceof Join);
+    } else if (rel instanceof Project project) {
+      final List<RexNode> expressions = fields.intersect(ImmutableBitSet.range(project.getProjects().size()))
+                                              .toList()
+                                              .stream()
+                                              .map(project.getProjects()::get)
+                                              .toList();
+      return (isLeftInput && expressions.stream().anyMatch(JoinLeftInputPullUpProgram::castsColumn))
+             || readsCastOfLeftColumn(project.getInput(), RelOptUtil.InputFinder.bits(expressions, null), isLeftInput);
+    }
+    return false;
+  }
+
+  /**
+   * Whether an expression is a column that is cast to another type.
+   */
+  private static boolean castsColumn(final RexNode expression)
+  {
+    if (!expression.isA(SqlKind.CAST)) {
+      return false;
+    }
+    final RexNode operand = ((RexCall) expression).getOperands().get(0);
+    return castsColumn(operand)
+           || (RexUtil.removeCast(operand) instanceof RexInputRef
+               && !Objects.equals(
+                   Calcites.getValueTypeForRelDataTypeFull(expression.getType()),
+                   Calcites.getValueTypeForRelDataTypeFull(operand.getType())
+               ));
   }
 
   private boolean isBroadcastJoin(final Join join)
