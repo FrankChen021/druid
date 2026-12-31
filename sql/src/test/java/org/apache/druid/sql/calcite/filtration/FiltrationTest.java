@@ -25,6 +25,7 @@ import org.apache.druid.query.filter.EqualityFilter;
 import org.apache.druid.query.filter.IntervalDimFilter;
 import org.apache.druid.query.filter.NotDimFilter;
 import org.apache.druid.query.filter.OrDimFilter;
+import org.apache.druid.query.filter.RangeFilter;
 import org.apache.druid.segment.column.ColumnHolder;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
@@ -66,6 +67,22 @@ public class FiltrationTest extends CalciteTestBase
         ),
         filtration.getDimFilter()
     );
+  }
+
+  @Test
+  public void testRangesThatMatchAllTimes()
+  {
+    final RowSignature signature = RowSignature.builder().add(ColumnHolder.TIME_COLUMN_NAME, ColumnType.LONG).build();
+    final OrDimFilter filter = new OrDimFilter(
+        new RangeFilter(ColumnHolder.TIME_COLUMN_NAME, ColumnType.LONG, null, 2L, false, true, null),
+        new RangeFilter(ColumnHolder.TIME_COLUMN_NAME, ColumnType.LONG, 1L, null, false, false, null)
+    );
+
+    // The time column of a table is never NULL, so no filter is needed.
+    Assertions.assertEquals(Filtration.create(null), Filtration.create(filter).optimize(signature));
+
+    // The time column of other inputs can be NULL.
+    Assertions.assertEquals(filter, Filtration.create(filter).optimizeFilterOnly(signature).getDimFilter());
   }
 
   @Test

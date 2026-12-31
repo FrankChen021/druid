@@ -4627,6 +4627,36 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testCountStarWithLongColumnFiltersMatchingAllValues()
+  {
+    testQuery(
+        """
+            SELECT COUNT(*)
+            FROM druid.numfoo
+            WHERE l1 < 3.5 OR l1 >= 2""",
+        ImmutableList.of(
+            Druids.newTimeseriesQueryBuilder()
+                  .dataSource(CalciteTests.DATASOURCE3)
+                  .intervals(querySegmentSpec(Filtration.eternity()))
+                  .granularity(Granularities.ALL)
+                  .filters(
+                      or(
+                          range("l1", ColumnType.DOUBLE, null, 3.5, false, true),
+                          range("l1", ColumnType.LONG, 2L, null, false, false)
+                      )
+                  )
+                  .aggregators(aggregators(new CountAggregatorFactory("a0")))
+                  .context(QUERY_CONTEXT_DEFAULT)
+                  .build()
+        ),
+        // The three rows with NULL don't match.
+        ImmutableList.of(
+            new Object[]{3L}
+        )
+    );
+  }
+
+  @Test
   public void testCountStarWithLongColumnFiltersOnTwoPoints()
   {
     testQuery(

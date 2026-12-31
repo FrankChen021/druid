@@ -254,6 +254,12 @@ public class CombineAndSimplifyBounds extends BottomUpTransform
           ? RangeSets.unionRanges(Ranges.toRanges(Lists.transform(filterList, Pair::left)))
           : RangeSets.intersectRanges(Ranges.toRanges(Lists.transform(filterList, Pair::left)));
 
+      if (rangeSet.encloses(Range.all())) {
+        // Together, the filters match all values, but this isn't equivalent to TRUE, because they don't match NULL.
+        // Keep them as they are.
+        continue;
+      }
+
       if (rangeSet.asRanges().size() < filterList.size()) {
         // We found a simplification. Remove the old filters and add new ones.
         for (final ObjectIntPair<RangeFilter> rangeAndChildIndex : filterList) {
@@ -266,12 +272,7 @@ public class CombineAndSimplifyBounds extends BottomUpTransform
         }
 
         for (final Range<RangeValue> range : rangeSet.asRanges()) {
-          if (!range.hasLowerBound() && !range.hasUpperBound()) {
-            // range matches all, equivalent to TRUE
-            childrenToAdd.add(Filtration.matchEverything());
-          } else {
-            childrenToAdd.add(Ranges.toFilter(rangeRefKey, range));
-          }
+          childrenToAdd.add(Ranges.toFilter(rangeRefKey, range));
         }
       } else if (disjunction && Range.all().equals(rangeSet.span())) {
         // ranges in disjunction - spanning ALL
