@@ -156,6 +156,33 @@ public class CalciteTimeConditionQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testTimeBoundaryWithoutRows()
+  {
+    final Map<String, Object> context = ImmutableMap.<String, Object>builder()
+                                                    .putAll(makeContext("2010/2011"))
+                                                    .put(QueryContexts.TIME_BOUNDARY_PLANNING_KEY, true)
+                                                    .build();
+
+    testQuery(
+        """
+            SELECT MAX(__time)
+            FROM foo""",
+        context,
+        ImmutableList.of(
+            Druids.newTimeBoundaryQueryBuilder()
+                  .dataSource(CalciteTests.DATASOURCE1)
+                  .intervals(querySegmentSpec(Intervals.of("2010/2011")))
+                  .bound(TimeBoundaryQuery.MAX_TIME)
+                  .context(context)
+                  .build()
+        ),
+        ImmutableList.of(
+            new Object[]{null}
+        )
+    );
+  }
+
+  @Test
   public void testTimeBoundary()
   {
     final Map<String, Object> context = ImmutableMap.<String, Object>builder()

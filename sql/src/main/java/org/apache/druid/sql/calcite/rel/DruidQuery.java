@@ -56,6 +56,7 @@ import org.apache.druid.query.Order;
 import org.apache.druid.query.OrderBy;
 import org.apache.druid.query.ProjectDataSource;
 import org.apache.druid.query.Query;
+import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.TableDataSource;
 import org.apache.druid.query.UnionDataSource;
@@ -1121,16 +1122,20 @@ public class DruidQuery
       final DataSource newDataSource = dataSourceFiltrationPair.lhs;
       final Filtration filtration = dataSourceFiltrationPair.rhs;
       String bound = minTime ? TimeBoundaryQuery.MIN_TIME : TimeBoundaryQuery.MAX_TIME;
-      final Map<String, Object> context = plannerContext.queryContext().override(
+      QueryContext context = plannerContext.queryContext().override(
           minTime ? QueryContextParameters.MIN_TIME_ARRAY_OUTPUT_NAME : QueryContextParameters.MAX_TIME_ARRAY_OUTPUT_NAME,
           aggregatorFactory.getName()
-      ).asMap();
+      );
+      if (grouping.hasGroupingDimensionsDropped() && !context.has(QueryContextParameters.SKIP_EMPTY_BUCKETS)) {
+        // GROUP BY of a constant has no group if there are no rows, so it returns nothing, see toTimeseriesQuery.
+        context = context.override(QueryContextParameters.SKIP_EMPTY_BUCKETS, true);
+      }
       return new TimeBoundaryQuery(
           newDataSource,
           filtration.getQuerySegmentSpec(),
           bound,
           filtration.getDimFilter(),
-          context
+          context.asMap()
       );
     }
     return null;

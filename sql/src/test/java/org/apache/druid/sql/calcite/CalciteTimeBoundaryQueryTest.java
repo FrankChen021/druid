@@ -22,14 +22,18 @@ package org.apache.druid.sql.calcite;
 import com.google.common.collect.ImmutableList;
 import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.Intervals;
+import org.apache.druid.java.util.common.granularity.Granularities;
 import org.apache.druid.query.Druids;
 import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.QueryContexts;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.TableDataSource;
+import org.apache.druid.query.aggregation.CountAggregatorFactory;
+import org.apache.druid.query.aggregation.FilteredAggregatorFactory;
 import org.apache.druid.query.aggregation.LongMaxAggregatorFactory;
 import org.apache.druid.query.aggregation.LongMinAggregatorFactory;
 import org.apache.druid.query.context.QueryContextParameters;
+import org.apache.druid.query.groupby.GroupByQuery;
 import org.apache.druid.query.spec.MultipleIntervalSegmentSpec;
 import org.apache.druid.query.timeboundary.TimeBoundaryQuery;
 import org.apache.druid.segment.column.ColumnType;
@@ -165,6 +169,71 @@ public class CalciteTimeBoundaryQueryTest extends BaseCalciteQueryTest
     );
   }
 
+  @Test
+  public void testMinTimeQueryWithoutMatchingRows()
+  {
+    testQuery(
+        """
+            SELECT MIN(__time)
+            FROM foo
+            WHERE dim1 = 'nope'""",
+        QueryContext.ofMap(QueryContextParameters.ENABLE_TIME_BOUNDARY_PLANNING, true),
+        ImmutableList.of(minTimeQueryWithoutMatchingRows()),
+        ImmutableList.of(new Object[]{null})
+    );
+  }
+
+  @Test
+  public void testMinTimeSubqueryWithoutMatchingRows()
+  {
+    // Cannot vectorize queries on the rows of a subquery.
+    cannotVectorize();
+
+    testQuery(
+        """
+            SELECT COUNT(*), COUNT(t)
+            FROM (
+              SELECT MIN(__time) AS t
+              FROM foo
+              WHERE dim1 = 'nope'
+            )""",
+        QueryContext.ofMap(QueryContextParameters.ENABLE_TIME_BOUNDARY_PLANNING, true),
+        ImmutableList.of(
+            GroupByQuery.builder()
+                        .setDataSource(new QueryDataSource(minTimeQueryWithoutMatchingRows()))
+                        .setInterval(querySegmentSpec(Filtration.eternity()))
+                        .setGranularity(Granularities.ALL)
+                        .setAggregatorSpecs(
+                            new CountAggregatorFactory("_a0"),
+                            new FilteredAggregatorFactory(new CountAggregatorFactory("_a1"), notNull("a0"))
+                        )
+                        .setContext(QUERY_CONTEXT_DEFAULT)
+                        .build()
+        ),
+        ImmutableList.of(new Object[]{1L, 0L})
+    );
+  }
+
+  @Test
+  public void testMinTimeUnionWithoutMatchingRows()
+  {
+    testQuery(
+        """
+            SELECT MIN(__time)
+            FROM foo
+            WHERE dim1 = 'nope'
+            UNION ALL
+            SELECT MIN(__time)
+            FROM foo
+            WHERE dim1 = 'nope'
+            GROUP BY 'x'""",
+        QueryContext.ofMap(QueryContextParameters.ENABLE_TIME_BOUNDARY_PLANNING, true),
+        ImmutableList.of(minTimeQueryWithoutMatchingRows(), minTimeQueryWithoutMatchingRows()),
+        // Only the first query returns a row. The second one has no group, because there are no rows.
+        ImmutableList.of(new Object[]{null})
+    );
+  }
+
   // Currently, if both min(__time) and max(__time) are present, we don't convert it
   // to a timeBoundary query. (ref : https://github.com/apache/druid/issues/12479)
   @Test
@@ -246,5 +315,15 @@ public class CalciteTimeBoundaryQueryTest extends BaseCalciteQueryTest
         )
         .expectedResults(ImmutableList.of(new Object[]{946684800000L}))
         .run();
+  }
+
+  private static TimeBoundaryQuery minTimeQueryWithoutMatchingRows()
+  {
+    return Druids.newTimeBoundaryQueryBuilder()
+                 .dataSource("foo")
+                 .bound(TimeBoundaryQuery.MIN_TIME)
+                 .filters(equality("dim1", "nope", ColumnType.STRING))
+                 .context(QUERY_CONTEXT_DEFAULT)
+                 .build();
   }
 }

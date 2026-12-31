@@ -26,10 +26,13 @@ import org.apache.druid.jackson.DefaultObjectMapper;
 import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.Intervals;
 import org.apache.druid.java.util.common.UOE;
+import org.apache.druid.java.util.common.guava.Sequence;
+import org.apache.druid.java.util.common.guava.Sequences;
 import org.apache.druid.query.CacheStrategy;
 import org.apache.druid.query.Druids;
 import org.apache.druid.query.FilteredDataSource;
 import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.QueryToolChestTestHelper;
 import org.apache.druid.query.Result;
 import org.apache.druid.query.TableDataSource;
 import org.apache.druid.query.context.QueryContextParameters;
@@ -38,12 +41,16 @@ import org.apache.druid.query.spec.MultipleIntervalSegmentSpec;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.timeline.LogicalSegment;
+import org.joda.time.DateTime;
 import org.joda.time.Interval;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 /**
  */
@@ -359,6 +366,54 @@ public class TimeBoundaryQueryQueryToolChestTest
     Assertions.assertEquals(expectedRowSignatureBuilder.build(), rowSignature);
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {TimeBoundaryQuery.MIN_TIME, TimeBoundaryQuery.MAX_TIME})
+  public void testResultsAsArraysWithResult(final String bound)
+  {
+    final TimeBoundaryQueryQueryToolChest toolChest = new TimeBoundaryQueryQueryToolChest();
+    final DateTime time = DateTimes.of("2000-01-01");
+
+    QueryToolChestTestHelper.assertArrayResultsEquals(
+        ImmutableList.of(new Object[]{time.getMillis()}),
+        toolChest.resultsAsArrays(makeSqlQuery(bound), makeResult(ImmutableMap.of(bound, time)))
+    );
+
+    // The result lacks the time.
+    QueryToolChestTestHelper.assertArrayResultsEquals(
+        ImmutableList.of(new Object[]{null}),
+        toolChest.resultsAsArrays(makeSqlQuery(bound), makeResult(ImmutableMap.of()))
+    );
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {TimeBoundaryQuery.MIN_TIME, TimeBoundaryQuery.MAX_TIME})
+  public void testResultsAsArraysWithoutResult(final String bound)
+  {
+    final TimeBoundaryQueryQueryToolChest toolChest = new TimeBoundaryQueryQueryToolChest();
+
+    // In SQL, an aggregation without GROUP BY always returns a row.
+    QueryToolChestTestHelper.assertArrayResultsEquals(
+        ImmutableList.of(new Object[]{null}),
+        toolChest.resultsAsArrays(makeSqlQuery(bound), Sequences.empty())
+    );
+
+    // GROUP BY of a constant returns no row.
+    final Map<String, Object> skipEmptyBuckets = QueryContext.ofMap(QueryContextParameters.SKIP_EMPTY_BUCKETS, true);
+    QueryToolChestTestHelper.assertArrayResultsEquals(
+        ImmutableList.of(),
+        toolChest.resultsAsArrays(makeSqlQuery(bound).withOverriddenContext(skipEmptyBuckets), Sequences.empty())
+    );
+
+    // A native query keeps its empty result.
+    QueryToolChestTestHelper.assertArrayResultsEquals(
+        ImmutableList.of(),
+        toolChest.resultsAsArrays(
+            Druids.newTimeBoundaryQueryBuilder().dataSource("testing").bound(bound).build(),
+            Sequences.empty()
+        )
+    );
+  }
+
   @Test
   public void testCacheStrategy() throws Exception
   {
@@ -395,5 +450,31 @@ public class TimeBoundaryQueryQueryToolChestTest
     Result<TimeBoundaryResultValue> fromCacheResult = strategy.pullFromSegmentLevelCache().apply(fromCacheValue);
 
     Assertions.assertEquals(result, fromCacheResult);
+  }
+
+  /**
+   * Makes the query that SQL plans for MIN(__time) or MAX(__time).
+   */
+  private static TimeBoundaryQuery makeSqlQuery(final String bound)
+  {
+    return Druids.newTimeBoundaryQueryBuilder()
+                 .dataSource("testing")
+                 .bound(bound)
+                 .context(
+                     QueryContext.ofMap(
+                         TimeBoundaryQuery.MIN_TIME.equals(bound)
+                         ? QueryContextParameters.MIN_TIME_ARRAY_OUTPUT_NAME
+                         : QueryContextParameters.MAX_TIME_ARRAY_OUTPUT_NAME,
+                         "a0"
+                     )
+                 )
+                 .build();
+  }
+
+  private static Sequence<Result<TimeBoundaryResultValue>> makeResult(final Map<String, Object> value)
+  {
+    return Sequences.simple(
+        ImmutableList.of(new Result<>(DateTimes.of("2000-01-01"), new TimeBoundaryResultValue(value)))
+    );
   }
 }
