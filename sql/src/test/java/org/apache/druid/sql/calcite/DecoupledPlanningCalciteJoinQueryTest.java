@@ -20,9 +20,20 @@
 package org.apache.druid.sql.calcite;
 
 import com.google.common.collect.ImmutableList;
+import org.apache.druid.java.util.common.granularity.Granularities;
+import org.apache.druid.query.Druids;
 import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.QueryDataSource;
+import org.apache.druid.query.aggregation.CountAggregatorFactory;
 import org.apache.druid.query.context.QueryContextParameters;
+import org.apache.druid.query.dimension.DefaultDimensionSpec;
+import org.apache.druid.query.groupby.GroupByQuery;
+import org.apache.druid.segment.column.ColumnType;
+import org.apache.druid.segment.join.JoinType;
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
+import org.apache.druid.sql.calcite.expression.DruidExpression;
+import org.apache.druid.sql.calcite.filtration.Filtration;
+import org.apache.druid.sql.calcite.util.CalciteTests;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -161,8 +172,8 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
         .sql(
             """
                 SELECT b.m1, c.v
-                FROM (SELECT DISTINCT dim2 FROM foo) a
-                RIGHT JOIN foo b ON a.dim2 = b.dim1 AND b.m1 > 2
+                FROM (SELECT DISTINCT m1 FROM foo) a
+                RIGHT JOIN foo b ON a.m1 = b.m1 AND b.m2 > 2
                 LEFT JOIN lookup.lookyloo c ON b.dim2 = c.k"""
         )
         .expectedResults(
@@ -173,6 +184,63 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
                 new Object[]{4.0f, "xa"},
                 new Object[]{5.0f, "xabc"},
                 new Object[]{6.0f, null}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testUnusedRightJoinWithString()
+  {
+    // Each value of "a" exists only once, but a row of "b" can have several values in "dim3".
+    // Such a row can match several rows of "a", so the join stays.
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT COUNT(*)
+                FROM (SELECT DISTINCT dim2 FROM foo) a
+                RIGHT JOIN foo b ON a.dim2 = b.dim3"""
+        )
+        .expectedQuery(
+            Druids.newTimeseriesQueryBuilder()
+                  .dataSource(
+                      join(
+                          new QueryDataSource(
+                              GroupByQuery.builder()
+                                          .setDataSource(CalciteTests.DATASOURCE1)
+                                          .setInterval(querySegmentSpec(Filtration.eternity()))
+                                          .setGranularity(Granularities.ALL)
+                                          .setDimensions(dimensions(new DefaultDimensionSpec("dim2", "d0")))
+                                          .setContext(QUERY_CONTEXT_DEFAULT)
+                                          .build()
+                          ),
+                          new QueryDataSource(
+                              newScanQueryBuilder()
+                                  .dataSource(CalciteTests.DATASOURCE1)
+                                  .intervals(querySegmentSpec(Filtration.eternity()))
+                                  .columns("dim3")
+                                  .columnTypes(ColumnType.STRING)
+                                  .context(QUERY_CONTEXT_DEFAULT)
+                                  .build()
+                          ),
+                          "j0.",
+                          equalsCondition(
+                              DruidExpression.ofColumn(ColumnType.STRING, "d0"),
+                              DruidExpression.ofColumn(ColumnType.STRING, "j0.dim3")
+                          ),
+                          JoinType.RIGHT
+                      )
+                  )
+                  .intervals(querySegmentSpec(Filtration.eternity()))
+                  .granularity(Granularities.ALL)
+                  .aggregators(new CountAggregatorFactory("a0"))
+                  .context(QUERY_CONTEXT_DEFAULT)
+                  .build()
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{6L}
             )
         )
         .run();

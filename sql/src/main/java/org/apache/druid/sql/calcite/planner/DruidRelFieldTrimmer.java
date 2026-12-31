@@ -28,6 +28,7 @@ import org.apache.calcite.rel.type.RelDataTypeField;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.rex.RexPermuteInputsShuttle;
 import org.apache.calcite.rex.RexVisitor;
+import org.apache.calcite.sql.type.SqlTypeUtil;
 import org.apache.calcite.sql.validate.SqlValidator;
 import org.apache.calcite.sql2rel.RelFieldTrimmer;
 import org.apache.calcite.tools.RelBuilder;
@@ -171,12 +172,28 @@ public class DruidRelFieldTrimmer extends RelFieldTrimmer
 
     if (join.getJoinType() == JoinRelType.RIGHT
         && ImmutableBitSet.range(leftFieldCount, fieldCount).contains(fieldsUsed)
-        && isUnique(join.getLeft(), join.analyzeCondition().leftSet())) {
+        && isUnique(join.getLeft(), getLeftKeysOfSingleValues(join))) {
       final TrimResult right = trimChild(join, join.getRight(), fieldsUsed.shift(-leftFieldCount), extraFields);
       return result(right.left, makeMapping(ImmutableList.of(unusedFields(leftFieldCount), right.right)));
     }
 
     return super.trimFields(join, fieldsUsed, extraFields);
+  }
+
+  /**
+   * Returns the left columns that a join compares with right columns, except for those that it compares with strings.
+   * A string can be a multi-value column, and then one right row can match a left row for each of its values.
+   */
+  private static ImmutableBitSet getLeftKeysOfSingleValues(final Join join)
+  {
+    final List<RelDataTypeField> rightFields = join.getRight().getRowType().getFieldList();
+    final ImmutableBitSet.Builder leftKeys = ImmutableBitSet.builder();
+    for (final IntPair keys : join.analyzeCondition().pairs()) {
+      if (!SqlTypeUtil.isCharacter(rightFields.get(keys.target).getType())) {
+        leftKeys.set(keys.source);
+      }
+    }
+    return leftKeys.build();
   }
 
   private static boolean isUnique(RelNode input, ImmutableBitSet columns)
