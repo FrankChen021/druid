@@ -159,18 +159,8 @@ public class CalciteDartTest extends BaseCalciteQueryTest
             new Object[]{timestamp("2001-01-03"), "abc", null, null, 1L, 6.0f, 6.0, "\"AQAAAQAAAAEkAQ==\""}
         ),
         ImmutableList.of(
-            new Object[]{
-                timestamp("2000-01-01"), "", "a",
-                """
-                    ["a","b"]""",
-                1L, 1.0f, 1.0, "\"AQAAAEAAAA==\""
-            },
-            new Object[]{
-                timestamp("2000-01-02"), "10.1", null,
-                """
-                    ["b","c"]""",
-                1L, 2.0f, 2.0, "\"AQAAAQAAAAHNBA==\""
-            },
+            new Object[]{timestamp("2000-01-01"), "", "a", "[\"a\",\"b\"]", 1L, 1.0f, 1.0, "\"AQAAAEAAAA==\""},
+            new Object[]{timestamp("2000-01-02"), "10.1", null, "[\"b\",\"c\"]", 1L, 2.0f, 2.0, "\"AQAAAQAAAAHNBA==\""},
             new Object[]{timestamp("2000-01-03"), "2", "", "d", 1L, 3.0f, 3.0, "\"AQAAAQAAAAOzAg==\""},
             new Object[]{timestamp("2001-01-01"), "1", "a", "", 1L, 4.0f, 4.0, "\"AQAAAQAAAAFREA==\""},
             new Object[]{timestamp("2001-01-02"), "def", "abc", null, 1L, 5.0f, 5.0, "\"AQAAAQAAAACyEA==\""},
