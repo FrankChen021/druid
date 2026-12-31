@@ -147,6 +147,34 @@ public class CalciteWindowOrderQueryTest extends BaseCalciteQueryTest
   }
 
   /**
+   * MSQ shuffles the rows between the two upper window functions, because they have different partitions.
+   */
+  @Test
+  public void testWindowFunctionsWithDifferentPartitions()
+  {
+    assertRows(
+        """
+            WITH
+            t AS (SELECT dim2, m1 FROM foo GROUP BY dim2, m1 ORDER BY dim2, m1 LIMIT 5),
+            w AS (SELECT dim2, m1, COUNT(*) OVER () AS c FROM t)
+            SELECT
+              dim2,
+              m1,
+              c,
+              ROW_NUMBER() OVER (ORDER BY dim2, m1) AS rn,
+              SUM(m1) OVER (PARTITION BY dim2 ORDER BY m1) AS total
+            FROM w
+            ORDER BY dim2, m1
+            """,
+        new Object[]{null, 2.0f, 5L, 1L, 2.0},
+        new Object[]{null, 6.0f, 5L, 2L, 8.0},
+        new Object[]{"", 3.0f, 5L, 3L, 3.0},
+        new Object[]{"a", 1.0f, 5L, 4L, 1.0},
+        new Object[]{"a", 4.0f, 5L, 5L, 5.0}
+    );
+  }
+
+  /**
    * The planner computes the expression between the two window functions.
    */
   @Test

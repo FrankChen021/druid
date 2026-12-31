@@ -210,6 +210,7 @@ public class Windowing
 
     List<OperatorFactory> ops = computeWindowOperations(
         partialQuery.computeInputCollation(plannerContext),
+        !plannerContext.featureAvailable(EngineFeature.WINDOW_KEEPS_ORDER),
         sourceRowSignature,
         windowGroupProcessors
     );
@@ -269,7 +270,7 @@ public class Windowing
     }
 
     RelCollation outputCollation = inputCollation;
-    for (final OperatorFactory op : computeWindowOperations(inputCollation, signature, windowGroupProcessors)) {
+    for (final OperatorFactory op : computeWindowOperations(inputCollation, false, signature, windowGroupProcessors)) {
       if (op instanceof NaiveSortOperatorFactory sort) {
         final List<RelFieldCollation> fieldCollations = new ArrayList<>();
         for (final ColumnWithDirection column : sort.getSortColumns()) {
@@ -290,9 +291,13 @@ public class Windowing
 
   /**
    * Computes the list of operators that are to be applied in an optimised order
+   *
+   * @param priorCollation         the order of the input rows, as far as the operators may rely on it
+   * @param partitioningLosesOrder whether partitioning the rows by other columns loses the order they had before
    */
   private static List<OperatorFactory> computeWindowOperations(
       final RelCollation priorCollation,
+      final boolean partitioningLosesOrder,
       final RowSignature sourceRowSignature,
       List<WindowComputationProcessor> windowGroupProcessors
   )
@@ -317,6 +322,12 @@ public class Windowing
         sortColumns.add(ColumnWithDirection.ascending(partitionColumn));
       }
       sortColumns.addAll(group.getOrdering());
+
+      if (partitioningLosesOrder
+          && priorPartitionColumns != null
+          && !group.getPartitionColumns().equals(priorPartitionColumns)) {
+        priorSortColumns = new LinkedHashSet<>();
+      }
 
       // Add sorting and partitioning if needed.
       if (!sortMatches(priorSortColumns, sortColumns)) {
