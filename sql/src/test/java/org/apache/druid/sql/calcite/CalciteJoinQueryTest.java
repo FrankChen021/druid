@@ -2759,6 +2759,102 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testRightJoinWithExpressionsInLeftSubquery()
+  {
+    assumeFalse(isRunningMSQ() && !isSortBasedJoin(), "MSQ refuses to do RIGHT join with broadcast.");
+
+    testBuilder()
+        .sql(
+            """
+                SELECT l.x, l.y, l.z, r.dim1
+                FROM (SELECT dim1, 'k' AS x, COALESCE(dim2, 'none') AS y, m1 + 1 AS z FROM foo) l
+                RIGHT JOIN foo r ON l.dim1 = r.dim2"""
+        )
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{null, null, null, ""},
+                    new Object[]{null, null, null, "10.1"},
+                    new Object[]{"k", "a", 2.0f, "2"},
+                    new Object[]{null, null, null, "1"},
+                    new Object[]{"k", "none", 7.0f, "def"},
+                    new Object[]{null, null, null, "abc"}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testFullJoinWithExpressionsInLeftSubquery()
+  {
+    assumeFalse(isRunningMSQ() && !isSortBasedJoin(), "MSQ refuses to do FULL join with broadcast.");
+
+    // Two rows of the left side have no value for the join key. They have no match, but keep their expressions.
+    testBuilder()
+        .sql(
+            """
+                SELECT l.x, l.y, r.dim1
+                FROM (SELECT dim2, 'k' AS x, COALESCE(dim2, 'none') AS y FROM foo) l
+                FULL JOIN foo r ON l.dim2 = r.dim1"""
+        )
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{"k", "a", null},
+                    new Object[]{"k", "none", null},
+                    new Object[]{"k", "", ""},
+                    new Object[]{"k", "a", null},
+                    new Object[]{"k", "abc", "abc"},
+                    new Object[]{"k", "none", null},
+                    new Object[]{null, null, "10.1"},
+                    new Object[]{null, null, "2"},
+                    new Object[]{null, null, "1"},
+                    new Object[]{null, null, "def"}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testRightJoinWithExpressionInLeftSubqueryOnLookup()
+  {
+    assumeFalse(isRunningMSQ() && !isSortBasedJoin(), "MSQ refuses to do RIGHT join with broadcast.");
+
+    // Both columns of a lookup are nullable, so nothing tells the planner which rows have no match.
+    testBuilder()
+        .sql(
+            """
+                SELECT l.x, r.dim1
+                FROM (SELECT k, COALESCE(v, 'none') AS x FROM lookup.lookyloo) l
+                RIGHT JOIN foo r ON l.k = r.dim2"""
+        )
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{"xa", ""},
+                    new Object[]{null, "10.1"},
+                    new Object[]{null, "2"},
+                    new Object[]{"xa", "1"},
+                    new Object[]{"xabc", "def"},
+                    new Object[]{null, "abc"}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  @Test
   public void testFullJoinWithFilterOnLeftTable()
   {
     assumeFalse(isRunningMSQ() && !isSortBasedJoin(), "MSQ refuses to do FULL join with broadcast.");
