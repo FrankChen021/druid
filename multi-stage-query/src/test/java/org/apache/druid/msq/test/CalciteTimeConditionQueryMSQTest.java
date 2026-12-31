@@ -67,7 +67,12 @@ public class CalciteTimeConditionQueryMSQTest extends CalciteTimeConditionQueryT
 
     // Both sides of a sort-merge join are subqueries, so the time condition applies within each subquery.
     testBuilder()
-        .sql("SELECT f1.dim1, f2.dim2 FROM foo f1 INNER JOIN foo f2 ON f1.dim1 = f2.dim1")
+        .sql(
+            """
+                SELECT f1.dim1, f2.dim2
+                FROM foo f1
+                INNER JOIN foo f2 ON f1.dim1 = f2.dim1"""
+        )
         .queryContext(context)
         .expectedResults(
             new UnorderedResultsVerifier(
