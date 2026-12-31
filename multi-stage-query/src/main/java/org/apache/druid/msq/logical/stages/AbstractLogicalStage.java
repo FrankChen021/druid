@@ -23,7 +23,6 @@ import com.google.common.collect.ImmutableList;
 import org.apache.druid.msq.logical.LogicalInputSpec;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
-import org.apache.druid.segment.column.Types;
 
 import java.util.Collections;
 import java.util.List;
@@ -62,18 +61,20 @@ public abstract class AbstractLogicalStage implements LogicalStage
   /**
    * Returns the columns of the logical signature with their types in the real signature, if they have one there.
    *
-   * Numbers keep their SQL type, because the stage converts them to it.
+   * Numbers and strings keep their SQL type, because the stage converts the values to it.
    * For example, APPROX_COUNT_DISTINCT_DS_THETA is a BIGINT in SQL, but Druid returns a DOUBLE.
+   * BIG_SUM is a VARCHAR in SQL, but Druid returns a complex value.
    */
   protected static RowSignature withRealTypes(final RowSignature logicalSignature, final RowSignature realSignature)
   {
     final RowSignature.Builder builder = RowSignature.builder();
     for (final String columnName : logicalSignature.getColumnNames()) {
       final ColumnType logicalType = logicalSignature.getColumnType(columnName).orElse(null);
-      builder.add(
-          columnName,
-          Types.isNumeric(logicalType) ? logicalType : realSignature.getColumnType(columnName).orElse(logicalType)
-      );
+      if (logicalType != null && logicalType.isPrimitive()) {
+        builder.add(columnName, logicalType);
+      } else {
+        builder.add(columnName, realSignature.getColumnType(columnName).orElse(logicalType));
+      }
     }
     return builder.build();
   }

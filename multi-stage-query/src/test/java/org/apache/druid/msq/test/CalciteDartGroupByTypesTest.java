@@ -42,8 +42,10 @@ import java.util.List;
  * <ul>
  * <li>An ARRAY_AGG over FLOAT values is a FLOAT ARRAY in SQL, but Druid returns an ARRAY&lt;DOUBLE&gt;.</li>
  * <li>A sketch is still a sketch in SQL if Druid returns its estimate, which is a number.</li>
+ * <li>A BIG_SUM is a VARCHAR in SQL, but Druid returns a complex value.</li>
  * </ul>
  * Both planners must return the same rows.
+ * Only the queries that the default planner can't run correctly are tested with the decoupled planner alone.
  */
 @SqlTestFrameworkConfig.ComponentSupplier(CalciteDartGroupByTypesTest.SketchComponentSupplier.class)
 public class CalciteDartGroupByTypesTest extends BaseCalciteQueryTest
@@ -182,6 +184,49 @@ public class CalciteDartGroupByTypesTest extends BaseCalciteQueryTest
             JOIN (SELECT dim1, ARRAY[f1 / 3] AS a FROM numfoo) y
             ON x.a = y.a""",
         List.<Object[]>of(new Object[]{"a", ""})
+    );
+  }
+
+  /**
+   * The second GROUP BY must get the sums as strings.
+   * The default planner fails, because it can't group by the complex values.
+   */
+  @Test
+  public void testGroupByBigSum()
+  {
+    testQuery(
+        PlannerStrategy.DECOUPLED,
+        """
+            SELECT s, COUNT(*)
+            FROM (SELECT dim2, BIG_SUM(m1) AS s FROM foo GROUP BY dim2)
+            GROUP BY s""",
+        List.of(
+            new Object[]{"3.000000000", 1L},
+            new Object[]{"5.000000000", 2L},
+            new Object[]{"8.000000000", 1L}
+        )
+    );
+  }
+
+  /**
+   * The join must get the sums as strings.
+   * The default planner returns NULL for them.
+   */
+  @Test
+  public void testSortMergeJoinWithBigSum()
+  {
+    testQuery(
+        PlannerStrategy.DECOUPLED,
+        """
+            SELECT x.dim2, x.s
+            FROM (SELECT dim2, BIG_SUM(m1) AS s FROM foo GROUP BY dim2) x
+            JOIN foo y ON x.dim2 = y.dim2""",
+        List.of(
+            new Object[]{"", "3.000000000"},
+            new Object[]{"a", "5.000000000"},
+            new Object[]{"a", "5.000000000"},
+            new Object[]{"abc", "5.000000000"}
+        )
     );
   }
 
