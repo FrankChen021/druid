@@ -307,6 +307,28 @@ public class CalciteWindowOrderQueryTest extends BaseCalciteQueryTest
   }
 
   /**
+   * The planner can also filter m1 first and then group by dim1, m1, but the native engine sorts these groups by dim1.
+   */
+  @Test
+  public void testWindowFunctionAboveHaving()
+  {
+    assertRows(
+        """
+            SELECT m1, dim1, COUNT(*) AS c, SUM(COUNT(*)) OVER () AS total
+            FROM foo
+            GROUP BY m1, dim1
+            HAVING SUM(cnt) > 0 AND m1 > 1
+            ORDER BY m1
+            """,
+        new Object[]{2.0f, "10.1", 1L, 5L},
+        new Object[]{3.0f, "2", 1L, 5L},
+        new Object[]{4.0f, "1", 1L, 5L},
+        new Object[]{5.0f, "def", 1L, 5L},
+        new Object[]{6.0f, "abc", 1L, 5L}
+    );
+  }
+
+  /**
    * NULL comes first, although it's the last row.
    */
   @Test
