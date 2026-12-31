@@ -1004,6 +1004,39 @@ public class CalciteUnionQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testUnionAllWithLimitedInputsAndLimit()
+  {
+    // MSQ doesn't support a top-level union with a limit as an input.
+    msqIncompatible();
+
+    // The limit of the union reads its inputs through yielders, even if the caller reads all rows at once, like the HTTP API.
+    testBuilder()
+        .sql(
+            """
+                (SELECT dim1, SUM(cnt)
+                FROM foo
+                GROUP BY dim1
+                ORDER BY dim1
+                LIMIT 2)
+                UNION ALL
+                (SELECT dim2, SUM(cnt)
+                FROM foo
+                GROUP BY dim2
+                ORDER BY dim2
+                LIMIT 2)
+                LIMIT 3"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", 1L},
+                new Object[]{"1", 1L},
+                new Object[]{null, 2L}
+            )
+        )
+        .run();
+  }
+
+  @Test
   public void testUnionAllTablesColumnCountMismatch()
   {
     try {
