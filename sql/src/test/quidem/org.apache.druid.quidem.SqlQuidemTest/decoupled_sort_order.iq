@@ -238,3 +238,25 @@ DruidWindow(window#0=[window(order by [1] rows between UNBOUNDED PRECEDING and C
         DruidTableScan(table=[[druid, foo]], druid=[logical])
 
 !druidPlan
+
+# The rows of this list are sorted by x and also by y. A window function fails if its input claims both orders.
+
+SELECT 'a' AS c, x, x + y AS s, SUM(y) OVER (ORDER BY x) AS total
+FROM (VALUES (1, 3), (2, 4)) AS t(x, y)
+ORDER BY c, x;
++---+---+---+-------+
+| c | x | s | total |
++---+---+---+-------+
+| a | 1 | 4 |     3 |
+| a | 2 | 6 |     7 |
++---+---+---+-------+
+(2 rows)
+
+!ok
+DruidProject(c=['a'], x=[$0], s=[$2], total=[$3], druid=[logical])
+  DruidSort(sort0=[$0], dir0=[ASC], druid=[logical])
+    DruidWindow(window#0=[window(order by [0] aggs [SUM($1)])])
+      DruidProject(x=[$0], y=[$1], s=[+($0, $1)], druid=[logical])
+        DruidValues(tuples=[[{ 1, 3 }, { 2, 4 }]])
+
+!druidPlan

@@ -28,7 +28,6 @@ import org.apache.calcite.plan.RelOptRule;
 import org.apache.calcite.plan.RelTraitSet;
 import org.apache.calcite.plan.volcano.VolcanoPlanner;
 import org.apache.calcite.rel.RelCollation;
-import org.apache.calcite.rel.RelCollationTraitDef;
 import org.apache.calcite.rel.RelCollations;
 import org.apache.calcite.rel.RelFieldCollation;
 import org.apache.calcite.rel.RelHomogeneousShuttle;
@@ -125,23 +124,17 @@ public class DruidLogicalConventionProgram implements Program
     public RelNode visit(final RelNode other)
     {
       final RelNode rel = super.visit(other);
-      final List<RelCollation> collations;
+      final RelCollation collation;
       if (rel instanceof Project project) {
-        collations = project.getInput()
-                            .getTraitSet()
-                            .getCollations()
-                            .stream()
-                            .map(collation -> project(collation, project.getProjects()))
-                            .filter(collation -> !collation.getFieldCollations().isEmpty())
-                            .distinct()
-                            .sorted()
-                            .toList();
+        // A VALUES list can be in several orders at the same time, but Windowing fails if its input claims more than one.
+        // In this case, simplify() returns no order at all.
+        collation = project(project.getInput().getTraitSet().simplify().getCollation(), project.getProjects());
       } else if (rel instanceof Filter filter && filter.getInput() instanceof Project project) {
-        collations = project.getTraitSet().getCollations();
+        collation = project.getTraitSet().getCollation();
       } else {
         return rel;
       }
-      return rel.copy(rel.getTraitSet().replace(RelCollationTraitDef.INSTANCE, collations), rel.getInputs());
+      return rel.copy(rel.getTraitSet().replace(collation), rel.getInputs());
     }
 
     /**
