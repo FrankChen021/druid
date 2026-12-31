@@ -46,7 +46,9 @@ public class SubstringOperatorConversion implements SqlOperatorConversion
       .operatorBuilder("SUBSTRING")
       .operandTypes(SqlTypeFamily.CHARACTER, SqlTypeFamily.INTEGER, SqlTypeFamily.INTEGER)
       .functionCategory(SqlFunctionCategory.STRING)
-      .returnTypeInference(ReturnTypes.ARG0.andThen(SqlTypeTransforms.FORCE_NULLABLE))
+      // A string constant is a CHAR, but the result must be a VARCHAR:
+      // if the planner calculates a CHAR, it pads the value with spaces to the length of the type.
+      .returnTypeInference(ReturnTypes.ARG0_NULLABLE_VARYING.andThen(SqlTypeTransforms.FORCE_NULLABLE))
       .requiredOperandCount(2)
       .build();
 

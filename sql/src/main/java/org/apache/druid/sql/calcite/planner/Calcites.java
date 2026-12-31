@@ -35,6 +35,7 @@ import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.SqlOperatorBinding;
 import org.apache.calcite.sql.type.SqlReturnTypeInference;
 import org.apache.calcite.sql.type.SqlTypeName;
+import org.apache.calcite.sql.type.SqlTypeTransforms;
 import org.apache.calcite.sql.type.SqlTypeUtil;
 import org.apache.calcite.util.ConversionUtil;
 import org.apache.calcite.util.DateString;
@@ -596,6 +597,24 @@ public class Calcites
     }
   }
 
+  /**
+   * Returns the given array type, but with {@code VARCHAR} instead of {@code CHAR} elements.
+   * The elements of {@code ARRAY['abc']} are {@code CHAR(3)}: if the planner calculates an array of this type,
+   * it pads shorter elements, like the one that {@code ARRAY_APPEND(ARRAY['abc'], 'd')} adds, with spaces.
+   */
+  private static RelDataType withVaryingElements(final SqlOperatorBinding opBinding, final RelDataType arrayType)
+  {
+    final RelDataType elementType = arrayType.getComponentType();
+    if (elementType.getSqlTypeName() != SqlTypeName.CHAR) {
+      return arrayType;
+    }
+    return SqlTypeUtil.createArrayType(
+        opBinding.getTypeFactory(),
+        SqlTypeTransforms.TO_VARYING.transformType(opBinding, elementType),
+        arrayType.isNullable()
+    );
+  }
+
   public static class Arg0NullableArrayTypeInference implements SqlReturnTypeInference
   {
     @Override
@@ -603,7 +622,7 @@ public class Calcites
     {
       RelDataType type = opBinding.getOperandType(0);
       if (SqlTypeUtil.isArray(type)) {
-        return type;
+        return withVaryingElements(opBinding, type);
       }
       return Calcites.createSqlArrayTypeWithNullability(
           opBinding.getTypeFactory(),
@@ -620,7 +639,7 @@ public class Calcites
     {
       RelDataType type = opBinding.getOperandType(1);
       if (SqlTypeUtil.isArray(type)) {
-        return type;
+        return withVaryingElements(opBinding, type);
       }
       return Calcites.createSqlArrayTypeWithNullability(
           opBinding.getTypeFactory(),
