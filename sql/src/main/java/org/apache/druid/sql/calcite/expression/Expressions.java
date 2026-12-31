@@ -39,6 +39,7 @@ import org.apache.druid.java.util.common.ISE;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.java.util.common.granularity.Granularity;
 import org.apache.druid.math.expr.Expr;
+import org.apache.druid.math.expr.ExprEval;
 import org.apache.druid.math.expr.ExpressionType;
 import org.apache.druid.query.aggregation.PostAggregator;
 import org.apache.druid.query.expression.TimestampFloorExprMacro;
@@ -59,6 +60,7 @@ import org.apache.druid.segment.column.ColumnHolder;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.segment.column.Types;
+import org.apache.druid.segment.column.ValueType;
 import org.apache.druid.sql.calcite.filtration.BoundRefKey;
 import org.apache.druid.sql.calcite.filtration.Bounds;
 import org.apache.druid.sql.calcite.filtration.Filtration;
@@ -74,6 +76,7 @@ import org.joda.time.Interval;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
@@ -504,6 +507,63 @@ public class Expressions
   }
 
   /**
+   * Whether a filter that reads the column of an expression directly would lose a cast.
+   * The planner treats a cast of a column as a direct access of this column,
+   * see {@link org.apache.druid.sql.calcite.expression.builtin.CastOperatorConversion}.
+   *
+   * Filters convert strings to numbers themselves, but they don't cut off fractions, even if the cast is to BIGINT.
+   * Implicit casts depend on that: {@code stringColumn > 10} means {@code CAST(stringColumn AS INTEGER) > 10},
+   * and has to match '10.5'.
+   *
+   * @param expression   expression that the filter compares
+   * @param rowSignature signature of the rows that the expression reads
+   * @param matchValues  values that the filter compares the expression with, or null if they aren't known
+   */
+  public static boolean losesCastInFilter(
+      final DruidExpression expression,
+      final RowSignature rowSignature,
+      @Nullable final List<RexNode> matchValues
+  )
+  {
+    if (!expression.isDirectColumnAccess()) {
+      return false;
+    }
+
+    final ColumnType columnType = rowSignature.getColumnType(expression.getDirectColumn()).orElse(null);
+    final ColumnType outputType = expression.getDruidType();
+    if (columnType == null || outputType == null || columnType.equals(outputType)) {
+      return false;
+    } else if (columnType.isArray()) {
+      return true;
+    } else if (columnType.isNumeric() && outputType.is(ValueType.LONG)) {
+      // The filter doesn't cut off the fraction.
+      return true;
+    } else if (columnType.isNumeric() && outputType.is(ValueType.STRING)) {
+      // The filter parses the match values, so it finds 5 for '05'.
+      return matchValues == null || !matchValues.stream().allMatch(value -> canCompareAsNumber(value, columnType));
+    } else {
+      return false;
+    }
+  }
+
+  /**
+   * Whether numbers of the given type have this text exactly if they equal the number in the text.
+   */
+  private static boolean canCompareAsNumber(final RexNode value, final ColumnType numberType)
+  {
+    if (!(value instanceof RexLiteral) || !SqlTypeName.CHAR_TYPES.contains(value.getType().getSqlTypeName())) {
+      return false;
+    }
+    final String text = RexLiteral.stringValue(value);
+    final Number number = ExprEval.computeNumber(text);
+    if (number == null) {
+      // No number has this text. But if it's in a list, the index of a DOUBLE column would find NULL.
+      return numberType.is(ValueType.LONG);
+    }
+    return number.toString().equals(text) && (number instanceof Long) == numberType.is(ValueType.LONG);
+  }
+
+  /**
    * Translates to a simple leaf filter, i.e. not an "expression" type filter. Note that the filter may still
    * reference expression virtual columns, if and only if "virtualColumnRegistry" is defined.
    *
@@ -672,7 +732,8 @@ public class Expressions
 
       String column;
       final ExtractionFn extractionFn;
-      if (lhsExpression.isSimpleExtraction()) {
+      if (lhsExpression.isSimpleExtraction()
+          && !losesCastInFilter(lhsExpression, rowSignature, Collections.singletonList(rhs))) {
         column = lhsExpression.getSimpleExtraction().getColumn();
         extractionFn = lhsExpression.getSimpleExtraction().getExtractionFn();
       } else if (virtualColumnRegistry != null) {

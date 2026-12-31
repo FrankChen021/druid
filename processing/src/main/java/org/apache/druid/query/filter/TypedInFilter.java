@@ -36,14 +36,10 @@ import com.google.common.collect.Sets;
 import com.google.common.collect.TreeRangeSet;
 import com.google.common.hash.Hasher;
 import com.google.common.hash.Hashing;
-import com.google.common.primitives.Doubles;
 import it.unimi.dsi.fastutil.doubles.DoubleOpenHashSet;
-import it.unimi.dsi.fastutil.doubles.DoubleSet;
 import it.unimi.dsi.fastutil.floats.FloatOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
-import it.unimi.dsi.fastutil.longs.LongSet;
 import it.unimi.dsi.fastutil.objects.ObjectArrays;
-import org.apache.druid.common.guava.GuavaUtils;
 import org.apache.druid.error.InvalidInput;
 import org.apache.druid.java.util.common.IAE;
 import org.apache.druid.java.util.common.StringUtils;
@@ -233,7 +229,8 @@ public class TypedInFilter extends AbstractOptimizableDimFilter implements Filte
       return FalseDimFilter.instance();
     } else if (matchValues.size() == 1) {
       if (matchValues.get(0) == null) {
-        return NullFilter.forColumn(column);
+        // As numbers, strings that aren't numbers are null, but a NullFilter wouldn't match them.
+        return matchValueType.isNumeric() ? this : NullFilter.forColumn(column);
       }
       return new EqualityFilter(
           column,
@@ -546,43 +543,18 @@ public class TypedInFilter extends AbstractOptimizableDimFilter implements Filte
         final int index = Collections.binarySearch(sortedValues, value, comparator);
         return DruidPredicateMatch.of(index >= 0);
       };
-    } else if (matchValueType.is(ValueType.LONG)) {
-      final LongSet valueSet = new LongOpenHashSet(sortedValues.size());
-      for (Object o : sortedValues) {
-        final Long l = DimensionHandlerUtils.convertObjectToLong(o);
-        if (l != null) {
-          valueSet.add(l.longValue());
-        }
-      }
-      return value -> {
-        if (value == null) {
-          return containsNull ? DruidPredicateMatch.TRUE : DruidPredicateMatch.UNKNOWN;
-        }
-        final Long castValue = GuavaUtils.tryParseLong(value);
-        if (castValue == null) {
-          return DruidPredicateMatch.FALSE;
-        }
-        return DruidPredicateMatch.of(valueSet.contains(castValue));
-      };
     } else if (matchValueType.isNumeric()) {
-      // double or float
-      final DoubleSet valueSet = new DoubleOpenHashSet(sortedValues.size());
-      for (Object o : sortedValues) {
-        Double d = DimensionHandlerUtils.convertObjectToDouble(o);
-        if (d != null) {
-          valueSet.add(d.doubleValue());
-        }
+      final DruidObjectPredicate<String> numericPredicate = DruidObjectPredicate.numericValue(
+          matchValueType,
+          createLongPredicate(sortedValues, matchValueType),
+          createDoublePredicate(sortedValues, matchValueType)
+      );
+      if (!containsNull) {
+        return numericPredicate;
       }
       return value -> {
-        if (value == null) {
-          return containsNull ? DruidPredicateMatch.TRUE : DruidPredicateMatch.UNKNOWN;
-        }
-
-        final Double d = Doubles.tryParse(value);
-        if (d == null) {
-          return DruidPredicateMatch.FALSE;
-        }
-        return DruidPredicateMatch.of(valueSet.contains(d));
+        final DruidPredicateMatch match = numericPredicate.apply(value);
+        return match == DruidPredicateMatch.UNKNOWN ? DruidPredicateMatch.TRUE : match;
       };
     }
 

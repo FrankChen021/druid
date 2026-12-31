@@ -90,7 +90,9 @@ public class ScalarInArrayOperatorConversion extends DirectOperatorConversion
       return null;
     }
 
-    if (scalarExpression.isDirectColumnAccess()) {
+    final List<RexNode> matchValues = arrayOperand instanceof RexCall ? ((RexCall) arrayOperand).getOperands() : null;
+    if (scalarExpression.isDirectColumnAccess()
+        && !Expressions.losesCastInFilter(scalarExpression, rowSignature, matchValues)) {
       scalarColumn = scalarExpression.getDirectColumn();
       scalarExtractionFn = null;
     } else if (scalarExpression.isSimpleExtraction() && plannerContext.isUseLegacyInFilter()) {

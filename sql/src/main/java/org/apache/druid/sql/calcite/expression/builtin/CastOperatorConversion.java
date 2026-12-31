@@ -123,6 +123,17 @@ public class CastOperatorConversion implements SqlOperatorConversion
       } else if (SqlTypeName.INTERVAL_TYPES.contains(fromType) && toExpressionType.is(ExprType.LONG)) {
         // intervals can be longs without an explicit cast
         typeCastExpression = operandExpression;
+      } else if (isCastOfColumn(operandExpression, rowSignature, fromExpressionType)) {
+        // The reader of a simple extraction can only do one cast, since it doesn't know about the type in between.
+        typeCastExpression = DruidExpression.ofExpression(
+            toDruidType,
+            args -> StringUtils.format(
+                "CAST(%s, '%s')",
+                args.getFirst().getExpression(),
+                toExpressionType.asTypeString()
+            ),
+            ImmutableList.of(operandExpression)
+        );
       } else {
         // Ignore casts for simple extractions (use Function.identity) since it is ok in many cases.
         typeCastExpression = operandExpression.map(
@@ -143,6 +154,21 @@ public class CastOperatorConversion implements SqlOperatorConversion
         return typeCastExpression;
       }
     }
+  }
+
+  /**
+   * Whether an expression of the given type reads a column directly that has another type.
+   */
+  private static boolean isCastOfColumn(
+      final DruidExpression expression,
+      final RowSignature rowSignature,
+      final ExpressionType expressionType
+  )
+  {
+    return expression.isDirectColumnAccess()
+           && rowSignature.getColumnType(expression.getDirectColumn())
+                          .map(columnType -> !expressionType.equals(ExpressionType.fromColumnType(columnType)))
+                          .orElse(false);
   }
 
   private static DruidExpression castCharToDateTime(

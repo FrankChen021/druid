@@ -103,8 +103,10 @@ public class ArrayOverlapOperatorConversion extends BaseExpressionDimFilterOpera
     // Converts array_overlaps() function into an OR of Selector filters if possible.
     final DruidExpression leftExpr = druidExpressions.get(0);
     final DruidExpression rightExpr = druidExpressions.get(1);
-    final boolean leftSimpleExtractionExpr = leftExpr.isSimpleExtraction();
-    final boolean rightSimpleExtractionExpr = rightExpr.isSimpleExtraction();
+    final boolean leftSimpleExtractionExpr =
+        leftExpr.isSimpleExtraction() && !Expressions.losesCastInFilter(leftExpr, rowSignature, null);
+    final boolean rightSimpleExtractionExpr =
+        rightExpr.isSimpleExtraction() && !Expressions.losesCastInFilter(rightExpr, rowSignature, null);
     final DruidExpression simpleExtractionExpr;
     final DruidExpression complexExpr;
 

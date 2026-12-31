@@ -996,26 +996,16 @@ WHERE (c=''
   AND NOT c='3'
   AND NOT c='999'
   AND NOT c=999;
-+----------+
-| c        |
-+----------+
-| 1        |
-| 1        |
-| 1        |
-| 1        |
-| 1        |
-| my_empty |
-| my_empty |
-| my_empty |
-| my_empty |
-| my_empty |
-| my_null  |
-| my_null  |
-| my_null  |
-| my_null  |
-| my_null  |
-+----------+
-(15 rows)
++---+
+| c |
++---+
+| 1 |
+| 1 |
+| 1 |
+| 1 |
+| 1 |
++---+
+(5 rows)
 
 !ok
 
@@ -1041,26 +1031,16 @@ FROM
      AND NOT c='3'
      AND NOT c='999'
      AND NOT c=999);
-+----------+
-| c        |
-+----------+
-| 1        |
-| 1        |
-| 1        |
-| 1        |
-| 1        |
-| my_empty |
-| my_empty |
-| my_empty |
-| my_empty |
-| my_empty |
-| my_null  |
-| my_null  |
-| my_null  |
-| my_null  |
-| my_null  |
-+----------+
-(15 rows)
++---+
+| c |
++---+
+| 1 |
+| 1 |
+| 1 |
+| 1 |
+| 1 |
++---+
+(5 rows)
 
 !ok
 
@@ -1110,26 +1090,16 @@ WHERE (c=''
   AND NOT c='3'
   AND NOT c='999'
   AND NOT c=999;
-+----------+
-| c        |
-+----------+
-| 1        |
-| 1        |
-| 1        |
-| 1        |
-| 1        |
-| my_empty |
-| my_empty |
-| my_empty |
-| my_empty |
-| my_empty |
-| my_null  |
-| my_null  |
-| my_null  |
-| my_null  |
-| my_null  |
-+----------+
-(15 rows)
++---+
+| c |
++---+
+| 1 |
+| 1 |
+| 1 |
+| 1 |
+| 1 |
++---+
+(5 rows)
 
 !ok
 
@@ -1154,26 +1124,16 @@ WHERE (c=''
   AND NOT c='3'
   AND NOT c='999'
   AND NOT c=999;
-+----------+
-| c        |
-+----------+
-| 1        |
-| 1        |
-| 1        |
-| 1        |
-| 1        |
-| my_empty |
-| my_empty |
-| my_empty |
-| my_empty |
-| my_empty |
-| my_null  |
-| my_null  |
-| my_null  |
-| my_null  |
-| my_null  |
-+----------+
-(15 rows)
++---+
+| c |
++---+
+| 1 |
+| 1 |
+| 1 |
+| 1 |
+| 1 |
++---+
+(5 rows)
 
 !ok
 
