@@ -56,6 +56,7 @@ import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.QueryUtils;
 import org.apache.druid.sql.calcite.planner.querygen.DruidQueryGenerator;
 import org.apache.druid.sql.calcite.run.EngineFeature;
+import org.apache.druid.sql.calcite.run.NativeSqlEngine;
 import org.apache.druid.sql.calcite.run.QueryMaker;
 
 import java.util.ArrayList;
@@ -90,6 +91,10 @@ import java.util.function.UnaryOperator;
  * <li>
  * An INNER join drops the columns of its right input if the query itself reads none of them, even if an UNNEST above the join needs them.
  * If there is such an UNNEST, the subquery keeps an INNER join in the left input out of its datasource.
+ * </li>
+ * <li>
+ * An MSQ task runs a join and the UNNEST above it in one stage. With a filter between them, the UNNEST needs a stage of its own.
+ * This saves no stage, and later stages read a multi-value column of the right input as one string.
  * </li>
  * </ul>
  * The other joins in the datasource of a RIGHT join, a FULL join or a sort stay as they are, too:
@@ -172,10 +177,13 @@ public class JoinLeftInputPullUpProgram implements Program
   }
 
   /**
-   * Handles the input of an UNNEST. Its joins keep the subqueries that hide an INNER join.
+   * Handles the input of an UNNEST. Its joins keep the subqueries that hide an INNER join, and all subqueries in MSQ tasks.
    */
   private RelNode visitInputOfUnnest(final RelNode rel)
   {
+    if (!NativeSqlEngine.NAME.equals(plannerContext.getEngine().name())) {
+      return visitFilteredDataSource(rel);
+    }
     if (rel instanceof Join join && isBroadcastJoin(join) && isInnerOrLeftJoin(join)) {
       final Set<JoinRelType> innerJoin = Set.of(JoinRelType.INNER);
       final boolean hidesInnerJoin = !readsJoin(join.getLeft(), innerJoin)

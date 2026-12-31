@@ -42,7 +42,9 @@ import org.apache.druid.query.QueryContext;
 import org.apache.druid.sql.calcite.planner.DruidTypeSystem;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.run.EngineFeature;
+import org.apache.druid.sql.calcite.run.NativeSqlEngine;
 import org.apache.druid.sql.calcite.run.QueryMaker;
+import org.apache.druid.sql.calcite.run.SqlEngine;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -74,6 +76,9 @@ public class JoinLeftInputPullUpProgramTest
     plannerContext = Mockito.mock(PlannerContext.class);
     Mockito.when(plannerContext.queryContext()).thenReturn(QueryContext.empty());
     Mockito.when(plannerContext.getJoinAlgorithm()).thenReturn(JoinAlgorithm.BROADCAST);
+    final SqlEngine engine = Mockito.mock(SqlEngine.class);
+    Mockito.when(engine.name()).thenReturn(NativeSqlEngine.NAME);
+    Mockito.when(plannerContext.getEngine()).thenReturn(engine);
     cluster = RelOptCluster.create(new HepPlanner(HepProgram.builder().build()), new RexBuilder(DruidTypeSystem.TYPE_FACTORY));
     builder = RelFactories.LOGICAL_BUILDER.create(cluster, null);
   }
@@ -592,6 +597,35 @@ public class JoinLeftInputPullUpProgramTest
                     LogicalTableScan(table=[[a]])
                     LogicalTableScan(table=[[b]])
                   LogicalTableScan(table=[[c]])
+            """
+    );
+  }
+
+  /**
+   * An MSQ task runs the UNNEST in the stage of the join that it reads, so this join stays as it is.
+   * The subquery has a stage of its own, so its filter can move above its join.
+   */
+  @Test
+  public void test_unnestAboveJoinInMSQTask()
+  {
+    Mockito.when(plannerContext.getEngine().name()).thenReturn("msq-task");
+    scan("a").filter(isPositive("l"));
+    scan("b");
+    join(JoinRelType.LEFT);
+    builder.project(upper("s"));
+    scan("c");
+    join(JoinRelType.LEFT);
+    unnestFirstField();
+    assertPlan(
+        """
+            LogicalUnnest(unnestExpr=[$0])
+              LogicalJoin(condition=[=($0, $1)], joinType=[left])
+                LogicalProject($f0=[UPPER($0)])
+                  LogicalFilter(condition=[>($1, 0)])
+                    LogicalJoin(condition=[=($0, $2)], joinType=[left])
+                      LogicalTableScan(table=[[a]])
+                      LogicalTableScan(table=[[b]])
+                LogicalTableScan(table=[[c]])
             """
     );
   }
