@@ -36,6 +36,7 @@ import org.apache.druid.query.Queries;
 import org.apache.druid.query.Query;
 import org.apache.druid.query.Result;
 import org.apache.druid.query.aggregation.AggregatorFactory;
+import org.apache.druid.query.aggregation.AggregatorUtil;
 import org.apache.druid.query.aggregation.PostAggregator;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.filter.DimFilter;
@@ -47,7 +48,6 @@ import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.segment.column.RowSignature.Finalization;
 
 import javax.annotation.Nullable;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -245,7 +245,14 @@ public class TimeseriesQuery extends BaseQuery<Result<TimeseriesResultValue>>
     if (!context().isOptimizeAggregators()) {
       return this;
     }
-    return Druids.TimeseriesQueryBuilder.copy(this).aggregators(optimizeAggs(optimizationContext)).build();
+    final List<AggregatorFactory> optimizedAggs = AggregatorUtil.optimizeForSegment(
+        aggregatorSpecs,
+        optimizationContext
+    );
+    // This is called once per segment, and most aggregators do not change: avoid rebuilding the query for those.
+    return optimizedAggs == aggregatorSpecs
+           ? this
+           : Druids.TimeseriesQueryBuilder.copy(this).aggregators(optimizedAggs).build();
   }
 
   @Override
@@ -268,15 +275,6 @@ public class TimeseriesQuery extends BaseQuery<Result<TimeseriesResultValue>>
   public TimeseriesQuery withPostAggregatorSpecs(final List<PostAggregator> postAggregatorSpecs)
   {
     return Druids.TimeseriesQueryBuilder.copy(this).postAggregators(postAggregatorSpecs).build();
-  }
-
-  private List<AggregatorFactory> optimizeAggs(PerSegmentQueryOptimizationContext optimizationContext)
-  {
-    List<AggregatorFactory> optimizedAggs = new ArrayList<>();
-    for (AggregatorFactory aggregatorFactory : aggregatorSpecs) {
-      optimizedAggs.add(aggregatorFactory.optimizeForSegment(optimizationContext));
-    }
-    return optimizedAggs;
   }
 
   @Override

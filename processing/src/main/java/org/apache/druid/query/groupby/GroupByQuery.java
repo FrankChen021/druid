@@ -50,6 +50,7 @@ import org.apache.druid.query.QueryContexts;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.TableDataSource;
 import org.apache.druid.query.aggregation.AggregatorFactory;
+import org.apache.druid.query.aggregation.AggregatorUtil;
 import org.apache.druid.query.aggregation.PostAggregator;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.dimension.DefaultDimensionSpec;
@@ -900,11 +901,12 @@ public class GroupByQuery extends BaseQuery<ResultRow>
     if (!context().isOptimizeAggregators()) {
       return this;
     }
-    final List<AggregatorFactory> optimizedAggs = new ArrayList<>(aggregatorSpecs.size());
-    for (AggregatorFactory aggregatorFactory : aggregatorSpecs) {
-      optimizedAggs.add(aggregatorFactory.optimizeForSegment(optimizationContext));
-    }
-    return withAggregatorSpecs(optimizedAggs);
+    final List<AggregatorFactory> optimizedAggs = AggregatorUtil.optimizeForSegment(
+        aggregatorSpecs,
+        optimizationContext
+    );
+    // This is called once per segment, and most aggregators do not change: avoid rebuilding the query for those.
+    return optimizedAggs == aggregatorSpecs ? this : withAggregatorSpecs(optimizedAggs);
   }
 
   private static void verifyOutputNames(

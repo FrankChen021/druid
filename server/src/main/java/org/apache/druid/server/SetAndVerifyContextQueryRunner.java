@@ -29,6 +29,8 @@ import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.context.ResponseContext;
 import org.apache.druid.server.initialization.ServerConfig;
 
+import javax.annotation.Nullable;
+
 /**
  * Use this QueryRunner to set and verify Query contexts.
  */
@@ -37,21 +39,55 @@ public class SetAndVerifyContextQueryRunner<T> implements QueryRunner<T>
   private final ServerConfig serverConfig;
   private final QueryRunner<T> baseRunner;
   private final long startTimeMillis;
+  @Nullable
+  private final SharedState<T> sharedState;
 
   public SetAndVerifyContextQueryRunner(ServerConfig serverConfig, QueryRunner<T> baseRunner)
   {
+    this(serverConfig, baseRunner, null);
+  }
+
+  /**
+   * Creates a runner that is one of many that wrap the pieces of a single query, such as its segments on a data
+   * server. Runners that are given the same {@link SharedState} measure the query timeout from the same start time,
+   * and set and verify the context only once for all of them, as long as they are run with the same query.
+   *
+   * @param sharedState state shared with the other runners of the same query, or null to share nothing. All runners
+   *                    that share it must be created with the same {@link ServerConfig}.
+   */
+  public SetAndVerifyContextQueryRunner(
+      final ServerConfig serverConfig,
+      final QueryRunner<T> baseRunner,
+      @Nullable final SharedState<T> sharedState
+  )
+  {
     this.serverConfig = serverConfig;
     this.baseRunner = baseRunner;
-    this.startTimeMillis = System.currentTimeMillis();
+    this.startTimeMillis = sharedState == null ? System.currentTimeMillis() : sharedState.startTimeMillis;
+    this.sharedState = sharedState;
   }
 
   @Override
   public Sequence<T> run(QueryPlus<T> queryPlus, ResponseContext responseContext)
   {
-    return baseRunner.run(
-        QueryPlus.wrap(withTimeoutAndMaxScatterGatherBytes(queryPlus.getQuery(), serverConfig)),
-        responseContext
-    );
+    return baseRunner.run(QueryPlus.wrap(setAndVerifyContext(queryPlus.getQuery())), responseContext);
+  }
+
+  private Query<T> setAndVerifyContext(final Query<T> query)
+  {
+    if (sharedState == null) {
+      return withTimeoutAndMaxScatterGatherBytes(query, serverConfig);
+    }
+
+    // Every runner that shares this state has the same start time, and they are all built with the same server
+    // config, so for the same query they would all compute the same thing. A race here only repeats that work.
+    final QueryWithContext<T> last = sharedState.last;
+    if (last != null && last.query == query) {
+      return last.queryWithContext;
+    }
+    final Query<T> queryWithContext = withTimeoutAndMaxScatterGatherBytes(query, serverConfig);
+    sharedState.last = new QueryWithContext<>(query, queryWithContext);
+    return queryWithContext;
   }
 
   public Query<T> withTimeoutAndMaxScatterGatherBytes(Query<T> query, ServerConfig serverConfig)
@@ -89,5 +125,33 @@ public class SetAndVerifyContextQueryRunner<T> implements QueryRunner<T>
     return newQuery.withOverriddenContext(
         QueryContext.ofMap(QueryContextParameters.QUERY_FAIL_TIME, failTime)
     );
+  }
+
+  /**
+   * State shared by the {@link SetAndVerifyContextQueryRunner runners} of a single run of a single query, all of
+   * which must be created with the same {@link ServerConfig}. Remembers the most recent query that had its context
+   * set and verified, so runners that are run with that same query instance do not rebuild it again.
+   *
+   * <p>Only one query is remembered, and it is matched by identity. Runners that are each run with a different query
+   * instance (as when a query engine rewrites the query for each segment) therefore get the right result, but
+   * nothing is saved for them.
+   */
+  public static class SharedState<T>
+  {
+    private final long startTimeMillis = System.currentTimeMillis();
+    @Nullable
+    private volatile QueryWithContext<T> last;
+  }
+
+  private static class QueryWithContext<T>
+  {
+    private final Query<T> query;
+    private final Query<T> queryWithContext;
+
+    private QueryWithContext(final Query<T> query, final Query<T> queryWithContext)
+    {
+      this.query = query;
+      this.queryWithContext = queryWithContext;
+    }
   }
 }
