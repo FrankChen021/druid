@@ -447,7 +447,6 @@ public class CalciteTimeConditionQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
-  @NotYetSupported(Modes.DD_WINDOW)
   @Test
   public void testWindowOverJoin()
   {

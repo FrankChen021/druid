@@ -127,12 +127,15 @@ public class CalciteWindowQueryTest extends BaseCalciteQueryTest
       if (results.exception != null) {
         throw new RE(results.exception, "Failed to execute because of exception.");
       }
-      Assertions.assertEquals(1, results.recordedQueries.size());
-
       maybeDumpActualResults(results.results);
-      if (input.expectedOperators != null) {
-        final WindowOperatorQuery query = getWindowOperatorQuery(results.recordedQueries);
-        validateOperators(input.expectedOperators, query.getOperators());
+
+      // MSQ engines run stages instead of native queries.
+      if (!isRunningMSQ()) {
+        Assertions.assertEquals(1, results.recordedQueries.size());
+        if (input.expectedOperators != null) {
+          final WindowOperatorQuery query = getWindowOperatorQuery(results.recordedQueries);
+          validateOperators(input.expectedOperators, query.getOperators());
+        }
       }
 
       final RowSignature outputSignature = results.signature;
@@ -290,29 +293,37 @@ public class CalciteWindowQueryTest extends BaseCalciteQueryTest
     final DruidException e = Assertions.assertThrows(
         DruidException.class,
         () -> testBuilder()
-            .sql("select cityName, countryName, array_to_mv(array[1,length(cityName)]),\n"
-                 + "row_number() over (partition by  array_to_mv(array[1,length(cityName)]) order by countryName, cityName)\n"
-                 + "from wikipedia\n"
-                 + "where countryName in ('Austria', 'Republic of Korea') and cityName is not null\n"
-                 + "order by 1, 2, 3")
+            .sql(
+                """
+                    select
+                      cityName, countryName, array_to_mv(array[1,length(cityName)]),
+                      row_number() over (partition by array_to_mv(array[1,length(cityName)]) order by countryName, cityName)
+                    from wikipedia
+                    where countryName in ('Austria', 'Republic of Korea') and cityName is not null
+                    order by 1, 2, 3"""
+            )
             .queryContext(DEFAULT_QUERY_CONTEXT)
             .run()
     );
 
     assertEquals(
-        "Encountered a multi value column [v0]. Window processing does not support MVDs. "
-        + "Consider using UNNEST or MV_TO_ARRAY.",
+        "Encountered a multi value column" + (isRunningMSQ() ? "" : " [v0]") + ". "
+        + "Window processing does not support MVDs. Consider using UNNEST or MV_TO_ARRAY.",
         e.getMessage()
     );
 
     final DruidException e1 = Assertions.assertThrows(
         DruidException.class,
         () -> testBuilder()
-            .sql("select cityName, countryName, array_to_mv(array[1,length(cityName)]),\n"
-                 + "row_number() over (partition by  array_to_mv(array[1,length(cityName)]) order by countryName, cityName)\n"
-                 + "from wikipedia\n"
-                 + "where countryName in ('Austria', 'Republic of Korea') and cityName is not null\n"
-                 + "order by 1, 2, 3")
+            .sql(
+                """
+                    select
+                      cityName, countryName, array_to_mv(array[1,length(cityName)]),
+                      row_number() over (partition by array_to_mv(array[1,length(cityName)]) order by countryName, cityName)
+                    from wikipedia
+                    where countryName in ('Austria', 'Republic of Korea') and cityName is not null
+                    order by 1, 2, 3"""
+            )
             .queryContext(
                 QueryContext.builder()
                     .put(QueryContextParameters.DEBUG, true)

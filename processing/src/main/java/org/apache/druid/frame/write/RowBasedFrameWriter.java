@@ -255,6 +255,11 @@ public class RowBasedFrameWriter implements FrameWriter
    */
   private boolean writeDataUsingRowMemory(final MemoryRange<Memory> rowMemory)
   {
+    if (rowMemory.length() == 0) {
+      // A row without columns has no data, and dataMemory may not have a block to copy into yet.
+      return true;
+    }
+
     if (!dataMemory.reserveAdditional(Ints.checkedCast(rowMemory.length()))) {
       return false;
     }

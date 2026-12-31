@@ -66,6 +66,7 @@ import org.apache.druid.sql.calcite.rule.GroupByRules;
 import org.apache.druid.sql.calcite.table.RowSignatures;
 
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -122,8 +123,56 @@ public class Windowing
       final VirtualColumnRegistry virtualColumnRegistry
   )
   {
-    final Window window = Preconditions.checkNotNull(partialQuery.getWindow(), "window");
+    return fromCalciteStuff(
+        Preconditions.checkNotNull(partialQuery.getWindow(), "window"),
+        partialQuery.getSelectProject(),
+        partialQuery.getWindowProject(),
+        partialQuery.getScan().getTraitSet().getTrait(RelCollationTraitDef.INSTANCE),
+        false,
+        plannerContext,
+        sourceRowSignature,
+        rexBuilder,
+        virtualColumnRegistry
+    );
+  }
 
+  /**
+   * Creates the operators of a {@link Window} for an engine that shuffles the rows before each partitioning operator.
+   * A shuffle doesn't keep the order of the rows, so they are sorted again whenever the partition columns change.
+   */
+  @Nonnull
+  public static Windowing forShuffledInput(
+      final Window window,
+      final PlannerContext plannerContext,
+      final RowSignature sourceRowSignature,
+      final VirtualColumnRegistry virtualColumnRegistry
+  )
+  {
+    return fromCalciteStuff(
+        window,
+        null,
+        null,
+        null,
+        true,
+        plannerContext,
+        sourceRowSignature,
+        window.getCluster().getRexBuilder(),
+        virtualColumnRegistry
+    );
+  }
+
+  private static Windowing fromCalciteStuff(
+      final Window window,
+      @Nullable final Project selectProject,
+      @Nullable final Project windowProject,
+      @Nullable final RelCollation inputCollation,
+      final boolean partitioningLosesOrder,
+      final PlannerContext plannerContext,
+      final RowSignature sourceRowSignature,
+      final RexBuilder rexBuilder,
+      final VirtualColumnRegistry virtualColumnRegistry
+  )
+  {
     final List<WindowComputationProcessor> windowGroupProcessors = new ArrayList<>();
     final List<String> windowOutputColumns = new ArrayList<>(sourceRowSignature.getColumnNames());
 
@@ -153,7 +202,7 @@ public class Windowing
               rexBuilder,
               InputAccessor.buildFor(
                   window,
-                  partialQuery.getSelectProject(),
+                  selectProject,
                   sourceRowSignature
               ),
               Collections.emptyList(),
@@ -179,7 +228,7 @@ public class Windowing
                       sourceRowSignature,
                       plannerContext,
                       rexBuilder,
-                      partialQuery.getSelectProject(),
+                      selectProject,
                       window.constants,
                       group
                   )
@@ -207,20 +256,25 @@ public class Windowing
       )));
     }
 
-    List<OperatorFactory> ops = computeWindowOperations(partialQuery, sourceRowSignature, windowGroupProcessors);
+    List<OperatorFactory> ops = computeWindowOperations(
+        inputCollation,
+        partitioningLosesOrder,
+        sourceRowSignature,
+        windowGroupProcessors
+    );
 
     // Apply windowProject, if present.
-    if (partialQuery.getWindowProject() != null) {
+    if (windowProject != null) {
       // We know windowProject is a mapping due to the isMapping() check in DruidRules.
       // check anyway as defensive programming.
-      Preconditions.checkArgument(partialQuery.getWindowProject().isMapping());
+      Preconditions.checkArgument(windowProject.isMapping());
       final Mappings.TargetMapping mapping = Preconditions.checkNotNull(
           Project.getPartialMapping(
-              partialQuery.getWindowProject().getInput().getRowType().getFieldCount(),
-              partialQuery.getWindowProject().getProjects()
+              windowProject.getInput().getRowType().getFieldCount(),
+              windowProject.getProjects()
           ),
           "mapping for windowProject[%s]",
-          partialQuery.getWindowProject()
+          windowProject
       );
 
       final List<String> windowProjectOutputColumns = new ArrayList<>();
@@ -229,7 +283,7 @@ public class Windowing
       }
 
       return new Windowing(
-          RowSignatures.fromRelDataType(windowProjectOutputColumns, partialQuery.getWindowProject().getRowType()),
+          RowSignatures.fromRelDataType(windowProjectOutputColumns, windowProject.getRowType()),
           ops
       );
     } else {
@@ -243,9 +297,13 @@ public class Windowing
 
   /**
    * Computes the list of operators that are to be applied in an optimised order
+   *
+   * @param priorCollation         the order of the input rows, if there is one the operators may rely on
+   * @param partitioningLosesOrder whether partitioning the rows by other columns loses the order they had before
    */
   private static List<OperatorFactory> computeWindowOperations(
-      final PartialDruidQuery partialQuery,
+      @Nullable final RelCollation priorCollation,
+      final boolean partitioningLosesOrder,
       final RowSignature sourceRowSignature,
       List<WindowComputationProcessor> windowGroupProcessors
   )
@@ -256,7 +314,6 @@ public class Windowing
     List<String> priorPartitionColumns = null;
     LinkedHashSet<ColumnWithDirection> priorSortColumns = new LinkedHashSet<>();
 
-    final RelCollation priorCollation = partialQuery.getScan().getTraitSet().getTrait(RelCollationTraitDef.INSTANCE);
     if (priorCollation != null) {
       // Populate initial priorSortColumns using collation of the input to the window operation. Allows us to skip
       // the initial sort operator if the rows were already in the desired order.
@@ -275,6 +332,11 @@ public class Windowing
       }
       sortColumns.addAll(group.getOrdering());
 
+      final boolean partitioningMatches = group.getPartitionColumns().equals(priorPartitionColumns);
+      if (partitioningLosesOrder && !partitioningMatches) {
+        priorSortColumns = new LinkedHashSet<>();
+      }
+
       // Add sorting and partitioning if needed.
       if (!sortMatches(priorSortColumns, sortColumns)) {
         // Sort order needs to change. Resort and repartition.
@@ -282,7 +344,7 @@ public class Windowing
         ops.add(new NaivePartitioningOperatorFactory(group.getPartitionColumns()));
         priorSortColumns = sortColumns;
         priorPartitionColumns = group.getPartitionColumns();
-      } else if (!group.getPartitionColumns().equals(priorPartitionColumns)) {
+      } else if (!partitioningMatches) {
         // Sort order doesn't need to change, but partitioning does. Only repartition.
         ops.add(new NaivePartitioningOperatorFactory(group.getPartitionColumns()));
         priorPartitionColumns = group.getPartitionColumns();
