@@ -203,6 +203,80 @@ public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTes
   }
 
   /**
+   * The planner pushes the limit into both inputs of the outer union, and one of them is the union of the first two queries.
+   * The Broker must not hold the rows of this inner union in memory either.
+   */
+  @Test
+  public void testUnionAllOfThreeInputsLimit()
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 1))
+        .sql(
+            """
+                SELECT dim1, cnt
+                FROM foo
+                WHERE m1 > 4
+                UNION ALL
+                SELECT 'all', COUNT(*)
+                FROM numfoo
+                UNION ALL
+                SELECT dim2, COUNT(*)
+                FROM foo
+                GROUP BY dim2
+                LIMIT 5"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"def", 1L},
+                new Object[]{"abc", 1L},
+                new Object[]{"all", 6L},
+                new Object[]{null, 2L},
+                new Object[]{"", 1L}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testUnionAllWithLimitedUnionAllAsInput()
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 1))
+        .sql(
+            """
+                (
+                  SELECT
+                    dim1,
+                    cnt
+                  FROM foo
+                  WHERE m1 > 4
+                  UNION ALL
+                  SELECT 'all', COUNT(*)
+                  FROM numfoo
+                  UNION ALL
+                  SELECT 'other', COUNT(*)
+                  FROM foo
+                  LIMIT 2 OFFSET 1
+                )
+                UNION ALL
+                SELECT dim2, COUNT(*)
+                FROM foo
+                GROUP BY dim2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"abc", 1L},
+                new Object[]{"all", 6L},
+                new Object[]{null, 2L},
+                new Object[]{"", 1L},
+                new Object[]{"a", 2L},
+                new Object[]{"abc", 1L}
+            )
+        )
+        .run();
+  }
+
+  /**
    * The default planner can't plan this query because of the OFFSET.
    */
   @Test
