@@ -99,6 +99,37 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
   }
 
   /**
+   * The Broker already has the rows of the left query, but a window function can't read a join of any kind directly.
+   */
+  @Test
+  public void testWindowFunctionOverFilteredJoinsOfQuery()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT a.dim2, m.v, SUM(a.c) OVER (ORDER BY a.dim2)
+                FROM (
+                  SELECT
+                    dim2,
+                    COUNT(DISTINCT dim1) AS c
+                  FROM foo
+                  GROUP BY dim2
+                ) a
+                LEFT JOIN lookup.lookyloo l ON a.dim2 = l.k
+                LEFT JOIN lookup.lookyloo m ON l.k = m.k
+                WHERE a.c > 1 OR l.v IS NOT NULL"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, null, 2L},
+                new Object[]{"a", "xa", 4L},
+                new Object[]{"abc", "xabc", 5L}
+            )
+        )
+        .run();
+  }
+
+  /**
    * The Broker can't merge the rows of two tables or segments if the window function reads the join without a subquery.
    */
   @Test

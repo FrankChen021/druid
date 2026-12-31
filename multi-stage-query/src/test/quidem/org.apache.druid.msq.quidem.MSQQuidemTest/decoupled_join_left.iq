@@ -109,3 +109,26 @@ WHERE a.m1 > 1;
   "sort" : true
 } ]
 !msqPlan
+
+# Window functions can only read the rows of a query. They ignore a join and its filter if they have to read them directly.
+
+SELECT a.dim2, l.v, SUM(a.c) OVER (ORDER BY a.dim2)
+FROM (
+  SELECT
+    dim2,
+    COUNT(*) AS c
+  FROM foo
+  GROUP BY dim2
+) a
+LEFT JOIN lookup.lookyloo l ON a.dim2 = l.k
+WHERE a.c > 1 OR l.v IS NOT NULL;
++------+------+--------+
+| dim2 | v    | EXPR$2 |
++------+------+--------+
+| a    | xa   |      4 |
+| abc  | xabc |      5 |
+|      |      |      2 |
++------+------+--------+
+(3 rows)
+
+!ok
