@@ -191,6 +191,30 @@ DruidSort(sort0=[$0], sort1=[$1], dir0=[ASC], dir1=[DESC], druid=[logical])
 
 !druidPlan
 
+# Rounding keeps the order of the subquery, so the outer sort is left out.
+
+SELECT 'a' AS c, EXTRACT(YEAR FROM __time) AS y, FLOOR(__time TO MONTH) AS mon, m1
+FROM (SELECT * FROM foo ORDER BY __time DESC LIMIT 5)
+ORDER BY 1, 2 DESC, 3 DESC;
++---+------+-------------------------+-----+
+| c | y    | mon                     | m1  |
++---+------+-------------------------+-----+
+| a | 2001 | 2001-01-01 00:00:00.000 | 6.0 |
+| a | 2001 | 2001-01-01 00:00:00.000 | 5.0 |
+| a | 2001 | 2001-01-01 00:00:00.000 | 4.0 |
+| a | 2000 | 2000-01-01 00:00:00.000 | 3.0 |
+| a | 2000 | 2000-01-01 00:00:00.000 | 2.0 |
++---+------+-------------------------+-----+
+(5 rows)
+
+!ok
+DruidProject(c=['a'], y=[EXTRACT(FLAG(YEAR), $0)], mon=[FLOOR($0, FLAG(MONTH))], m1=[$1], druid=[logical])
+  DruidSort(sort0=[$0], dir0=[DESC], fetch=[5], druid=[logical])
+    DruidProject(__time=[$0], m1=[$5], druid=[logical])
+      DruidTableScan(table=[[druid, foo]], druid=[logical])
+
+!druidPlan
+
 # The rows of the subquery are only sorted by x within the same value of dim2, so the outer sort must stay.
 
 SELECT * FROM (SELECT dim2, - m1 AS x FROM foo GROUP BY dim2, m1 ORDER BY dim2, m1 LIMIT 5) ORDER BY 2 DESC;
