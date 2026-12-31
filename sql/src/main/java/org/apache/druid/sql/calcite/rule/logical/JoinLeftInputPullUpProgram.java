@@ -37,6 +37,7 @@ import org.apache.calcite.rel.core.Project;
 import org.apache.calcite.rel.core.Sort;
 import org.apache.calcite.rel.core.TableScan;
 import org.apache.calcite.rel.core.Union;
+import org.apache.calcite.rel.logical.LogicalFilter;
 import org.apache.calcite.rel.rules.FilterMergeRule;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexInputRef;
@@ -97,11 +98,18 @@ import java.util.function.UnaryOperator;
 public class JoinLeftInputPullUpProgram implements Program
 {
   /**
-   * Combines filters without simplifying them.
+   * Combines filters without simplifying them, and keeps filters that are always false.
    * If two filters contradict each other, Calcite would replace them by an empty table, and the rules that run after this program can't convert it.
    */
   private static final RelBuilderFactory REL_BUILDER =
-      RelBuilder.proto(Contexts.of(RelBuilder.Config.DEFAULT.withSimplify(false)));
+      (cluster, schema) -> new RelBuilder(Contexts.of(RelBuilder.Config.DEFAULT.withSimplify(false)), cluster, schema)
+      {
+        @Override
+        public RelBuilder empty()
+        {
+          return push(LogicalFilter.create(build(), getRexBuilder().makeLiteral(false)));
+        }
+      };
 
   private final PlannerContext plannerContext;
 
@@ -275,7 +283,8 @@ public class JoinLeftInputPullUpProgram implements Program
             join.isSemiJoinDone()
         )
     );
-    relBuilder.filter(filters);
+    // The builder replaces comparisons with NULL, too, but only if they are filters of their own.
+    relBuilder.filter(RexUtil.flattenAnd(filters));
     relBuilder.project(
         toNewFields.visitList(rexBuilder.identityProjects(join.getRowType())),
         join.getRowType().getFieldNames()

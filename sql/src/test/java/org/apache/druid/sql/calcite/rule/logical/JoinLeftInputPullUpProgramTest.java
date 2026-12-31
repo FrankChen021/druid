@@ -28,6 +28,7 @@ import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.core.JoinRelType;
 import org.apache.calcite.rel.core.RelFactories;
 import org.apache.calcite.rel.hint.RelHint;
+import org.apache.calcite.rel.logical.LogicalFilter;
 import org.apache.calcite.rel.logical.LogicalTableScan;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeFieldImpl;
@@ -130,6 +131,27 @@ public class JoinLeftInputPullUpProgramTest
               LogicalJoin(condition=[false], joinType=[inner])
                 LogicalTableScan(table=[[a]])
                 LogicalTableScan(table=[[b]])
+            """
+    );
+  }
+
+  /**
+   * Above the join, the filter would compare the constant with a number. Calcite doesn't allow that.
+   */
+  @Test
+  public void test_filterOnNullConstant()
+  {
+    scan("a").project(builder.field("s"), builder.alias(builder.literal(null), "n"), builder.field("l"));
+    filterWithoutSimplification(builder.and(isPositive("n"), isPositive("l")));
+    scan("b");
+    join(JoinRelType.INNER);
+    assertPlan(
+        """
+            LogicalProject(s=[$0], n=[null:NULL], l=[$1], s0=[$2], l0=[$3])
+              LogicalFilter(condition=[false])
+                LogicalJoin(condition=[=($0, $2)], joinType=[inner])
+                  LogicalTableScan(table=[[a]])
+                  LogicalTableScan(table=[[b]])
             """
     );
   }
@@ -248,6 +270,23 @@ public class JoinLeftInputPullUpProgramTest
                 LogicalJoin(condition=[=($1, $2)], joinType=[inner])
                   LogicalTableScan(table=[[a]])
                   LogicalTableScan(table=[[b]])
+            """
+    );
+  }
+
+  @Test
+  public void test_filterThatIsAlwaysFalse()
+  {
+    scan("a");
+    filterWithoutSimplification(builder.literal(false));
+    scan("b");
+    join(JoinRelType.INNER);
+    assertPlan(
+        """
+            LogicalFilter(condition=[false])
+              LogicalJoin(condition=[=($0, $2)], joinType=[inner])
+                LogicalTableScan(table=[[a]])
+                LogicalTableScan(table=[[b]])
             """
     );
   }
@@ -655,6 +694,14 @@ public class JoinLeftInputPullUpProgramTest
     return builder.push(
         LogicalTableScan.create(cluster, RelOptTableImpl.create(null, type, List.of(table), null), List.of())
     );
+  }
+
+  /**
+   * Adds a filter to the rel on the stack that {@link RelBuilder#filter} would replace by an empty table.
+   */
+  private void filterWithoutSimplification(final RexNode condition)
+  {
+    builder.push(LogicalFilter.create(builder.build(), condition));
   }
 
   /**

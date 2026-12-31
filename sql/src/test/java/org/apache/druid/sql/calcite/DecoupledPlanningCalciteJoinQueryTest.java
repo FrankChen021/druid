@@ -277,6 +277,60 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
   }
 
   /**
+   * Above the RIGHT join, the columns of the empty table a are the constant NULL. Calcite doesn't allow filters that compare it with something.
+   */
+  @Test
+  public void testFilterOnNullBelowJoins()
+  {
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT COUNT(*)
+                FROM (
+                  SELECT
+                    dim1,
+                    cnt
+                  FROM foo
+                  WHERE m1 > 10 AND m1 < 5
+                ) a
+                RIGHT JOIN lookup.lookyloo b ON a.dim1 = b.k
+                JOIN lookup.lookyloo c ON SUBSTRING(a.dim1, 1, 1) = c.k
+                JOIN lookup.lookyloo d ON b.k = d.k
+                WHERE a.cnt < 5
+                  AND c.v <> 'xa'"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{0L}))
+        .run();
+  }
+
+  /**
+   * The filter is always false, because table a is empty. If an empty table replaced it, the planner couldn't convert the projection above it.
+   */
+  @Test
+  public void testFilterThatIsAlwaysFalseBelowJoins()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT d.x
+                FROM (
+                  SELECT
+                    dim1,
+                    cnt
+                  FROM foo
+                  WHERE m1 > 10 AND m1 < 5
+                ) a
+                RIGHT JOIN (VALUES ('a', 1), ('abc', 2)) b(s, x) ON a.dim1 = b.s
+                JOIN (VALUES (1), (2)) c(x) ON b.x = c.x
+                JOIN (VALUES (1), (2)) d(x) ON c.x = d.x
+                WHERE a.cnt < 5"""
+        )
+        .expectedResults(ImmutableList.of())
+        .run();
+  }
+
+  /**
    * If the UNNEST reads the INNER join without a subquery, the join drops the columns of numfoo, because the query itself doesn't read them.
    */
   @Test
