@@ -95,12 +95,7 @@ final class LimitedSequence<T> extends YieldingSequenceBase<T>
         return new LimitedYielder<>(Yielders.done(initValue, subYielder), limitedAccumulator);
       }
 
-      Yielder<OutType> next = subYielder.next(initValue);
-      if (!limitedAccumulator.withinThreshold() && (!limitedAccumulator.yielded()
-                                                    || limitedAccumulator.isInterruptYield())) {
-        next = Yielders.done(next.get(), next);
-      }
-      return new LimitedYielder<>(next, limitedAccumulator);
+      return new LimitedYielder<>(subYielder.next(initValue), limitedAccumulator);
     }
 
     @Override
