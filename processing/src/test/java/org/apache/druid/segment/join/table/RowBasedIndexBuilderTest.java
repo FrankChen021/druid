@@ -27,6 +27,9 @@ import org.hamcrest.Matchers;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
+import java.util.Collections;
+
 public class RowBasedIndexBuilderTest
 {
   @Test
@@ -253,6 +256,70 @@ public class RowBasedIndexBuilderTest
     Assertions.assertEquals(intSet(), index.find(3L));
 
     Assertions.assertThrows(UnsupportedOperationException.class, () -> index.findUniqueLong(5L));
+  }
+
+  @Test
+  public void test_stringKey_multipleValues()
+  {
+    final IndexedTable.Index index =
+        new RowBasedIndexBuilder(ColumnType.STRING)
+            .add(Arrays.asList("a", "b"))
+            .add("b")
+            .add(new Object[]{"c", null})
+            .add(Collections.singletonList("d"))
+            .add(Collections.emptyList())
+            .add(null)
+            .build();
+
+    MatcherAssert.assertThat(index, Matchers.instanceOf(MapIndex.class));
+    Assertions.assertTrue(index.hasMultipleValuesPerRow());
+    Assertions.assertFalse(index.areKeysUnique(false));
+
+    Assertions.assertEquals(intSet(0), index.find("a"));
+    Assertions.assertEquals(intSet(0, 1), index.find("b"));
+    Assertions.assertEquals(intSet(2), index.find("c"));
+    Assertions.assertEquals(intSet(3), index.find("d"));
+    Assertions.assertEquals(intSet(2, 4, 5), index.find(null));
+
+    // If this column is on the left-hand side of a later join, that join looks for the whole list.
+    Assertions.assertEquals(intSet(0), index.find("[a, b]"));
+  }
+
+  @Test
+  public void test_stringKey_sameValueTwiceInOneRow()
+  {
+    final IndexedTable.Index index =
+        new RowBasedIndexBuilder(ColumnType.STRING)
+            .add(Arrays.asList("a", "a"))
+            .add("b")
+            .build();
+
+    Assertions.assertTrue(index.areKeysUnique(true));
+
+    Assertions.assertEquals(intSet(0), index.find("a"));
+    Assertions.assertEquals(intSet(1), index.find("b"));
+  }
+
+  @Test
+  public void test_longKey_multipleValues()
+  {
+    final IndexedTable.Index index =
+        new RowBasedIndexBuilder(ColumnType.LONG)
+            .add(new Object[]{1L, 5L})
+            .add(2L)
+            .build();
+
+    MatcherAssert.assertThat(index, Matchers.instanceOf(MapIndex.class));
+    Assertions.assertTrue(index.hasMultipleValuesPerRow());
+    Assertions.assertTrue(index.areKeysUnique(false));
+
+    Assertions.assertEquals(intSet(0), index.find(1L));
+    Assertions.assertEquals(intSet(0), index.find(5L));
+    Assertions.assertEquals(intSet(1), index.find(2L));
+
+    Assertions.assertEquals(0, index.findUniqueLong(1L));
+    Assertions.assertEquals(0, index.findUniqueLong(5L));
+    Assertions.assertEquals(1, index.findUniqueLong(2L));
   }
 
   public IntSortedSet intSet(final int... ints)

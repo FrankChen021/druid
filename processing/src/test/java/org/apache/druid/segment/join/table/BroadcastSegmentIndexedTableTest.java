@@ -176,8 +176,14 @@ public class BroadcastSegmentIndexedTableTest extends InitializedNullHandlingTes
   @Test
   public void testMultiValueStringKeyColumn()
   {
-    final Object[] nonMatchingVals = new Object[] {ImmutableList.of("a", "preferred")};
-    checkIndexAndReader(MULTI_VALUE_COLUMN, new Object[0], nonMatchingVals);
+    final List<String> row = ImmutableList.of("a", "preferred");
+    checkIndexAndReader(MULTI_VALUE_COLUMN, new Object[] {row}, new Object[] {null, "nonexistent"});
+
+    // Rows can be found by each of their values. All of them have the value "preferred".
+    final IndexedTable.Index index = broadcastTable.columnIndex(columnNames.indexOf(MULTI_VALUE_COLUMN));
+    Assertions.assertTrue(index.hasMultipleValuesPerRow());
+    Assertions.assertEquals(index.find(row), index.find("a"));
+    Assertions.assertEquals(broadcastTable.numRows(), index.find("preferred").size());
   }
 
   @Test

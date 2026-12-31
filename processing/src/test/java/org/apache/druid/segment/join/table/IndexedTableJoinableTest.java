@@ -421,4 +421,93 @@ public class IndexedTableJoinableTest
 
     Assertions.assertEquals(ImmutableSet.of(), values.getColumnValues());
   }
+
+  @Test
+  public void hasMultipleValues()
+  {
+    final IndexedTableJoinable joinable = makeMultiValueJoinable(KEY_COLUMN);
+
+    Assertions.assertTrue(joinable.hasMultipleValues(KEY_COLUMN));
+    Assertions.assertFalse(joinable.hasMultipleValues(VALUE_COLUMN));
+    Assertions.assertFalse(joinable.hasMultipleValues(UNKNOWN_COLUMN));
+    Assertions.assertFalse(target.hasMultipleValues(KEY_COLUMN));
+  }
+
+  @Test
+  public void getMatchableColumnValuesForMultiValueColumnShouldReturnEachValueAndTheWholeLists()
+  {
+    final IndexedTableJoinable joinable = makeMultiValueJoinable(KEY_COLUMN);
+
+    final Joinable.ColumnValuesWithUniqueFlag values =
+        joinable.getMatchableColumnValues(KEY_COLUMN, false, Integer.MAX_VALUE);
+
+    Assertions.assertEquals(ImmutableSet.of("a", "b", "[a, b]", "c", "[b, c]", "d"), values.getColumnValues());
+    Assertions.assertFalse(values.isAllUnique());
+
+    final Joinable.ColumnValuesWithUniqueFlag valuesAndNull =
+        joinable.getMatchableColumnValues(KEY_COLUMN, true, Integer.MAX_VALUE);
+
+    Assertions.assertEquals(
+        InDimFilter.ValuesSet.copyOf(Arrays.asList("a", "b", "[a, b]", "c", "[b, c]", "d", null)),
+        valuesAndNull.getColumnValues()
+    );
+  }
+
+  @Test
+  public void getCorrelatedColumnValuesForMultiValueSearchColumnShouldFindRowsByEachValue()
+  {
+    // The first joinable has an index of the search column, the second one has to read all rows.
+    for (final String keyColumn : ImmutableList.of(KEY_COLUMN, VALUE_COLUMN)) {
+      Assertions.assertEquals(
+          Optional.of(ImmutableSet.of("1", "2")),
+          makeMultiValueJoinable(keyColumn).getCorrelatedColumnValues(
+              KEY_COLUMN,
+              "b",
+              VALUE_COLUMN,
+              MAX_CORRELATION_SET_SIZE,
+              true
+          )
+      );
+    }
+  }
+
+  @Test
+  public void getCorrelatedColumnValuesForMultiValueRetrievalColumnShouldReturnEachValueAndTheWholeList()
+  {
+    for (final String keyColumn : ImmutableList.of(KEY_COLUMN, VALUE_COLUMN)) {
+      Assertions.assertEquals(
+          Optional.of(ImmutableSet.of("a", "b", "[a, b]")),
+          makeMultiValueJoinable(keyColumn).getCorrelatedColumnValues(
+              VALUE_COLUMN,
+              "1",
+              KEY_COLUMN,
+              MAX_CORRELATION_SET_SIZE,
+              true
+          )
+      );
+    }
+  }
+
+  private static IndexedTableJoinable makeMultiValueJoinable(final String keyColumn)
+  {
+    final InlineDataSource dataSource = InlineDataSource.fromIterable(
+        ImmutableList.of(
+            new Object[]{ImmutableList.of("a", "b"), 1L},
+            new Object[]{ImmutableList.of("b", "c"), 2L},
+            new Object[]{"d", 3L},
+            new Object[]{null, 4L}
+        ),
+        RowSignature.builder().add(KEY_COLUMN, ColumnType.STRING).add(VALUE_COLUMN, ColumnType.LONG).build()
+    );
+
+    return new IndexedTableJoinable(
+        new RowBasedIndexedTable<>(
+            dataSource.getRowsAsList(),
+            dataSource.rowAdapter(),
+            dataSource.getRowSignature(),
+            ImmutableSet.of(keyColumn),
+            DateTimes.nowUtc().toString()
+        )
+    );
+  }
 }

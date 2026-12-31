@@ -26,6 +26,7 @@ import nl.jqno.equalsverifier.EqualsVerifier;
 import org.apache.druid.java.util.common.IAE;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.math.expr.ExprMacroTable;
+import org.apache.druid.query.InlineDataSource;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.expression.TestExprMacroTable;
 import org.apache.druid.query.filter.BoundDimFilter;
@@ -38,6 +39,7 @@ import org.apache.druid.segment.CursorFactory;
 import org.apache.druid.segment.VirtualColumn;
 import org.apache.druid.segment.VirtualColumns;
 import org.apache.druid.segment.column.ColumnType;
+import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.segment.filter.AndFilter;
 import org.apache.druid.segment.filter.BoundFilter;
 import org.apache.druid.segment.filter.FalseFilter;
@@ -53,6 +55,7 @@ import org.apache.druid.segment.join.filter.JoinableClauses;
 import org.apache.druid.segment.join.filter.rewrite.JoinFilterRewriteConfig;
 import org.apache.druid.segment.join.lookup.LookupJoinable;
 import org.apache.druid.segment.join.table.IndexedTableJoinable;
+import org.apache.druid.segment.join.table.RowBasedIndexedTable;
 import org.apache.druid.segment.virtual.ExpressionVirtualColumn;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -2049,6 +2052,69 @@ public class JoinFilterAnalyzerTest extends BaseHashJoinSegmentCursorFactoryTest
     Assertions.assertEquals(expectedFilterSplit, actualFilterSplit);
   }
 
+
+  @Test
+  public void test_filterPushDown_dontRewriteFilterOnRHSJoinColumnWithSeveralValuesPerRow()
+  {
+    final InlineDataSource countries = InlineDataSource.fromIterable(
+        ImmutableList.of(
+            new Object[]{ImmutableList.of("ON", "QC"), "Canada"},
+            new Object[]{"NSW", "Australia"}
+        ),
+        RowSignature.builder().add("regionIsoCodes", ColumnType.STRING).add("countryName", ColumnType.STRING).build()
+    );
+    final List<JoinableClause> joinableClauses = ImmutableList.of(
+        new JoinableClause(
+            "c.",
+            new IndexedTableJoinable(
+                new RowBasedIndexedTable<>(
+                    countries.getRowsAsList(),
+                    countries.rowAdapter(),
+                    countries.getRowSignature(),
+                    ImmutableSet.of("regionIsoCodes"),
+                    "0"
+                )
+            ),
+            JoinType.LEFT,
+            JoinConditionAnalysis.forExpression("regionIsoCode == \"c.regionIsoCodes\"", "c.", ExprMacroTable.nil())
+        )
+    );
+    final Filter originalFilter = new SelectorFilter("c.regionIsoCodes", "QC");
+
+    final JoinFilterPreAnalysis joinFilterPreAnalysis = makeDefaultConfigPreAnalysis(
+        originalFilter,
+        joinableClauses,
+        VirtualColumns.EMPTY
+    );
+    final HashJoinSegmentCursorFactory cursorFactory = new HashJoinSegmentCursorFactory(
+        factSegment.as(CursorFactory.class),
+        null,
+        joinableClauses,
+        joinFilterPreAnalysis
+    );
+
+    // The row of Canada passes the filter with "QC", but it also joins with "ON".
+    JoinTestHelper.verifyCursor(
+        cursorFactory.makeCursorHolder(
+            CursorBuildSpec.builder().setFilter(originalFilter).build()
+        ),
+        ImmutableList.of(
+            "page",
+            "regionIsoCode",
+            "c.countryName"
+        ),
+        ImmutableList.of(
+            new Object[]{"Didier Leclair", "ON", "Canada"},
+            new Object[]{"Les Argonautes", "QC", "Canada"},
+            new Object[]{"Sarah Michelle Gellar", "ON", "Canada"}
+        )
+    );
+
+    Assertions.assertEquals(
+        new JoinFilterSplit(null, originalFilter, ImmutableSet.of()),
+        split(joinFilterPreAnalysis)
+    );
+  }
 
   @Test
   public void test_filterPushDown_factToRegionThreeRHSColumnsAllDirectAndFilterOnRHS()

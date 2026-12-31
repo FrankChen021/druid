@@ -132,6 +132,15 @@ public interface IndexedTable extends ReferenceCountedObjectProvider<Closeable>,
     boolean areKeysUnique(boolean includeNull);
 
     /**
+     * Returns whether some rows have several values, as in a multi-value column.
+     * {@link #find(Object)} finds such a row by each of them.
+     */
+    default boolean hasMultipleValuesPerRow()
+    {
+      return false;
+    }
+
+    /**
      * Returns the list of row numbers corresponding to "key" in this index.
      *
      * If "key" is some type other than the natural type {@link #keyType()}, it will be converted before checking

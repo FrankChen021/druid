@@ -3083,6 +3083,54 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
 
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
+  public void testFilterOnMultiValueColumnOfRightTable(final Map<String, Object> queryContext)
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT a.dim1, b.m1
+                FROM foo a
+                JOIN foo b ON a.dim1 = b.dim1
+                WHERE b.dim3 = 'b'"""
+        )
+        .queryContext(queryContext)
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{"", 1.0f},
+                    new Object[]{"10.1", 2.0f}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+
+    testBuilder()
+        .sql(
+            """
+                SELECT a.dim1, b.m1
+                FROM foo a
+                LEFT JOIN foo b ON a.dim1 = b.dim1
+                WHERE b.dim3 IN ('b', 'd')"""
+        )
+        .queryContext(queryContext)
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{"", 1.0f},
+                    new Object[]{"10.1", 2.0f},
+                    new Object[]{"2", 3.0f}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  @MethodSource("provideQueryContexts")
+  @ParameterizedTest(name = "{0}")
   @Disabled // regression test for https://github.com/apache/druid/issues/9924
   public void testInnerJoinOnMultiValueColumn(Map<String, Object> queryContext)
   {

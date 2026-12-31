@@ -67,6 +67,17 @@ public interface Joinable extends ReferenceCountedObjectProvider<Closeable>
   ColumnCapabilities getColumnCapabilities(String columnName);
 
   /**
+   * Returns whether some rows of a key column have several values, as in a multi-value column.
+   *
+   * The join condition matches such a row if one of the values is equal to the left-hand side.
+   * The others can be different, so a filter on this column can't be replaced by the same filter on the left-hand side.
+   */
+  default boolean hasMultipleValues(String columnName)
+  {
+    return false;
+  }
+
+  /**
    * Creates a JoinMatcher that can be used to implement a join onto this Joinable.
    *
    * @param leftColumnSelectorFactory column selector factory that allows access to the left-hand side of the join

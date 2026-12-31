@@ -53,6 +53,8 @@ import org.apache.druid.sql.calcite.filtration.Filtration;
 import org.apache.druid.sql.calcite.util.CalciteTests;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.Collections;
 import java.util.HashMap;
@@ -2968,6 +2970,200 @@ public class CalciteMultiValueStringQueryTest extends BaseCalciteQueryTest
             )
         )
         .run();
+  }
+
+  @MethodSource("provideQueryContexts")
+  @ParameterizedTest(name = "{0}")
+  public void testJoinConditionOnMultiValueColumnOfRightTable(final Map<String, Object> queryContext)
+  {
+    testJoinResults(
+        queryContext,
+        """
+            SELECT a.m1, b.m1
+            FROM foo a
+            LEFT JOIN foo b ON a.dim1 = b.dim1 AND b.dim3 = 'b'""",
+        ImmutableList.of(
+            new Object[]{1.0f, 1.0f},
+            new Object[]{2.0f, 2.0f},
+            new Object[]{3.0f, null},
+            new Object[]{4.0f, null},
+            new Object[]{5.0f, null},
+            new Object[]{6.0f, null}
+        )
+    );
+
+    testJoinResults(
+        queryContext,
+        """
+            SELECT a.m1, b.m1
+            FROM foo a
+            JOIN foo b ON a.dim2 = b.dim3""",
+        ImmutableList.of(
+            new Object[]{1.0f, 1.0f},
+            new Object[]{3.0f, 4.0f},
+            new Object[]{4.0f, 1.0f}
+        )
+    );
+
+    testJoinResults(
+        queryContext,
+        """
+            SELECT a.m1, b.m1
+            FROM foo a
+            JOIN foo b ON a.dim2 IS NOT DISTINCT FROM b.dim3""",
+        ImmutableList.of(
+            new Object[]{1.0f, 1.0f},
+            new Object[]{2.0f, 5.0f},
+            new Object[]{2.0f, 6.0f},
+            new Object[]{3.0f, 4.0f},
+            new Object[]{4.0f, 1.0f},
+            new Object[]{6.0f, 5.0f},
+            new Object[]{6.0f, 6.0f}
+        )
+    );
+  }
+
+  @Test
+  public void testRightAndFullJoinOnMultiValueColumnOfRightTable()
+  {
+    testJoinResults(
+        QUERY_CONTEXT_DEFAULT,
+        """
+            SELECT a.m1, b.m1
+            FROM foo a
+            RIGHT JOIN foo b ON a.dim2 = b.dim3""",
+        ImmutableList.of(
+            new Object[]{1.0f, 1.0f},
+            new Object[]{3.0f, 4.0f},
+            new Object[]{4.0f, 1.0f},
+            new Object[]{null, 2.0f},
+            new Object[]{null, 3.0f},
+            new Object[]{null, 5.0f},
+            new Object[]{null, 6.0f}
+        )
+    );
+
+    testJoinResults(
+        QUERY_CONTEXT_DEFAULT,
+        """
+            SELECT a.m1, b.m1
+            FROM foo a
+            FULL JOIN foo b ON a.dim2 = b.dim3""",
+        ImmutableList.of(
+            new Object[]{1.0f, 1.0f},
+            new Object[]{2.0f, null},
+            new Object[]{3.0f, 4.0f},
+            new Object[]{4.0f, 1.0f},
+            new Object[]{5.0f, null},
+            new Object[]{6.0f, null},
+            new Object[]{null, 2.0f},
+            new Object[]{null, 3.0f},
+            new Object[]{null, 5.0f},
+            new Object[]{null, 6.0f}
+        )
+    );
+  }
+
+  @MethodSource("provideQueryContexts")
+  @ParameterizedTest(name = "{0}")
+  public void testJoinWithFilterOnMultiValueColumnOfRightTable(final Map<String, Object> queryContext)
+  {
+    // The filter also uses the left table, so it stays above the join.
+    testJoinResults(
+        queryContext,
+        """
+            SELECT a.m1, b.m1
+            FROM foo a
+            LEFT JOIN foo b ON a.dim1 = b.dim1
+            WHERE b.dim3 = 'b' OR a.dim1 = '2'""",
+        ImmutableList.of(
+            new Object[]{1.0f, 1.0f},
+            new Object[]{2.0f, 2.0f},
+            new Object[]{3.0f, 3.0f}
+        )
+    );
+
+    // The join finds a row by the value "a", and the filter finds the same row by the value "b".
+    testJoinResults(
+        queryContext,
+        """
+            SELECT a.m1, b.m1
+            FROM foo a
+            JOIN foo b ON a.dim2 = b.dim3
+            WHERE b.dim3 IN ('b', 'c')""",
+        ImmutableList.of(
+            new Object[]{1.0f, 1.0f},
+            new Object[]{4.0f, 1.0f}
+        )
+    );
+
+    // The filter uses the right table of the first join.
+    testJoinResults(
+        queryContext,
+        """
+            SELECT b.m1, c.m1
+            FROM foo a
+            JOIN foo b ON a.dim1 = b.dim1
+            RIGHT JOIN foo c ON b.dim1 = c.dim2
+            WHERE b.dim3 = 'b' OR c.m1 = 6""",
+        ImmutableList.of(
+            new Object[]{1.0f, 3.0f},
+            new Object[]{null, 6.0f}
+        )
+    );
+  }
+
+  @MethodSource("provideQueryContexts")
+  @ParameterizedTest(name = "{0}")
+  public void testJoinFindsRightRowWithRepeatedValueOnlyOnce(final Map<String, Object> queryContext)
+  {
+    // The right row has the values "a", "b" and "a".
+    testJoinResults(
+        queryContext,
+        """
+            SELECT a.m1
+            FROM foo a
+            JOIN (
+              SELECT MV_APPEND(dim3, 'a') AS dim3
+              FROM foo
+              WHERE m1 = 1
+            ) b ON a.dim2 = b.dim3""",
+        ImmutableList.of(
+            new Object[]{1.0f},
+            new Object[]{4.0f}
+        )
+    );
+  }
+
+  /**
+   * Tests the rows of a join with both planners, because they put conditions into different places of the native query.
+   * Subquery results are kept as lists of rows or as frames, which have different indexes.
+   */
+  private void testJoinResults(
+      final Map<String, Object> queryContext,
+      final String sql,
+      final List<Object[]> expectedResults
+  )
+  {
+    for (final QueryContexts.PlannerStrategy plannerStrategy : QueryContexts.PlannerStrategy.values()) {
+      for (final String maxSubqueryBytes : ImmutableList.of("disabled", "100000")) {
+        testBuilder()
+            .sql(sql)
+            .queryContext(
+                QueryContexts.override(
+                    queryContext,
+                    QueryContext.ofMap(
+                        QueryContextParameters.PLANNER_STRATEGY,
+                        plannerStrategy,
+                        QueryContextParameters.MAX_SUBQUERY_BYTES,
+                        maxSubqueryBytes
+                    )
+                )
+            )
+            .expectedResults(new UnorderedResultsVerifier(expectedResults, ResultMatchMode.EQUALS, null))
+            .run();
+      }
+    }
   }
 
   /**

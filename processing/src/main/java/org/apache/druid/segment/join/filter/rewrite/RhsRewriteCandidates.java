@@ -106,7 +106,9 @@ public class RhsRewriteCandidates
     if (equiconditions.doesFilterSupportDirectJoinFilterRewrite(orClause)) {
       String reqColumn = orClause.getRequiredColumns().iterator().next();
       JoinableClause joinableClause = joinableClauses.getColumnFromJoinIfExists(reqColumn);
-      if (joinableClause != null) {
+      // If a row of the RHS column has several values, the filter may match one of them, and the LHS may be another one.
+      if (joinableClause != null
+          && !joinableClause.getJoinable().hasMultipleValues(joinableClause.unprefix(reqColumn))) {
         return Optional.of(
             new RhsRewriteCandidate(
                 joinableClause,
