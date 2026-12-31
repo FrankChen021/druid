@@ -93,6 +93,7 @@ import org.apache.druid.sql.calcite.expression.builtin.IPv6AddressMatchOperatorC
 import org.apache.druid.sql.calcite.expression.builtin.LPadOperatorConversion;
 import org.apache.druid.sql.calcite.expression.builtin.LTrimOperatorConversion;
 import org.apache.druid.sql.calcite.expression.builtin.LeastOperatorConversion;
+import org.apache.druid.sql.calcite.expression.builtin.LeftJoinArrayOperatorConversion;
 import org.apache.druid.sql.calcite.expression.builtin.LeftOperatorConversion;
 import org.apache.druid.sql.calcite.expression.builtin.LikeOperatorConversion;
 import org.apache.druid.sql.calcite.expression.builtin.MillisToTimestampOperatorConversion;
@@ -265,6 +266,7 @@ public class DruidOperatorTable implements SqlOperatorTable
                    .add(new StringToArrayOperatorConversion())
                    .add(new ArrayToMultiValueStringOperatorConversion())
                    .add(new ScalarInArrayOperatorConversion())
+                   .add(new LeftJoinArrayOperatorConversion())
                    .build();
 
   private static final List<SqlOperatorConversion> MULTIVALUE_STRING_OPERATOR_CONVERSIONS =
