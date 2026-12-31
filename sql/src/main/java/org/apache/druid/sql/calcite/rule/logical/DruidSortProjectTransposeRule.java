@@ -19,6 +19,7 @@
 
 package org.apache.druid.sql.calcite.rule.logical;
 
+import org.apache.calcite.avatica.util.TimeUnitRange;
 import org.apache.calcite.plan.RelOptRuleCall;
 import org.apache.calcite.rel.RelFieldCollation;
 import org.apache.calcite.rel.core.Project;
@@ -27,6 +28,7 @@ import org.apache.calcite.rel.rules.SortProjectTransposeRule;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rex.RexCall;
 import org.apache.calcite.rex.RexInputRef;
+import org.apache.calcite.rex.RexLiteral;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.rex.RexUtil;
 import org.apache.calcite.sql.SqlKind;
@@ -105,6 +107,26 @@ public class DruidSortProjectTransposeRule extends SortProjectTransposeRule
     }
 
     return inputKeys;
+  }
+
+  /**
+   * Whether an expression is an increasing function of a column, so that the results are in the same order.
+   * A decreasing one doesn't reverse the order, because {@code NULL} stays where it was.
+   */
+  static boolean isIncreasing(final RexNode expression, final int column)
+  {
+    if (!(expression instanceof RexCall call)) {
+      return expression instanceof RexInputRef ref && ref.getIndex() == column;
+    }
+    final List<RexNode> operands = call.getOperands();
+    return switch (call.getKind()) {
+      case FLOOR, CEIL -> isIncreasing(operands.getFirst(), column);
+      case EXTRACT -> ((RexLiteral) operands.getFirst()).getValue() == TimeUnitRange.YEAR
+                      && isIncreasing(operands.get(1), column);
+      case CAST -> isMonotonicCast(operands.getFirst().getType(), call.getType())
+                   && isIncreasing(operands.getFirst(), column);
+      default -> false;
+    };
   }
 
   /**
