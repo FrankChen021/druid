@@ -363,7 +363,6 @@ public class CalciteScanTimeOrderQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported(Modes.DD_UNION)
   @Test
   public void testUnionAll()
   {
@@ -392,7 +391,6 @@ public class CalciteScanTimeOrderQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported(Modes.DD_UNION)
   @Test
   public void testUnionAllWithAliasedTime()
   {
@@ -429,7 +427,6 @@ public class CalciteScanTimeOrderQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
-  @NotYetSupported(Modes.DD_UNION)
   @Test
   public void testUnionAllWithTimeInDifferentFields()
   {
@@ -493,7 +490,6 @@ public class CalciteScanTimeOrderQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
-  @NotYetSupported(Modes.DD_UNION)
   @Test
   public void testUnionAllWithNonTimeFieldNamedTime()
   {
@@ -530,7 +526,7 @@ public class CalciteScanTimeOrderQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
-  @NotYetSupported({Modes.UNION_TIME_ORDERED_LIMIT, Modes.DD_UNION})
+  @NotYetSupported(Modes.UNION_TIME_ORDERED_LIMIT)
   @Test
   public void testUnionAllWithAliasedTimeAndLimit()
   {
@@ -568,7 +564,7 @@ public class CalciteScanTimeOrderQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
-  @NotYetSupported({Modes.UNION_TIME_ORDERED_LIMIT, Modes.DD_UNION})
+  @NotYetSupported(Modes.UNION_TIME_ORDERED_LIMIT)
   @Test
   public void testUnionAllWithLimit()
   {
@@ -609,7 +605,6 @@ public class CalciteScanTimeOrderQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported(Modes.DD_UNION)
   @Test
   public void testNestedUnionAll()
   {
@@ -682,7 +677,7 @@ public class CalciteScanTimeOrderQueryTest extends BaseCalciteQueryTest
     }
   }
 
-  @NotYetSupported({Modes.UNION_INPUT_WITH_UNPROJECTED_SORT_COLUMN, Modes.DD_UNION})
+  @NotYetSupported(Modes.UNION_INPUT_WITH_UNPROJECTED_SORT_COLUMN)
   @Test
   public void testUnionAllOfLimitAndTable()
   {
@@ -734,7 +729,6 @@ public class CalciteScanTimeOrderQueryTest extends BaseCalciteQueryTest
   }
 
   @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.UNION_ALL_QUERY)
-  @NotYetSupported(Modes.DD_UNION)
   @Test
   public void testUnionAllWithAggregateIsUnaffected()
   {
