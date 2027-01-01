@@ -21,6 +21,7 @@ package org.apache.druid.sql.calcite;
 
 import com.google.common.collect.ImmutableList;
 import org.apache.druid.java.util.common.StringUtils;
+import org.apache.druid.query.QueryCapacityExceededException;
 import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.TableDataSource;
 import org.apache.druid.query.UnionDataSource;
@@ -29,10 +30,12 @@ import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
 import org.apache.druid.sql.calcite.filtration.Filtration;
 import org.apache.druid.sql.calcite.util.CalciteTests;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 
 public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTest
@@ -1092,6 +1095,53 @@ public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTes
         )
         .expectedResults(ImmutableList.of(new Object[]{30L}))
         .run();
+  }
+
+  /**
+   * There is only one merge buffer, which isn't enough for the nested {@code GROUP BY}.
+   * The Broker reads the rows of the union as frames here, but this must not hide the reason, no matter which input fails.
+   */
+  @SqlTestFrameworkConfig.NumMergeBuffers(1)
+  @Test
+  public void testUnionAllWithTooFewMergeBuffersAndMaxSubqueryBytes()
+  {
+    final String groupBy =
+        """
+            SELECT
+              dim2,
+              COUNT(*) AS cnt
+            FROM foo
+            GROUP BY dim2""";
+    final String nestedGroupBy =
+        """
+            SELECT
+              dim2,
+              COUNT(*) AS cnt
+            FROM (
+              SELECT DISTINCT
+                dim1,
+                dim2
+              FROM foo
+            )
+            GROUP BY dim2""";
+    for (final List<String> inputs : List.of(List.of(nestedGroupBy, groupBy), List.of(groupBy, nestedGroupBy))) {
+      Assertions.assertThrows(
+          QueryCapacityExceededException.class,
+          () -> testBuilder()
+              .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_BYTES, "100000"))
+              .sql(
+                  StringUtils.format(
+                      """
+                          SELECT SUM(cnt)
+                          FROM (
+                          %s
+                          )""",
+                      String.join("\nUNION ALL\n", inputs)
+                  )
+              )
+              .run()
+      );
+    }
   }
 
   /**
