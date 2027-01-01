@@ -172,6 +172,37 @@ public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTes
   }
 
   /**
+   * The rows of the first input must not count against the limit of the second one.
+   */
+  @Test
+  public void testUnionAllWithLimitedInput()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1
+                FROM foo
+                WHERE m1 > 4
+                UNION ALL
+                (
+                  SELECT dim2
+                  FROM foo
+                  WHERE m1 < 5
+                  LIMIT 2
+                )"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"def"},
+                new Object[]{"abc"},
+                new Object[]{"a"},
+                new Object[]{null}
+            )
+        )
+        .run();
+  }
+
+  /**
    * The Broker doesn't hold the rows of the inputs in memory, so they don't count as rows of subqueries.
    */
   @Test
