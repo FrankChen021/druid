@@ -4177,6 +4177,72 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
+  @Test
+  public void testLeftJoinOnNullSafeLongKeyWithNullsOnlyOnLeft()
+  {
+    // The right side has no NULL key, so the rows with NULL on the left have no match.
+    testBuilder()
+        .sql(
+            """
+                SELECT l.dim1, l.l1, r.c
+                FROM numfoo l
+                LEFT JOIN (
+                  SELECT
+                    l1 AS x,
+                    COUNT(*) AS c
+                  FROM numfoo
+                  WHERE l1 IS NOT NULL
+                  GROUP BY 1
+                ) r ON l.l1 IS NOT DISTINCT FROM r.x"""
+        )
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{"", 7L, 1L},
+                    new Object[]{"10.1", 325323L, 1L},
+                    new Object[]{"2", 0L, 1L},
+                    new Object[]{"1", null, null},
+                    new Object[]{"def", null, null},
+                    new Object[]{"abc", null, null}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testCorrelatedSubqueryOnLongColumnWithNulls()
+  {
+    // The planner turns the subquery into a join that compares l1 with IS NOT DISTINCT FROM.
+    testBuilder()
+        .sql(
+            """
+                SELECT l.dim1
+                FROM numfoo l
+                WHERE (
+                  SELECT COUNT(*)
+                  FROM numfoo q
+                  WHERE q.l1 = l.l1
+                ) > 0"""
+        )
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{""},
+                    new Object[]{"10.1"},
+                    new Object[]{"2"}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
   @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.FILTER_PUSHED_DOWN_FROM_JOIN_CAN_BE_MORE)
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")

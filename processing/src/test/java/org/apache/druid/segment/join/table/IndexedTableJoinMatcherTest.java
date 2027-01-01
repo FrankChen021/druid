@@ -115,6 +115,48 @@ public class IndexedTableJoinMatcherTest
       }
 
       @Test
+      public void testMatchNullToUniqueLongArrayIndex()
+      {
+        final IndexedTable.Index index = new RowBasedIndexBuilder(ColumnType.LONG).add(1L).add(2L).build();
+        Assertions.assertInstanceOf(UniqueLongArrayIndex.class, index);
+
+        final IndexedTableJoinMatcher.ConditionMatcher processor = makeNullSafeProcessorForNull(index);
+        Assertions.assertEquals(ImmutableList.of(), ImmutableList.copyOf(processor.match()));
+        Assertions.assertEquals(IndexedTableJoinMatcher.NO_CONDITION_MATCH, processor.matchSingleRow());
+      }
+
+      @Test
+      public void testMatchNullToUniqueLongMapIndex()
+      {
+        // These keys are too far apart for an array.
+        final IndexedTable.Index index = new RowBasedIndexBuilder(ColumnType.LONG).add(1L).add(Long.MAX_VALUE).build();
+        Assertions.assertInstanceOf(MapIndex.class, index);
+
+        final IndexedTableJoinMatcher.ConditionMatcher processor = makeNullSafeProcessorForNull(index);
+        Assertions.assertEquals(ImmutableList.of(), ImmutableList.copyOf(processor.match()));
+        Assertions.assertEquals(IndexedTableJoinMatcher.NO_CONDITION_MATCH, processor.matchSingleRow());
+      }
+
+      @Test
+      public void testMatchNullToUniqueLongIndexWithNull()
+      {
+        final IndexedTable.Index index = new RowBasedIndexBuilder(ColumnType.LONG).add(1L).add(null).build();
+
+        final IndexedTableJoinMatcher.ConditionMatcher processor = makeNullSafeProcessorForNull(index);
+        Assertions.assertEquals(ImmutableList.of(1), ImmutableList.copyOf(processor.match()));
+        Assertions.assertEquals(1, processor.matchSingleRow());
+      }
+
+      /**
+       * Makes a processor for a null-safe condition whose left side is null.
+       */
+      private IndexedTableJoinMatcher.ConditionMatcher makeNullSafeProcessorForNull(final IndexedTable.Index index)
+      {
+        Mockito.doReturn(true).when(selector).isNull();
+        return new IndexedTableJoinMatcher.ConditionMatcherFactory(index, true).makeLongProcessor(selector);
+      }
+
+      @Test
       public void testMatchToUniqueStringIndex()
       {
         IndexedTableJoinMatcher.ConditionMatcherFactory conditionMatcherFactory =
