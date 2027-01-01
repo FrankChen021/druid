@@ -2314,6 +2314,70 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
+  /**
+   * The arrays come from a subquery with a limit.
+   * A GROUP BY directly on a table sees the type of the expression, which is {@code ARRAY<DOUBLE>}.
+   * The decoupled planner computes the arrays above the scan and not in it, so only its results are checked.
+   */
+  @DecoupledTestConfig(ignoreExpectedQueriesReason = IgnoreQueriesReason.EQUIV_PLAN)
+  @Test
+  public void testArrayGroupAsFloatArrayOfSubquery()
+  {
+    // Grouping on arrays does not support vectorization.
+    cannotVectorize();
+    testQuery(
+        """
+            SELECT a, COUNT(*)
+            FROM (
+              SELECT
+                CASE dim2
+                  WHEN 'a' THEN ARRAY[f1, f1 / 3]
+                  WHEN 'abc' THEN ARRAY_SLICE(ARRAY[f1], 1)
+                  WHEN '' THEN ARRAY[f1]
+                END AS a
+              FROM numfoo
+              LIMIT 10
+            )
+            GROUP BY a""",
+        QUERY_CONTEXT_NO_STRINGIFY_ARRAY,
+        ImmutableList.of(
+            GroupByQuery.builder()
+                        .setDataSource(
+                            newScanQueryBuilder()
+                                .dataSource(CalciteTests.DATASOURCE3)
+                                .intervals(querySegmentSpec(Filtration.eternity()))
+                                .virtualColumns(
+                                    expressionVirtualColumn(
+                                        "v0",
+                                        "case_searched((\"dim2\" == 'a'),array(\"f1\",(\"f1\" / 3)),"
+                                        + "(\"dim2\" == 'abc'),array_slice(array(\"f1\"),1),"
+                                        + "(\"dim2\" == ''),array(\"f1\"),null)",
+                                        ColumnType.FLOAT_ARRAY
+                                    )
+                                )
+                                .columns("v0")
+                                .columnTypes(ColumnType.FLOAT_ARRAY)
+                                .limit(10)
+                                .context(QUERY_CONTEXT_NO_STRINGIFY_ARRAY)
+                                .build()
+                        )
+                        .setInterval(querySegmentSpec(Filtration.eternity()))
+                        .setGranularity(Granularities.ALL)
+                        .setDimensions(dimensions(new DefaultDimensionSpec("v0", "d0", ColumnType.FLOAT_ARRAY)))
+                        .setAggregatorSpecs(aggregators(new CountAggregatorFactory("a0")))
+                        .setContext(QUERY_CONTEXT_NO_STRINGIFY_ARRAY)
+                        .build()
+        ),
+        ImmutableList.of(
+            new Object[]{null, 2L},
+            new Object[]{ImmutableList.of(), 1L},
+            new Object[]{Arrays.asList(null, null), 1L},
+            new Object[]{ImmutableList.of(0.0F), 1L},
+            new Object[]{ImmutableList.of(1.0F, 0.33333334F), 1L}
+        )
+    );
+  }
+
   @Test
   public void testArrayGroupAsArrayWithFunction()
   {
