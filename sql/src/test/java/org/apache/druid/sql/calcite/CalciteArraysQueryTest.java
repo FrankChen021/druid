@@ -3936,7 +3936,6 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
 
   }
 
-  @NotYetSupported({Modes.UNNEST_INLINED, Modes.DD_UNNEST_INLINED})
   @Test
   public void testUnnestInline()
   {
@@ -3970,7 +3969,93 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported({Modes.UNNEST_INLINED, Modes.DD_UNNEST_INLINED})
+  @Test
+  public void testUnnestDistinctConstantInputs()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT a.x, b.y
+                FROM UNNEST(ARRAY['a', 'b']) AS a(x)
+                CROSS JOIN UNNEST(ARRAY['c', 'd']) AS b(y)"""
+        )
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{"a", "c"},
+                    new Object[]{"a", "d"},
+                    new Object[]{"b", "c"},
+                    new Object[]{"b", "d"}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testUnnestConstantsOfSeveralTypes()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT i, s, d, b, t
+                FROM UNNEST(ARRAY[1, NULL]) AS u1(i)
+                CROSS JOIN UNNEST(ARRAY['a']) AS u2(s)
+                CROSS JOIN UNNEST(ARRAY[1.5]) AS u3(d)
+                CROSS JOIN UNNEST(ARRAY[TRUE]) AS u4(b)
+                CROSS JOIN UNNEST(ARRAY[TIMESTAMP '2000-01-01 00:00:00']) AS u5(t)"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{1, "a", 1.5, true, timestamp("2000-01-01")},
+                new Object[]{null, "a", 1.5, true, timestamp("2000-01-01")}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testUnnestArrayThatBecomesConstant()
+  {
+    // The filter makes dim1 a constant, and with it the whole array.
+    testBuilder()
+        .sql(
+            """
+                SELECT m1, u
+                FROM foo
+                CROSS JOIN UNNEST(ARRAY[dim1, 'z']) AS t(u)
+                WHERE dim1 = 'abc'"""
+        )
+        .expectedQuery(
+            newScanQueryBuilder()
+                .dataSource(
+                    UnnestDataSource.create(
+                        FilteredDataSource.create(
+                            new TableDataSource(CalciteTests.DATASOURCE1),
+                            equality("dim1", "abc", ColumnType.STRING)
+                        ),
+                        expressionVirtualColumn("j0.unnest", "array('abc','z')", ColumnType.STRING_ARRAY),
+                        null
+                    )
+                )
+                .intervals(querySegmentSpec(Filtration.eternity()))
+                .resultFormat(ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST)
+                .context(QUERY_CONTEXT_DEFAULT)
+                .columns("m1", "j0.unnest")
+                .columnTypes(ColumnType.FLOAT, ColumnType.STRING)
+                .build()
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{6.0f, "abc"},
+                new Object[]{6.0f, "z"}
+            )
+        )
+        .run();
+  }
+
   @Test
   public void testUnnestInlineWithCount()
   {
@@ -5710,7 +5795,6 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported({Modes.UNNEST_INLINED, Modes.DD_UNNEST_INLINED})
   @Test
   public void testUnnestWithConstant()
   {

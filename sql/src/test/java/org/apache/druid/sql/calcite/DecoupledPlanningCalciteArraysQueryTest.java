@@ -19,8 +19,10 @@
 
 package org.apache.druid.sql.calcite;
 
+import com.google.common.collect.ImmutableList;
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
 import org.apache.druid.sql.calcite.NotYetSupported.Scope;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 public class DecoupledPlanningCalciteArraysQueryTest extends CalciteArraysQueryTest
@@ -35,5 +37,31 @@ public class DecoupledPlanningCalciteArraysQueryTest extends CalciteArraysQueryT
   protected QueryTestBuilder testBuilder()
   {
     return decoupledExtension.testBuilder();
+  }
+
+  @Test
+  public void testUnnestNullArray()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT m1, u
+                FROM foo
+                LEFT JOIN UNNEST(CAST(NULL AS VARCHAR ARRAY)) AS t(u) ON TRUE
+                WHERE dim1 = 'abc'"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{6.0f, null}))
+        .run();
+  }
+
+  @Test
+  public void testUnnestConstantWithOrdinality()
+  {
+    testQueryThrows(
+        """
+            SELECT *
+            FROM UNNEST(ARRAY[1, 2]) WITH ORDINALITY""",
+        invalidSqlIs("UNNEST WITH ORDINALITY is not supported")
+    );
   }
 }

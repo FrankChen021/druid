@@ -42,6 +42,7 @@ import org.apache.druid.sql.calcite.rel.DruidQuery;
 import org.apache.druid.sql.calcite.rel.VirtualColumnRegistry;
 import org.apache.druid.sql.calcite.rel.logical.DruidAggregate;
 import org.apache.druid.sql.calcite.rel.logical.DruidFilter;
+import org.apache.druid.sql.calcite.rel.logical.DruidInlineScan;
 import org.apache.druid.sql.calcite.rel.logical.DruidJoin;
 import org.apache.druid.sql.calcite.rel.logical.DruidLogicalNode;
 import org.apache.druid.sql.calcite.rel.logical.DruidProject;
@@ -122,7 +123,7 @@ public class ReadStage extends AbstractFrameProcessorStage
   public static Optional<ReadStage> buildReadStage(DruidNodeStack stack)
   {
     DruidLogicalNode node = stack.getNode();
-    if (node instanceof DruidValues || node instanceof DruidTableScan) {
+    if (node instanceof DruidValues || node instanceof DruidTableScan || node instanceof DruidInlineScan) {
       return translateViaSourceDesc(stack, (SourceDescProducer) node);
     }
     return Optional.empty();

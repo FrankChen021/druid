@@ -43,11 +43,13 @@ import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.sql.fun.SqlStdOperatorTable;
 import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.druid.sql.calcite.planner.DruidTypeSystem;
+import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.rel.logical.DruidLogicalConvention;
 import org.apache.druid.testing.InitializedNullHandlingTest;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import javax.annotation.Nullable;
 import java.math.BigDecimal;
@@ -267,7 +269,7 @@ public class DruidLogicalConventionProgramTest extends InitializedNullHandlingTe
     final DruidLogicalConventionProgram program = new DruidLogicalConventionProgram(
         ImmutableList.<RelOptRule>builder()
                      .add(CoreRules.SORT_REMOVE)
-                     .addAll(new DruidLogicalRules(null).rules())
+                     .addAll(new DruidLogicalRules(Mockito.mock(PlannerContext.class)).rules())
                      .build()
     );
     final RelNode result = program.run(
