@@ -81,6 +81,7 @@ import org.apache.druid.sql.calcite.rule.SortCollapseRule;
 import org.apache.druid.sql.calcite.rule.logical.DruidAggregateRemoveRedundancyRule;
 import org.apache.druid.sql.calcite.rule.logical.DruidJoinRule;
 import org.apache.druid.sql.calcite.rule.logical.DruidLogicalRules;
+import org.apache.druid.sql.calcite.rule.logical.JoinLeftInputPullUpProgram;
 import org.apache.druid.sql.calcite.rule.logical.LogicalUnnestRule;
 import org.apache.druid.sql.calcite.rule.logical.UnnestInputCleanupRule;
 import org.apache.druid.sql.calcite.run.EngineFeature;
@@ -309,13 +310,19 @@ public class CalciteRulesManager
     builder.addRuleInstance(projectMergeRule(plannerContext));
     builder.addRuleInstance(ProjectRemoveRule.Config.DEFAULT.toRule());
 
+    final JoinLeftInputPullUpProgram pullUpProgram = new JoinLeftInputPullUpProgram(plannerContext);
     final HepProgramBuilder cleanupRules = HepProgram.builder();
     cleanupRules.addRuleInstance(filterProjectTransposeRule(plannerContext));
+    cleanupRules.addRuleInstance(pullUpProgram.filterMergeRule());
     cleanupRules.addRuleInstance(projectMergeRule(plannerContext));
     cleanupRules.addRuleInstance(AggregateProjectMergeRule.Config.DEFAULT.toRule());
+    // The last rule may add a projection between a GROUP BY and its HAVING. Only a HAVING directly above the GROUP BY is a part of its query.
+    cleanupRules.addRuleInstance(filterProjectTransposeRule(plannerContext));
+    cleanupRules.addRuleInstance(projectMergeRule(plannerContext));
     return Programs.sequence(
         Programs.of(builder.build(), true, DefaultRelMetadataProvider.INSTANCE),
         new DruidTrimFieldsProgram(),
+        pullUpProgram,
         Programs.of(cleanupRules.build(), true, DefaultRelMetadataProvider.INSTANCE)
     );
   }

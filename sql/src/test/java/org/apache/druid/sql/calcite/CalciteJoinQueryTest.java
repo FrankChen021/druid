@@ -102,8 +102,10 @@ import org.joda.time.Interval;
 import org.joda.time.Period;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Disabled;
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.ArrayList;
@@ -111,6 +113,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
@@ -506,7 +509,6 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.JOIN_FILTER_LOCATIONS)
   public void testJoinOnTimeseriesWithFloorOnTime()
   {
     // Cannot vectorize JOIN operator.
@@ -561,7 +563,6 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.JOIN_FILTER_LOCATIONS)
   public void testJoinOnGroupByInsteadOfTimeseriesWithFloorOnTime()
   {
     // Cannot vectorize JOIN operator.
@@ -628,7 +629,6 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.JOIN_FILTER_LOCATIONS)
   public void testJoinOnGroupByInsteadOfTimeseriesWithFloorOnTimeWithNoAggregateMultipleValues()
   {
     // Cannot vectorize JOIN operator.
@@ -782,7 +782,6 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.SLIGHTLY_WORSE_FILTER_PUSHED_TO_JOIN_OPERAND)
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testFilterAndGroupByLookupUsingJoinOperatorBackwards(Map<String, Object> queryContext)
@@ -1839,7 +1838,6 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.EQUIV_PLAN_CAST_MATERIALIZED_EARLIER)
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testInnerJoinTwoLookupsToTableUsingNumericColumnInReverse(Map<String, Object> queryContext)
@@ -2125,7 +2123,6 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.JOIN_FILTER_LOCATIONS)
   public void testCommaJoinLeftFunction()
   {
     testQuery(
@@ -2167,7 +2164,6 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   // This SQL currently does not result in an optimum plan.
   // Unfortunately, we have disabled pushing down predicates (conditions and filters) due to https://github.com/apache/druid/pull/9773
   // Hence, comma join will result in a cross join with filter on outermost
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.IRRELEVANT_SCANQUERY)
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testCommaJoinTableLookupTableMismatchedTypes(Map<String, Object> queryContext)
@@ -2231,7 +2227,6 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.EQUIV_PLAN_CAST_MATERIALIZED_EARLIER)
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testJoinTableLookupTableMismatchedTypesWithoutComma(Map<String, Object> queryContext)
@@ -2308,7 +2303,6 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.JOIN_FILTER_LOCATIONS)
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testInnerJoinCastLeft(Map<String, Object> queryContext)
@@ -2446,7 +2440,6 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.JOIN_FILTER_LOCATIONS)
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testInnerJoinLeftFunction(Map<String, Object> queryContext)
@@ -2984,7 +2977,6 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.JOIN_FILTER_LOCATIONS)
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testUsingSubqueryWithExtractionFns(Map<String, Object> queryContext)
@@ -3047,7 +3039,6 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.EQUIV_PLAN)
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testInnerJoinWithIsNullFilter(Map<String, Object> queryContext)
@@ -3122,6 +3113,7 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
+  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.IMPROVED_PLAN)
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testLeftJoinOnTwoInlineDataSourcesWithTimeFilter(Map<String, Object> queryContext)
@@ -3261,6 +3253,7 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
+  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.IMPROVED_PLAN)
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testLeftJoinOnTwoInlineDataSourcesWithOuterWhere(Map<String, Object> queryContext)
@@ -3371,6 +3364,7 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
+  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.IMPROVED_PLAN)
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testLeftJoinOnTwoInlineDataSources(Map<String, Object> queryContext)
@@ -3481,6 +3475,7 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
+  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.IMPROVED_PLAN)
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testInnerJoinOnTwoInlineDataSourcesWithOuterWhere(Map<String, Object> queryContext)
@@ -3591,6 +3586,7 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
+  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.IMPROVED_PLAN)
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testInnerJoinOnTwoInlineDataSources(Map<String, Object> queryContext)
@@ -3652,7 +3648,7 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
 
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.EQUIV_PLAN)
+  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.IMPROVED_PLAN)
   public void testGroupByOverGroupByOverInnerJoinOnTwoInlineDataSources(Map<String, Object> queryContext)
   {
     cannotVectorize();
@@ -3843,6 +3839,7 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
+  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.IMPROVED_PLAN)
   @Test
   public void testLeftJoinRightTableCanBeEmpty()
   {
@@ -3916,6 +3913,316 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
             new Object[]{"abc", 1L}
         )
     );
+  }
+
+  public static Stream<Arguments> joinsThatFilterOrComputeFieldsOfTheLeftTable()
+  {
+    return Stream.of(
+        Arguments.of(
+            Named.of(
+                "filter",
+                """
+                    SELECT COUNT(*)
+                    FROM foo a
+                    JOIN lookup.lookyloo l ON a.dim2 = l.k
+                    WHERE a.m1 > 1"""
+            ),
+            ImmutableList.of(new Object[]{2L})
+        ),
+        Arguments.of(
+            Named.of(
+                "expression in the join condition",
+                """
+                    SELECT a.dim1, l.v
+                    FROM foo a
+                    LEFT JOIN lookup.lookyloo l ON a.dim2 || '' = l.k"""
+            ),
+            ImmutableList.of(
+                new Object[]{"", "xa"},
+                new Object[]{"10.1", null},
+                new Object[]{"2", null},
+                new Object[]{"1", "xa"},
+                new Object[]{"def", "xabc"},
+                new Object[]{"abc", null}
+            )
+        ),
+        Arguments.of(
+            Named.of(
+                "filter and limit",
+                """
+                    SELECT a.dim1, l.v
+                    FROM foo a
+                    LEFT JOIN lookup.lookyloo l ON a.dim2 = l.k
+                    WHERE a.m1 > 1
+                    LIMIT 100"""
+            ),
+            ImmutableList.of(
+                new Object[]{"10.1", null},
+                new Object[]{"2", null},
+                new Object[]{"1", "xa"},
+                new Object[]{"def", "xabc"},
+                new Object[]{"abc", null}
+            )
+        ),
+        Arguments.of(
+            Named.of(
+                "filter and time order",
+                """
+                    SELECT a.dim1, l.v
+                    FROM foo a
+                    LEFT JOIN lookup.lookyloo l ON a.dim2 = l.k
+                    WHERE a.m1 > 1
+                    ORDER BY a.__time
+                    LIMIT 2 OFFSET 1"""
+            ),
+            ImmutableList.of(
+                new Object[]{"2", null},
+                new Object[]{"1", "xa"}
+            )
+        ),
+        Arguments.of(
+            Named.of(
+                "several joins",
+                """
+                    SELECT a.dim1 || l.v, m.v
+                    FROM foo a
+                    JOIN lookup.lookyloo l ON a.dim2 || '' = l.k
+                    LEFT JOIN lookup.lookyloo m ON SUBSTRING(l.v, 2) = m.k
+                    WHERE a.m1 > 1 AND a.dim1 || l.v <> '1xa'"""
+            ),
+            ImmutableList.of(new Object[]{"defxabc", "xabc"})
+        ),
+        Arguments.of(
+            Named.of(
+                "IN inside of OR",
+                """
+                    SELECT dim1, m1
+                    FROM foo
+                    WHERE m1 > 1 AND (dim1 || 'x' IS NULL OR dim1 || 'x' IN (SELECT dim1 || 'x' FROM foo WHERE m1 > 4))"""
+            ),
+            ImmutableList.of(
+                new Object[]{"def", 5.0f},
+                new Object[]{"abc", 6.0f}
+            )
+        ),
+        Arguments.of(
+            Named.of(
+                "filter above a subquery with a limit",
+                """
+                    SELECT a.dim1, l.v
+                    FROM (SELECT dim1, dim2, m1 FROM foo ORDER BY __time DESC LIMIT 3) a
+                    LEFT JOIN lookup.lookyloo l ON a.dim2 = l.k
+                    WHERE a.m1 > 4"""
+            ),
+            ImmutableList.of(
+                new Object[]{"def", "xabc"},
+                new Object[]{"abc", null}
+            )
+        )
+    );
+  }
+
+  /**
+   * The subqueries of these queries fit into the limit only if none of them reads the left table of a join for its filter or expressions.
+   */
+  @MethodSource("joinsThatFilterOrComputeFieldsOfTheLeftTable")
+  @ParameterizedTest(name = "{0}")
+  public void testJoinReadsLeftTableWithoutSubquery(final String sql, final List<Object[]> expectedResults)
+  {
+    testBuilder()
+        .sql(sql)
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 3))
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(new UnorderedResultsVerifier(expectedResults, ResultMatchMode.EQUALS, null))
+        .run();
+  }
+
+  @Test
+  public void testJoinOnJoinOfTwoLookups()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT a.dim1, r.v
+                FROM foo a
+                JOIN (
+                  SELECT
+                    l.k,
+                    m.v
+                  FROM lookup.lookyloo l
+                  JOIN lookup.lookyloo m ON l.k = m.k
+                ) r ON a.dim2 = r.k"""
+        )
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{"", "xa"},
+                    new Object[]{"1", "xa"},
+                    new Object[]{"def", "xabc"}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testJoinOnFilteredUnnest()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT f.dim1, u.x, l.v
+                FROM foo f
+                CROSS JOIN UNNEST(STRING_TO_ARRAY(f.dim1, 'b')) AS u(x)
+                JOIN lookup.lookyloo l ON f.dim1 = l.k
+                WHERE u.x <> f.dim1"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"abc", "a", "xabc"},
+                new Object[]{"abc", "c", "xabc"}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testJoinOnFilteredLimitOverUnnest()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT t.dim1, t.x, l.v
+                FROM (
+                  SELECT
+                    f.dim1,
+                    u.x
+                  FROM foo f
+                  CROSS JOIN UNNEST(STRING_TO_ARRAY(f.dim1, 'b')) AS u(x)
+                  LIMIT 20
+                ) t
+                JOIN lookup.lookyloo l ON t.dim1 = l.k
+                WHERE t.x <> 'c'"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{"abc", "a", "xabc"}))
+        .run();
+  }
+
+  @Test
+  public void testUnnestOverJoinOnFilteredUnnest()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT f.dim1, l.v, w.y
+                FROM foo f
+                CROSS JOIN UNNEST(STRING_TO_ARRAY(f.dim1, 'b')) AS u(x)
+                JOIN lookup.lookyloo l ON f.dim1 = l.k
+                CROSS JOIN UNNEST(ARRAY[l.k, l.v]) AS w(y)
+                WHERE u.x <> f.dim1"""
+        )
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{"abc", "xabc", "abc"},
+                    new Object[]{"abc", "xabc", "xabc"},
+                    new Object[]{"abc", "xabc", "abc"},
+                    new Object[]{"abc", "xabc", "xabc"}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  /**
+   * There are 2 rows in a subquery of the filtered left table, but 12 rows in one of the joined rows.
+   * The other 6 rows come from the subquery of the right table.
+   */
+  @Test
+  public void testUnnestOverJoinWithSeveralMatches()
+  {
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT COUNT(*), COUNT(u.x)
+                FROM foo a
+                JOIN numfoo b ON a.cnt = b.cnt
+                CROSS JOIN UNNEST(ARRAY[a.dim1, b.dim1]) AS u(x)
+                WHERE LOWER(a.dim2) = 'a'"""
+        )
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 8))
+        .expectedResults(ImmutableList.of(new Object[]{24L, 24L}))
+        .run();
+  }
+
+  @Test
+  public void testSortedJoinOfFilteredLookupAndLookup()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT *
+                FROM (
+                  SELECT
+                    a.k AS c1,
+                    b.k AS c2
+                  FROM (
+                    SELECT
+                      t.k,
+                      t.v
+                    FROM lookup.lookyloo AS t
+                    WHERE v > '10.1'
+                  ) AS a
+                  INNER JOIN lookup.lookyloo AS b ON a.k = b.k
+                ) AS t
+                ORDER BY c1, c2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"6", "6"},
+                new Object[]{"a", "a"},
+                new Object[]{"abc", "abc"},
+                new Object[]{"nosuchkey", "nosuchkey"}
+            )
+        )
+        .run();
+  }
+
+  @MethodSource("provideQueryContexts")
+  @ParameterizedTest(name = "{0}")
+  public void testFilterOnKeyThatIsJoinedWithExpressionOnAnotherJoinedTable(final Map<String, Object> queryContext)
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT a.dim1, b.m1
+                FROM foo a
+                LEFT JOIN lookup.lookyloo l ON a.dim2 = l.k
+                JOIN foo b ON COALESCE(l.k, 'abc') = b.dim1
+                WHERE b.dim1 <> 'xyz' OR a.dim1 = 'xyz'"""
+        )
+        .queryContext(queryContext)
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{"10.1", 6.0f},
+                    new Object[]{"2", 6.0f},
+                    new Object[]{"def", 6.0f},
+                    new Object[]{"abc", 6.0f}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
   }
 
   @MethodSource("provideQueryContexts")
@@ -4234,7 +4541,6 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.SLIGHTLY_WORSE_FILTER_PUSHED_TO_JOIN_OPERAND)
   @Test
   public void testSemiJoinWithOuterTimeExtractScan()
   {
@@ -4286,7 +4592,6 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.SLIGHTLY_WORSE_FILTER_PUSHED_TO_JOIN_OPERAND)
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testTwoSemiJoinsSimultaneously(Map<String, Object> queryContext)
@@ -4352,7 +4657,6 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.SLIGHTLY_WORSE_FILTER_PUSHED_TO_JOIN_OPERAND)
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testSemiAndAntiJoinSimultaneouslyUsingWhereInSubquery(Map<String, Object> queryContext)
@@ -4457,7 +4761,6 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.SLIGHTLY_WORSE_FILTER_PUSHED_TO_JOIN_OPERAND)
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testSemiAndAntiJoinSimultaneouslyUsingExplicitJoins(Map<String, Object> queryContext)
@@ -4526,7 +4829,6 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.SLIGHTLY_WORSE_FILTER_PUSHED_TO_JOIN_OPERAND)
   @Test
   public void testSemiJoinWithOuterTimeExtractAggregateWithOrderBy()
   {
@@ -5114,7 +5416,6 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.SLIGHTLY_WORSE_FILTER_PUSHED_TO_JOIN_OPERAND)
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testUsingSubqueryAsPartOfAndFilter(Map<String, Object> queryContext)
@@ -5270,7 +5571,7 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.SCAN_QUERY_ON_FILTERED_DS_DOING_FILTERING)
+  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.IMPROVED_PLAN)
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testNestedGroupByOnInlineDataSourceWithFilter(Map<String, Object> queryContext)
@@ -5619,7 +5920,6 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.JOIN_FILTER_LOCATIONS)
   @Test
   public void testRequireTimeConditionBroadcastRightSidePositive()
   {
@@ -5815,7 +6115,6 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.SLIGHTLY_WORSE_FILTER_PUSHED_TO_JOIN_OPERAND)
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testInnerJoinWithFilterPushdownAndManyFiltersEmptyResults(Map<String, Object> queryContext)
@@ -5925,7 +6224,6 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.SLIGHTLY_WORSE_FILTER_PUSHED_TO_JOIN_OPERAND)
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testInnerJoinWithFilterPushdownAndManyFiltersNonEmptyResults(Map<String, Object> queryContext)
@@ -6387,7 +6685,6 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.JOIN_FILTER_LOCATIONS)
   public void testJoinWithInputRefCondition()
   {
     cannotVectorize();
@@ -6925,7 +7222,6 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.JOIN_FILTER_LOCATIONS)
   @Test
   public void testJoinWithSubqueryOnLeftAndOuterTimeFilter()
   {

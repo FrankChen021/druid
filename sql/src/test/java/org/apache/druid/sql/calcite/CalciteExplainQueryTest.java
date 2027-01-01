@@ -120,27 +120,34 @@ public class CalciteExplainQueryTest extends BaseCalciteQueryTest
     // Skip vectorization since otherwise the "context" will change for each subtest.
     skipVectorize();
 
-    final String query = "SET plannerStrategy = 'DECOUPLED';\n"
-            + " EXPLAIN PLAN FOR SELECT COUNT(*)\n"
-            + "FROM (\n"
-            + "  SELECT DISTINCT dim2\n"
-            + "  FROM druid.foo\n"
-            + "  WHERE SUBSTRING(dim2, 1, 1) IN (\n"
-            + "    SELECT SUBSTRING(dim1, 1, 1) FROM druid.foo WHERE dim1 IS NOT NULL\n"
-            + "  )\n"
-            + ")";
+    final String query =
+        """
+            SET plannerStrategy = 'DECOUPLED';
+            EXPLAIN PLAN FOR
+            SELECT COUNT(*)
+            FROM (
+              SELECT DISTINCT dim2
+              FROM druid.foo
+              WHERE SUBSTRING(dim2, 1, 1) IN (SELECT SUBSTRING(dim1, 1, 1) FROM druid.foo WHERE dim1 IS NOT NULL)
+            )""";
 
-    final String explanation = "DruidAggregate(group=[{}], EXPR$0=[COUNT()], druid=[logical])\n" +
-            "  DruidAggregate(group=[{0}], druid=[logical])\n" +
-            "    DruidJoin(condition=[=($1, $2)], joinType=[inner])\n" +
-            "      DruidProject(dim2=[$2], $f1=[SUBSTRING($2, 1, 1)], druid=[logical])\n" +
-            "        DruidTableScan(table=[[druid, foo]], druid=[logical])\n" +
-            "      DruidAggregate(group=[{0}], druid=[logical])\n" +
-            "        DruidProject(EXPR$0=[SUBSTRING($1, 1, 1)], druid=[logical])\n" +
-            "          DruidFilter(condition=[IS NOT NULL($1)])\n" +
-            "            DruidTableScan(table=[[druid, foo]], druid=[logical])\n";
-    final String resources = "[{\"name\":\"foo\",\"type\":\"DATASOURCE\"}]";
-    final String attributes = "{\"statementType\":\"SELECT\"}";
+    final String explanation =
+        """
+            DruidAggregate(group=[{}], EXPR$0=[COUNT()], druid=[logical])
+              DruidAggregate(group=[{2}], druid=[logical])
+                DruidJoin(condition=[=(SUBSTRING($2, 1, 1), $8)], joinType=[inner])
+                  DruidTableScan(table=[[druid, foo]], druid=[logical])
+                  DruidAggregate(group=[{0}], druid=[logical])
+                    DruidProject(EXPR$0=[SUBSTRING($1, 1, 1)], druid=[logical])
+                      DruidFilter(condition=[IS NOT NULL($1)])
+                        DruidTableScan(table=[[druid, foo]], druid=[logical])
+            """;
+    final String resources =
+        """
+            [{"name":"foo","type":"DATASOURCE"}]""";
+    final String attributes =
+        """
+            {"statementType":"SELECT"}""";
 
     testQuery(
             query,
@@ -155,30 +162,36 @@ public class CalciteExplainQueryTest extends BaseCalciteQueryTest
     // Skip vectorization since otherwise the "context" will change for each subtest.
     skipVectorize();
 
-    final String query = "SET plannerStrategy = 'DECOUPLED';\n"
-            + " SET timeout = 90000;\n"
-            + " EXPLAIN PLAN FOR \n"
-            + "SELECT COUNT(*)\n"
-            + "FROM (\n"
-            + "  SELECT DISTINCT dim2\n"
-            + "  FROM druid.foo\n"
-            + "  WHERE SUBSTRING(dim2, 1, 1) IN (\n"
-            + "    SELECT SUBSTRING(dim1, 1, 1) FROM druid.foo WHERE dim1 IS NOT NULL\n"
-            + "  )\n"
-            + ")";
+    final String query =
+        """
+            SET plannerStrategy = 'DECOUPLED';
+            SET timeout = 90000;
+            EXPLAIN PLAN FOR
+            SELECT COUNT(*)
+            FROM (
+              SELECT DISTINCT dim2
+              FROM druid.foo
+              WHERE SUBSTRING(dim2, 1, 1) IN (SELECT SUBSTRING(dim1, 1, 1) FROM druid.foo WHERE dim1 IS NOT NULL)
+            )""";
 
-    final String explanation = "DruidAggregate(group=[{}], EXPR$0=[COUNT()], druid=[logical])\n" +
-            "  DruidAggregate(group=[{0}], druid=[logical])\n" +
-            "    DruidJoin(condition=[=($1, $2)], joinType=[inner])\n" +
-            "      DruidProject(dim2=[$2], $f1=[SUBSTRING($2, 1, 1)], druid=[logical])\n" +
-            "        DruidTableScan(table=[[druid, foo]], druid=[logical])\n" +
-            "      DruidAggregate(group=[{0}], druid=[logical])\n" +
-            "        DruidProject(EXPR$0=[SUBSTRING($1, 1, 1)], druid=[logical])\n" +
-            "          DruidFilter(condition=[IS NOT NULL($1)])\n" +
-            "            DruidTableScan(table=[[druid, foo]], druid=[logical])\n";
+    final String explanation =
+        """
+            DruidAggregate(group=[{}], EXPR$0=[COUNT()], druid=[logical])
+              DruidAggregate(group=[{2}], druid=[logical])
+                DruidJoin(condition=[=(SUBSTRING($2, 1, 1), $8)], joinType=[inner])
+                  DruidTableScan(table=[[druid, foo]], druid=[logical])
+                  DruidAggregate(group=[{0}], druid=[logical])
+                    DruidProject(EXPR$0=[SUBSTRING($1, 1, 1)], druid=[logical])
+                      DruidFilter(condition=[IS NOT NULL($1)])
+                        DruidTableScan(table=[[druid, foo]], druid=[logical])
+            """;
 
-    final String resources = "[{\"name\":\"foo\",\"type\":\"DATASOURCE\"}]";
-    final String attributes = "{\"statementType\":\"SELECT\"}";
+    final String resources =
+        """
+            [{"name":"foo","type":"DATASOURCE"}]""";
+    final String attributes =
+        """
+            {"statementType":"SELECT"}""";
 
     testQuery(
         query,
