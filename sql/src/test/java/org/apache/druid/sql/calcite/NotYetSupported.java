@@ -62,9 +62,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * ExtendWith order - or by specifying Order: <code>
  *   &#64;Order(0)
  *   &#64;RegisterExtension
- *   public TestRule notYetSupportedRule = new NotYetSupportedProcessor(Scope.DECOUPLED);
+ *   public TestRule notYetSupportedRule = new NotYetSupportedProcessor(Scope.WINDOWING);
  *
- *   &#64;NotYetSupported(NOT_ENOUGH_RULES)
+ *   &#64;NotYetSupported(NULLS_FIRST_LAST)
  *   &#64;Test
  *   public void testA() {
  *   }
@@ -102,8 +102,6 @@ public @interface NotYetSupported
 
     EXPRESSION_NOT_GROUPED(Scope.BINDABLE, DruidException.class, "Expression '[a-z]+' is not being grouped"),
 
-    NOT_ENOUGH_RULES(Scope.DECOUPLED, DruidException.class, "There are not enough rules to produce a node"),
-    SORT_REMOVE_TROUBLE(Scope.DECOUPLED, AssertionError.class, ""),
     UNNEST_INLINED(Scope.DECOUPLED, Exception.class, "Missing conversion is Uncollect"),
     UNNEST_RESULT_MISMATCH(Scope.DECOUPLED, AssertionError.class, "(Result count mismatch|column content mismatch)"),
     UNION_QUERY_OVER_UNION_DATASOURCE(Scope.DECOUPLED, NullPointerException.class, "Number of remaining responses"),
@@ -115,7 +113,6 @@ public @interface NotYetSupported
     DD_RESTRICTED_DATASOURCE_SUPPORT(Scope.DECOUPLED_DART, DruidException.class, "ForbiddenException: Unauthorized"),
     DD_RESTRICTED_DATASOURCE_SUPPORT2(Scope.DECOUPLED_DART, AssertionError.class, "Unauthorized"),
     NO_INFORMATION_SCHEMA_SUPPORT(Scope.DECOUPLED_DART, DruidException.class, "INFORMATION_SCHEMA"),
-    DD_NULL_COLUMN_ORDER(Scope.DECOUPLED_DART, DruidException.class, "sort: \\[\\] -> \\[1\\]"),
     DD_UNION(Scope.DECOUPLED_DART, DruidException.class, "DruidUnion.DRUID_LOGICAL"),
     DD_WINDOW(Scope.DECOUPLED_DART, DruidException.class, "DruidWindow.DRUID_LOGICAL"),
     DD_UNNEST_RESULT_MISMATCH(Scope.DECOUPLED_DART, AssertionError.class, "(Result count mismatch|column content mismatch)"),

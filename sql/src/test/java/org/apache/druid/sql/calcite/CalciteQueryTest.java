@@ -7323,7 +7323,9 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported(Modes.DD_NULL_COLUMN_ORDER)
+  // The decoupled planner leaves out the needless sort by the constant column.
+  // This isn't a quidem case, because those run over JDBC, which can't return columns of type NULL.
+  @DecoupledTestConfig(ignoreExpectedQueriesReason = IgnoreQueriesReason.EQUIV_PLAN)
   @Test
   public void testOrderByNullType()
   {
