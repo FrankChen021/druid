@@ -138,9 +138,6 @@ public class DruidUnionRel extends DruidRel<DruidUnionRel>
     //    Instead, we only return the headers from the first query and potentially exception out and fail the query
     //    if there are any response headers that come from subsequent queries that are correctness concerns
     final QueryResponse<Object[]> queryResponse = inputs.get(0).get();
-    if (inputs.size() == 1) {
-      return queryResponse;
-    }
 
     final List<Sequence<Object[]>> firstAsList = Collections.singletonList(queryResponse.getResults());
     final Iterable<Sequence<Object[]>> theRestTransformed = FluentIterable

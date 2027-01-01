@@ -125,6 +125,13 @@ public class DruidUnion extends Union implements DruidLogicalNode, SourceDescPro
       final ColumnType sqlType
   )
   {
+    if (ColumnType.STRING.equals(sqlType)) {
+      // The values are strings in SQL, so they can be read as strings, even if a query declares another type.
+      // For example, TO_JSON_STRING declares COMPLEX<json>.
+      // Queries with different types would have no common type, and then a sort above the union returns null for all values.
+      return sqlType;
+    }
+
     ColumnType type = null;
     for (int i = 0; i < queries.size(); i++) {
       final RowSignature signature = queries.get(i).getResultRowSignature(finalization);
