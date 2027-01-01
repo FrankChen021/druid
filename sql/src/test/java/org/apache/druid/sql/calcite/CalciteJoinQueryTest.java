@@ -2759,6 +2759,70 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testRightJoinWithExpressionThatFailsForNull()
+  {
+    assumeFalse(isRunningMSQ() && !isSortBasedJoin(), "MSQ refuses to do RIGHT join with broadcast.");
+
+    // JSON_OBJECT fails if the key is NULL. Each row has a match here, so the query must not fail.
+    testBuilder()
+        .sql(
+            """
+                SELECT TO_JSON_STRING(JSON_OBJECT(KEY l.dim1 VALUE l.cnt)), r.m1
+                FROM foo l
+                RIGHT JOIN foo r ON l.dim1 = r.dim1"""
+        )
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{"{\"\":1}", 1.0f},
+                    new Object[]{"{\"10.1\":1}", 2.0f},
+                    new Object[]{"{\"2\":1}", 3.0f},
+                    new Object[]{"{\"1\":1}", 4.0f},
+                    new Object[]{"{\"def\":1}", 5.0f},
+                    new Object[]{"{\"abc\":1}", 6.0f}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testRightJoinWithMultiValueFunctionInCondition()
+  {
+    assumeFalse(isRunningMSQ() && !isSortBasedJoin(), "MSQ refuses to do RIGHT join with broadcast.");
+
+    // MV_FILTER_ONLY becomes a virtual column, which the join needs to find the matches.
+    testBuilder()
+        .sql(
+            """
+                SELECT l.m1, r.m1
+                FROM foo l
+                RIGHT JOIN foo r ON MV_FILTER_ONLY(l.dim2, ARRAY['a', 'abc']) = r.dim2"""
+        )
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{1.0f, 1.0f},
+                    new Object[]{4.0f, 1.0f},
+                    new Object[]{null, 2.0f},
+                    new Object[]{null, 3.0f},
+                    new Object[]{1.0f, 4.0f},
+                    new Object[]{4.0f, 4.0f},
+                    new Object[]{5.0f, 5.0f},
+                    new Object[]{null, 6.0f}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  @Test
   public void testRightJoinWithExpressionsInLeftSubquery()
   {
     assumeFalse(isRunningMSQ() && !isSortBasedJoin(), "MSQ refuses to do RIGHT join with broadcast.");

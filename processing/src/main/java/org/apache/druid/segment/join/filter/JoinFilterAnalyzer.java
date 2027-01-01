@@ -25,6 +25,7 @@ import org.apache.druid.java.util.common.Pair;
 import org.apache.druid.math.expr.Expr;
 import org.apache.druid.query.filter.Filter;
 import org.apache.druid.query.filter.InDimFilter;
+import org.apache.druid.segment.ColumnSelectorFactory;
 import org.apache.druid.segment.VirtualColumn;
 import org.apache.druid.segment.VirtualColumns;
 import org.apache.druid.segment.column.ColumnType;
@@ -126,11 +127,13 @@ public class JoinFilterAnalyzer
 
     List<Filter> normalizedBaseTableClauses = new ArrayList<>();
     List<Filter> normalizedJoinTableClauses = new ArrayList<>();
+    final Set<VirtualColumn> virtualColumnsFromJoin =
+        joinableClauses.getVirtualColumnsFromJoin(key.getVirtualColumns());
 
     for (Filter orClause : normalizedOrClauses) {
       Set<String> reqColumns = orClause.getRequiredColumns();
       if (joinableClauses.areSomeColumnsFromJoin(reqColumns) || areSomeColumnsFromPostJoinVirtualColumns(
-          postJoinVirtualColumns,
+          virtualColumnsFromJoin,
           reqColumns
       )) {
         normalizedJoinTableClauses.add(orClause);
@@ -188,9 +191,13 @@ public class JoinFilterAnalyzer
     }
 
     final boolean hasRightyJoin = joinFilterPreAnalysis.getJoinableClauses().hasRightyJoin();
+    // In rows without a match in the base table, virtual columns that are computed after the join can have a value.
+    final ColumnSelectorFactory rowWithoutMatch =
+        VirtualColumns.fromIterable(joinFilterPreAnalysis.getPostJoinVirtualColumns())
+                      .wrap(new AllNullColumnSelectorFactory());
 
     for (Filter baseTableFilter : joinFilterPreAnalysis.getNormalizedBaseTableClauses()) {
-      if (!Filters.filterMatchesNull(baseTableFilter)) {
+      if (!baseTableFilter.makeMatcher(rowWithoutMatch).matches(false)) {
         leftFilters.add(baseTableFilter);
         if (hasRightyJoin) {
           // The join adds rows without a match in the base table, so the filter has to run again after the join.

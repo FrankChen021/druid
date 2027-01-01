@@ -231,11 +231,13 @@ public class HashJoinSegmentCursorFactory implements CursorFactory
     if (joinFilterSplit.getBaseTableFilter().isPresent()) {
       cursorBuildSpecBuilder.setFilter(joinFilterSplit.getBaseTableFilter().get());
     }
+    // Join conditions can read virtual columns,
+    // so the ones that are only computed after the join because of a RIGHT or FULL JOIN must also be available before it.
     final VirtualColumns preJoinVirtualColumns = VirtualColumns.fromIterable(
         Iterables.concat(
             Sets.difference(
                 ImmutableSet.copyOf(spec.getVirtualColumns().getVirtualColumns()),
-                actualPreAnalysis.getPostJoinVirtualColumns()
+                actualPreAnalysis.getJoinableClauses().getVirtualColumnsFromJoin(spec.getVirtualColumns())
             ),
             joinFilterSplit.getPushDownVirtualColumns()
         )
