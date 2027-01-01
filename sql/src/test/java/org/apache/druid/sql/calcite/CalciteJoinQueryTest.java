@@ -2679,6 +2679,84 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
+  @Test
+  public void testJoinOfDistinctValuesWithImpossibleHaving()
+  {
+    // A decoupled plan reads no table at all and can be vectorized.
+    skipVectorize();
+
+    // Each value exists only once on both sides, so COUNT(*) is always 1.
+    testBuilder()
+        .sql(
+            """
+                SELECT a.dim1, COUNT(*)
+                FROM (SELECT DISTINCT dim1 FROM foo) a
+                INNER JOIN (SELECT DISTINCT dim1 FROM numfoo) b ON a.dim1 = b.dim1
+                GROUP BY a.dim1
+                HAVING COUNT(*) > 1
+                ORDER BY a.dim1
+                LIMIT 10"""
+        )
+        .expectedResults(ImmutableList.of())
+        .run();
+  }
+
+  @Test
+  public void testSortAfterLeftJoinWithImpossibleHaving()
+  {
+    // Only a decoupled plan can be vectorized.
+    skipVectorize();
+
+    // Each value exists only once on both sides of the inner join, so COUNT(*) is always 1.
+    testBuilder()
+        .sql(
+            """
+                SELECT a.dim1, a.m1
+                FROM foo a
+                LEFT JOIN (
+                  SELECT x.dim1
+                  FROM (SELECT DISTINCT dim1 FROM foo) x
+                  INNER JOIN (SELECT DISTINCT dim1 FROM numfoo) y ON x.dim1 = y.dim1
+                  GROUP BY x.dim1
+                  HAVING COUNT(*) > 1
+                ) b ON a.dim1 = b.dim1
+                WHERE b.dim1 IS NULL
+                ORDER BY a.m1 DESC
+                LIMIT 3"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"abc", 6.0f},
+                new Object[]{"def", 5.0f},
+                new Object[]{"1", 4.0f}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testLeftJoinOnGroupsWithContradictoryFilters()
+  {
+    // A decoupled plan reads no table at all and can be vectorized.
+    skipVectorize();
+
+    testBuilder()
+        .sql(
+            """
+                SELECT a.m1, b.dim1
+                FROM foo a
+                LEFT JOIN (
+                  SELECT COUNT(*) AS c, dim1
+                  FROM foo
+                  WHERE dim1 IS NULL
+                  GROUP BY dim1
+                ) b ON a.m1 = b.c
+                WHERE b.dim1 IS NOT NULL"""
+        )
+        .expectedResults(ImmutableList.of())
+        .run();
+  }
+
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testSelectOnLookupUsingLeftJoinOperator(Map<String, Object> queryContext)

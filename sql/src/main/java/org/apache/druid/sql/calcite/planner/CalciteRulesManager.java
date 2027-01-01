@@ -35,7 +35,15 @@ import org.apache.calcite.plan.volcano.AbstractConverter;
 import org.apache.calcite.plan.volcano.VolcanoPlanner;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.core.Aggregate;
+import org.apache.calcite.rel.core.Correlate;
+import org.apache.calcite.rel.core.Filter;
+import org.apache.calcite.rel.core.Join;
+import org.apache.calcite.rel.core.Project;
 import org.apache.calcite.rel.core.RelFactories;
+import org.apache.calcite.rel.core.Sort;
+import org.apache.calcite.rel.core.Union;
+import org.apache.calcite.rel.core.Values;
+import org.apache.calcite.rel.core.Window;
 import org.apache.calcite.rel.metadata.DefaultRelMetadataProvider;
 import org.apache.calcite.rel.rules.AggregateExpandDistinctAggregatesRule;
 import org.apache.calcite.rel.rules.AggregateProjectMergeRule;
@@ -49,6 +57,8 @@ import org.apache.calcite.rel.rules.JoinPushThroughJoinRule;
 import org.apache.calcite.rel.rules.ProjectMergeRule;
 import org.apache.calcite.rel.rules.ProjectRemoveRule;
 import org.apache.calcite.rel.rules.PruneEmptyRules;
+import org.apache.calcite.rel.rules.PruneEmptyRules.RemoveEmptySingleRule.RemoveEmptySingleRuleConfig;
+import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.sql.SqlExplainFormat;
 import org.apache.calcite.sql.SqlExplainLevel;
 import org.apache.calcite.sql2rel.RelDecorrelator;
@@ -81,6 +91,7 @@ import org.apache.druid.sql.calcite.rule.SortCollapseRule;
 import org.apache.druid.sql.calcite.rule.logical.DruidAggregateRemoveRedundancyRule;
 import org.apache.druid.sql.calcite.rule.logical.DruidJoinRule;
 import org.apache.druid.sql.calcite.rule.logical.DruidLogicalRules;
+import org.apache.druid.sql.calcite.rule.logical.LogicalUnnest;
 import org.apache.druid.sql.calcite.rule.logical.LogicalUnnestRule;
 import org.apache.druid.sql.calcite.rule.logical.UnnestInputCleanupRule;
 import org.apache.druid.sql.calcite.run.EngineFeature;
@@ -204,6 +215,17 @@ public class CalciteRulesManager
       );
 
   /**
+   * Replaces a node that returns no rows by an empty input, see {@link #returnsNoRows}.
+   */
+  private static final RelOptRule PRUNE_NODE_WITHOUT_ROWS =
+      RemoveEmptySingleRuleConfig.PROJECT
+          .withOperandSupplier(
+              b0 -> b0.operand(RelNode.class).predicate(CalciteRulesManager::returnsNoRows).anyInputs()
+          )
+          .withDescription("PruneNodeWithoutRows")
+          .toRule();
+
+  /**
    * Rules from {@link org.apache.calcite.plan.RelOptRules#ABSTRACT_RELATIONAL_RULES}, minus:
    *
    * 1) {@link CoreRules#AGGREGATE_MERGE}, because we have our own version {@link AggregateMergeRule.WithoutProject}.
@@ -304,6 +326,9 @@ public class CalciteRulesManager
     builder.addRuleInstance(JoinExtractFilterRule.Config.DEFAULT.toRule());
     builder.addRuleInstance(FilterIntoJoinRuleConfig.DEFAULT.withPredicate(DruidJoinRule::isSupportedPredicate).toRule());
     builder.addRuleInstance(filterProjectTransposeRule(plannerContext));
+    final List<RelOptRule> pruneEmptyRules = decoupledPruneEmptyRules(plannerContext);
+    // LogicalUnnestRule rejects an UNNEST if a filter that is never true has replaced its array by an empty input.
+    builder.addRuleCollection(pruneEmptyRules);
     builder.addRuleInstance(new LogicalUnnestRule());
     builder.addRuleInstance(new UnnestInputCleanupRule());
     builder.addRuleInstance(projectMergeRule(plannerContext));
@@ -311,6 +336,9 @@ public class CalciteRulesManager
 
     final HepProgramBuilder cleanupRules = HepProgram.builder();
     cleanupRules.addRuleInstance(filterProjectTransposeRule(plannerContext));
+    // Some filters turn out to be never true only when DruidTrimFieldsProgram simplifies them.
+    // The planner finds no plan for a join with a projection of the empty input that is left of them.
+    cleanupRules.addRuleCollection(pruneEmptyRules);
     cleanupRules.addRuleInstance(projectMergeRule(plannerContext));
     cleanupRules.addRuleInstance(AggregateProjectMergeRule.Config.DEFAULT.toRule());
     return Programs.sequence(
@@ -318,6 +346,71 @@ public class CalciteRulesManager
         new DruidTrimFieldsProgram(),
         Programs.of(cleanupRules.build(), true, DefaultRelMetadataProvider.INSTANCE)
     );
+  }
+
+  /**
+   * Rules that remove the parts of a plan that return no rows.
+   * {@link #ABSTRACT_RULES} has such rules too, but they run before some filters turn out to be never true.
+   */
+  private List<RelOptRule> decoupledPruneEmptyRules(final PlannerContext plannerContext)
+  {
+    final ImmutableList.Builder<RelOptRule> rules = ImmutableList.builder();
+    rules.add(PRUNE_NODE_WITHOUT_ROWS);
+    // A correlate can't stay without its UNNEST, not even if it is a LEFT JOIN.
+    rules.add(PruneEmptyRules.CORRELATE_RIGHT_INSTANCE);
+    if (plannerContext.featureAvailable(EngineFeature.SCAN_ORDER_BY_NON_TIME)) {
+      // Remove the empty inputs of outer joins and unions, too.
+      // Native queries have to keep them, because they can sort the rows of a join or a union, but not of a table.
+      rules.add(PruneEmptyRules.JOIN_LEFT_INSTANCE);
+      rules.add(PruneEmptyRules.JOIN_RIGHT_INSTANCE);
+      rules.add(PruneEmptyRules.UNION_INSTANCE);
+    }
+    // The columns of a removed input are always NULL, so filters that read them can move further down.
+    rules.add(filterProjectTransposeRule(plannerContext));
+    return rules.build();
+  }
+
+  /**
+   * Whether a node returns no rows, because of an empty input.
+   */
+  private static boolean returnsNoRows(final RelNode node)
+  {
+    if (node instanceof LogicalUnnest unnest) {
+      return hasNoElements(unnest);
+    } else if (node instanceof Join join) {
+      return switch (join.getJoinType()) {
+        case INNER, SEMI -> isEmpty(join.getLeft()) || isEmpty(join.getRight());
+        case RIGHT -> isEmpty(join.getRight());
+        case FULL -> isEmpty(join.getLeft()) && isEmpty(join.getRight());
+        default -> isEmpty(join.getLeft());
+      };
+    } else if (node instanceof Correlate correlate) {
+      return isEmpty(correlate.getLeft());
+    } else if (node instanceof Aggregate aggregate) {
+      return Aggregate.isNotGrandTotal(aggregate) && isEmpty(aggregate.getInput());
+    } else if (node instanceof Union union) {
+      return union.getInputs().stream().allMatch(CalciteRulesManager::isEmpty);
+    }
+    return (node instanceof Project || node instanceof Filter || node instanceof Sort || node instanceof Window)
+           && isEmpty(node.getInput(0));
+  }
+
+  /**
+   * Whether an UNNEST can't return rows: its input has none, or only inline rows with NULL instead of an array.
+   */
+  private static boolean hasNoElements(final LogicalUnnest unnest)
+  {
+    if (isEmpty(unnest.getInput())) {
+      return true;
+    }
+    return unnest.getInput().stripped() instanceof Values values
+           && unnest.getUnnestExpr() instanceof RexInputRef array
+           && values.getTuples().stream().allMatch(row -> row.get(array.getIndex()).isNull());
+  }
+
+  private static boolean isEmpty(final RelNode node)
+  {
+    return node.stripped() instanceof Values values && Values.isEmpty(values);
   }
 
   /**

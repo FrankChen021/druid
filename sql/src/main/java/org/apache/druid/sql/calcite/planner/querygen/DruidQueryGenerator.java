@@ -20,6 +20,7 @@
 package org.apache.druid.sql.calcite.planner.querygen;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.Iterables;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.core.Aggregate;
 import org.apache.calcite.rel.core.Filter;
@@ -32,6 +33,7 @@ import org.apache.commons.lang3.builder.ToStringStyle;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.query.DataSource;
 import org.apache.druid.query.FilteredDataSource;
+import org.apache.druid.query.InlineDataSource;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.UnionDataSource;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
@@ -249,7 +251,11 @@ public class DruidQueryGenerator
     boolean forceSubQuery(SourceDesc sourceDesc)
     {
       if (sourceDesc.dataSource.isGlobal()) {
-        return false;
+        // The side of an outer join without rows has to stay a subquery,
+        // because native queries can sort a join with a subquery, but not with inline rows.
+        return joinType == JoinPosition.RIGHT
+               && sourceDesc.dataSource instanceof InlineDataSource inline
+               && Iterables.isEmpty(inline.getRows());
       }
       return joinType == JoinPosition.RIGHT;
     }
