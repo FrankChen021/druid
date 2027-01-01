@@ -31,9 +31,9 @@ import org.apache.druid.query.rowsandcols.column.Column;
 import org.apache.druid.segment.ColumnSelectorFactory;
 import org.apache.druid.segment.column.RowSignature;
 
-import java.util.ArrayList;
 import java.util.Collections;
-import java.util.List;
+import java.util.Iterator;
+import java.util.NoSuchElementException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public class DefaultFrameMaker implements FrameMaker
@@ -71,35 +71,49 @@ public class DefaultFrameMaker implements FrameMaker
   }
 
   @Override
-  public List<Frame> toColumnBasedFrames()
+  public Iterable<Frame> toColumnBasedFrames()
   {
-    final AtomicInteger rowId = new AtomicInteger(0);
     final int numRows = rac.numRows();
-    final ColumnSelectorFactoryMaker csfm = ColumnSelectorFactoryMaker.fromRAC(rac);
-    final ColumnSelectorFactory selectorFactory = csfm.make(rowId);
-
     final FrameWriterFactory frameWriterFactory = FrameWriters.makeColumnBasedFrameWriterFactory(
         new HeapMemoryAllocatorFactory(maxFrameSize),
         computeSignature(),
         Collections.emptyList()
     );
 
-    final List<Frame> frames = new ArrayList<>();
-    do {
-      try (final FrameWriter frameWriter = frameWriterFactory.newFrameWriter(selectorFactory)) {
-        // The writer returns false if the row doesn't fit into the frame any more.
-        while (rowId.get() < numRows && frameWriter.addSelection()) {
-          rowId.incrementAndGet();
-        }
+    return () -> new Iterator<>()
+    {
+      private final AtomicInteger rowId = new AtomicInteger(0);
+      private final ColumnSelectorFactory selectorFactory = ColumnSelectorFactoryMaker.fromRAC(rac).make(rowId);
+      // Without rows, there is still one frame, which is empty.
+      private boolean hasNext = true;
 
-        if (numRows > 0 && frameWriter.getNumRows() == 0) {
-          throw FrameCursorUtils.SUBQUERY_ROW_TOO_LARGE_EXCEPTION;
-        }
-
-        frames.add(Frame.wrap(frameWriter.toByteArray()));
+      @Override
+      public boolean hasNext()
+      {
+        return hasNext;
       }
-    } while (rowId.get() < numRows);
 
-    return frames;
+      @Override
+      public Frame next()
+      {
+        if (!hasNext) {
+          throw new NoSuchElementException();
+        }
+
+        try (final FrameWriter frameWriter = frameWriterFactory.newFrameWriter(selectorFactory)) {
+          // The writer returns false if the row doesn't fit into the frame any more.
+          while (rowId.get() < numRows && frameWriter.addSelection()) {
+            rowId.incrementAndGet();
+          }
+
+          if (numRows > 0 && frameWriter.getNumRows() == 0) {
+            throw FrameCursorUtils.SUBQUERY_ROW_TOO_LARGE_EXCEPTION;
+          }
+
+          hasNext = rowId.get() < numRows;
+          return Frame.wrap(frameWriter.toByteArray());
+        }
+      }
+    };
   }
 }

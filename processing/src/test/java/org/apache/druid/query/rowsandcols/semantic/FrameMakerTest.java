@@ -19,6 +19,7 @@
 
 package org.apache.druid.query.rowsandcols.semantic;
 
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.frame.Frame;
@@ -32,6 +33,7 @@ import org.apache.druid.segment.column.RowSignature;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.util.Iterator;
 import java.util.List;
 import java.util.stream.IntStream;
 
@@ -89,7 +91,7 @@ public class FrameMakerTest
     );
 
     final FrameMaker frameMaker = new DefaultFrameMaker(rac, 20_000);
-    final List<Frame> frames = frameMaker.toColumnBasedFrames();
+    final List<Frame> frames = ImmutableList.copyOf(frameMaker.toColumnBasedFrames());
 
     Assertions.assertTrue(frames.size() > 1);
     int row = 0;
@@ -111,8 +113,10 @@ public class FrameMakerTest
         .add("dim1", ColumnType.STRING, "a", "b".repeat(20_000))
         .build();
 
-    final FrameMaker frameMaker = new DefaultFrameMaker(rac, 10_000);
-    final DruidException e = Assertions.assertThrows(DruidException.class, frameMaker::toColumnBasedFrames);
+    final Iterator<Frame> frames = new DefaultFrameMaker(rac, 10_000).toColumnBasedFrames().iterator();
+    // The iterator returns the first frame, because it doesn't write the second one before the caller asks for it.
+    Assertions.assertEquals(1, frames.next().numRows());
+    final DruidException e = Assertions.assertThrows(DruidException.class, frames::next);
     Assertions.assertEquals(DruidException.Category.CAPACITY_EXCEEDED, e.getCategory());
   }
 

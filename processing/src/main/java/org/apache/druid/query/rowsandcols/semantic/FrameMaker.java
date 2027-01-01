@@ -23,8 +23,6 @@ import org.apache.druid.frame.Frame;
 import org.apache.druid.query.rowsandcols.RowsAndColumns;
 import org.apache.druid.segment.column.RowSignature;
 
-import java.util.List;
-
 public interface FrameMaker
 {
   static FrameMaker fromRAC(RowsAndColumns rac)
@@ -40,6 +38,7 @@ public interface FrameMaker
 
   /**
    * Writes all rows into frames. That's a single frame, unless the rows need more space than one frame can have.
+   * The iterator writes a frame when it returns it, so that the caller can stop before all rows are in memory.
    */
-  List<Frame> toColumnBasedFrames();
+  Iterable<Frame> toColumnBasedFrames();
 }
