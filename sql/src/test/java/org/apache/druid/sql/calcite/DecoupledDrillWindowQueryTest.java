@@ -25,7 +25,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 /**
  * Runs {@link DrillWindowQueryTest} with the decoupled planner.
  */
-public class DecoupledPlanningDrillWindowQueryTest extends DrillWindowQueryTest
+public class DecoupledDrillWindowQueryTest extends DrillWindowQueryTest
 {
   @RegisterExtension
   NotYetSupportedProcessor decoupledNotYetSupportedProcessor = new NotYetSupportedProcessor(NotYetSupported.Scope.DECOUPLED);
