@@ -62,19 +62,43 @@ The request body takes the following properties:
   * `array`: Returns a JSON array of JSON arrays with the HTTP response header `Content-Type: application/json`.  
      Each inner array has elements matching the columns returned by the SQL query, in order.
 
-  * `objectLines`: Returns newline-delimited JSON objects with the HTTP response header `Content-Type: text/plain`.  
+  * `objectLines`: Returns newline-delimited JSON objects with the HTTP response header `Content-Type: text/plain; charset=UTF-8`.  
      Newline separation facilitates parsing the entire response set as a stream if you don't have a streaming JSON parser.
      This format includes a single trailing newline character so you can detect a truncated response.
 
-  * `arrayLines`: Returns newline-delimited JSON arrays with the HTTP response header `Content-Type: text/plain`.  
+  * `arrayLines`: Returns newline-delimited JSON arrays with the HTTP response header `Content-Type: text/plain; charset=UTF-8`.  
      Newline separation facilitates parsing the entire response set as a stream if you don't have a streaming JSON parser.
      This format includes a single trailing newline character so you can detect a truncated response.
 
-  * `csv`: Returns comma-separated values with one row per line. Sent with the HTTP response header `Content-Type: text/csv`.  
+  * `csv`: Returns comma-separated values with one row per line. Sent with the HTTP response header `Content-Type: text/csv; charset=UTF-8`.  
      Druid uses double quotes to escape individual field values. For example, a value with a comma returns `"A,B"`.
      If the field value contains a double quote character, Druid escapes it with a second double quote character.
      For example, `foo"bar` becomes `foo""bar`.
       This format includes a single trailing newline character so you can detect a truncated response.
+
+  * `frames`: Returns results in Druid's binary frame format, the format the multi-stage query engine uses to exchange data, with the HTTP response header `Content-Type: application/octet-stream`.
+     Values keep their types: complex values, such as sketches, are stored with their own binary encoding, and `TIMESTAMP` and `DATE` values are UTC milliseconds.
+     The response is a version byte, which is `1`, followed by a 4-byte big-endian length, a UTF-8 JSON header of that length, and then a frame file.
+     A later version can change everything after the version byte, so clients must check it first and reject versions they don't know.
+     The header has `frameType` and `columns`, a list with the `name`, Druid `type`, and SQL `sqlType` of each column.
+     Array columns also have `elementSqlType`, the SQL type of their elements.
+     Multi-value strings have the same type as other strings: a value with one element reads as a string, and an empty one as null.
+     To keep them as arrays, use `MV_TO_ARRAY`.
+     Column names can repeat, as in other formats, so find columns by position.
+     The frame file ends with a footer, so you can detect a truncated response.
+     The header is always included, so the `header`, `typesHeader`, and `sqlTypesHeader` properties don't apply to this format.
+     This format is supported by the `native` and `msq-dart` engines.
+     The [SQL statements API](#query-from-deep-storage), the SQL task API, and exports don't support it.
+     Complex values can come from aggregations with both engines, and from stored columns with the `msq-dart` engine.
+     With the `native` engine, selecting a stored complex column fails, because it reaches the Broker without its type.
+     So does `BLOOM_FILTER`, which the `msq-dart` engine can't run in any result format.
+     Finalizing sketches with `sqlFinalizeOuterSketches` fails, because the result is not a sketch.
+     Returning the result of `DS_TUPLE_DOUBLES` or `THETA_SKETCH_ESTIMATE_WITH_ERROR_BOUNDS` directly fails, because they return estimates rather than sketches.
+     Returning the result of `DS_GET_QUANTILES`, `DS_HISTOGRAM`, or `DS_CDF` directly fails, because Druid SQL doesn't know the type of their results.
+     Returning arrays fails if `druid.expressions.processArraysAsMultiValueStrings` is `true`.
+     Strings can't contain the null character (`U+0000`), and each row must fit in 64 MiB.
+
+* `frameType`: For the `frames` result format only, the type of frames to return. The only supported value is `ROW_BASED_V2`, which is the default.
 
 * `header`: Boolean value that determines whether to return information on column names. When set to `true`, Druid returns the column names as the first row of the results. To also get information on the column types, set `typesHeader` or `sqlTypesHeader` to `true`. For a comparative overview of data formats and configurations for the header, see the [Query output format](#query-output-format) table.
 
@@ -181,6 +205,7 @@ If an error occurs while Druid is sending the response body, the server handling
 This means that when you call the SQL API, you must properly handle response truncation.
 For  `object` and `array` formats, truncated responses are invalid JSON.
 For line-oriented formats, Druid includes a newline character as the final character of every complete response. Absence of a final newline character indicates a truncated response.
+For the `frames` format, every complete response ends with the footer of the frame file. A missing or invalid footer indicates a truncated response. Druid sends nothing until the first frame is complete, so errors before that are reported as JSON.
 
 If you detect a truncated response, treat it as an error.
 

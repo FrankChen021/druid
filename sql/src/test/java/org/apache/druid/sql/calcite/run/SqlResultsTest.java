@@ -249,6 +249,55 @@ public class SqlResultsTest extends InitializedNullHandlingTest
     EqualsVerifier.forClass(SqlResults.Context.class).usingGetClass().verify();
   }
 
+  @Test
+  public void testCoerceTypedResults()
+  {
+    // Typed result formats keep values as objects, even if stringifyArrays is set.
+    final SqlResults.Context typedContext = new SqlResults.Context(DateTimeZone.UTC, true, true);
+    Assertions.assertFalse(typedContext.isStringifyArrays());
+
+    final Object complexValue = new Object();
+    Assertions.assertSame(
+        complexValue,
+        SqlResults.coerce(jsonMapper, typedContext, complexValue, SqlTypeName.OTHER, "c")
+    );
+    Assertions.assertEquals(
+        Arrays.asList("a", "b"),
+        SqlResults.coerce(jsonMapper, typedContext, Arrays.asList("a", "b"), SqlTypeName.VARCHAR, "mv")
+    );
+    Assertions.assertEquals(
+        Arrays.asList(1L, 2L),
+        SqlResults.coerce(jsonMapper, typedContext, new long[]{1L, 2L}, SqlTypeName.ARRAY, "arr")
+    );
+
+    // Text result formats convert the same values to JSON text.
+    final SqlResults.Context textContext = new SqlResults.Context(DateTimeZone.UTC, true);
+    Assertions.assertEquals(
+        "[\"a\",\"b\"]",
+        SqlResults.coerce(jsonMapper, textContext, Arrays.asList("a", "b"), SqlTypeName.VARCHAR, "mv")
+    );
+    Assertions.assertEquals(
+        "[1,2]",
+        SqlResults.coerce(jsonMapper, textContext, new long[]{1L, 2L}, SqlTypeName.ARRAY, "arr")
+    );
+  }
+
+  @Test
+  public void testContextSerde() throws Exception
+  {
+    final SqlResults.Context typedContext = new SqlResults.Context(DateTimeZone.UTC, false, true);
+    Assertions.assertEquals(
+        typedContext,
+        jsonMapper.readValue(jsonMapper.writeValueAsString(typedContext), SqlResults.Context.class)
+    );
+
+    // typedResults is left out when false, so servers that do not know it can still read the context.
+    final SqlResults.Context textContext = new SqlResults.Context(DateTimeZone.UTC, true);
+    final String json = jsonMapper.writeValueAsString(textContext);
+    Assertions.assertFalse(json.contains("typedResults"), json);
+    Assertions.assertEquals(textContext, jsonMapper.readValue(json, SqlResults.Context.class));
+  }
+
   private void assertCoerce(Object expected, Object toCoerce, SqlTypeName typeName)
   {
     Assertions.assertEquals(

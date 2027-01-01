@@ -472,6 +472,9 @@ public class MSQTaskQueryMaker implements QueryMaker
     final MSQDestination destination;
     ExportDestination exportDestination = targetDataSource;
     ResultFormat format = ResultFormat.fromString(sqlQueryContext.get(QueryContextParameters.EXPORT_FILE_FORMAT));
+    if (format.isTyped()) {
+      throw InvalidInput.exception("Exporting to format[%s] is not supported", format);
+    }
 
     destination = new ExportMSQDestination(
         exportDestination.getStorageConnectorProvider(),
