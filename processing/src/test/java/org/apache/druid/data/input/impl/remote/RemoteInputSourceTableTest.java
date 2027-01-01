@@ -25,6 +25,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import org.apache.druid.data.input.InputSource;
 import org.apache.druid.data.input.impl.HttpInputSourceConfig;
+import org.apache.druid.guice.BuiltInTypesModule;
 import org.apache.druid.jackson.DefaultObjectMapper;
 import org.apache.druid.java.util.common.Intervals;
 import org.apache.druid.java.util.common.StringUtils;
@@ -198,6 +199,11 @@ public class RemoteInputSourceTableTest
 
   private RemoteInputSource source()
   {
+    return source(null);
+  }
+
+  private RemoteInputSource source(@Nullable final String transferFormat)
+  {
     return RemoteInputSource.table(
         config,
         "events",
@@ -205,6 +211,7 @@ public class RemoteInputSourceTableTest
         null,
         null,
         null,
+        transferFormat,
         true,
         new HttpInputSourceConfig(null, null),
         mapper
@@ -227,6 +234,7 @@ public class RemoteInputSourceTableTest
         engine,
         splitDuration,
         includeSegmentSource,
+        null,
         declaredSchema,
         null,
         null,
@@ -292,7 +300,7 @@ public class RemoteInputSourceTableTest
     // Schema discovery bounds its waits, so a long configured connect timeout is bounded too, while reads use it.
     Assertions.assertThrows(
         UnsupportedOperationException.class,
-        () -> new RemoteMetadataClient(connection, mapper).discoverSchema("events")
+        () -> new RemoteMetadataClient(connection, mapper).discoverSchema(source())
     );
     connection.createClient(connection.getReadTimeout()).close();
     Assertions.assertEquals(2, connectTimeouts.size());
@@ -399,7 +407,7 @@ public class RemoteInputSourceTableTest
         "[{\"columns\":{\"__time\":{\"type\":\"STRING\"}}}]",
         "no __time column of type LONG",
         "[{\"columns\":{\"__time\":{\"type\":\"LONG\"},\"a\":{\"type\":\"COMPLEX<hyperUnique>\"}}}]",
-        "Unsupported remote Druid column type",
+        "Unsupported type[COMPLEX<hyperUnique>] of remote Druid column[a]. Complex types require transferFormat => 'frames'.",
         "[{\"columns\":{\"__time\":{\"type\":\"LONG\"},\"a\":{\"type\":\"STRING\",\"errorMessage\":\"mixed types\"}}}]",
         "column metadata is ambiguous"
     ).entrySet()) {
@@ -410,6 +418,35 @@ public class RemoteInputSourceTableTest
       // Only a malformed response is the source's fault; the others need a different table or an EXTEND schema.
       Assertions.assertEquals(!invalid.getValue().contains("structure"), e instanceof RemoteSchemaException);
     }
+  }
+
+  @Test
+  public void testDiscoversKnownComplexTypesForFrames() throws IOException
+  {
+    BuiltInTypesModule.registerHandlersAndSerde();
+    final String metadata =
+        "[{\"columns\":{\"__time\":{\"type\":\"LONG\"},\"j\":{\"type\":\"COMPLEX<%s>\"}}}]";
+    metadataResponse.set(StringUtils.format(metadata, "json"));
+    Assertions.assertEquals(
+        RowSignature.builder().add("__time", ColumnType.LONG).add("j", ColumnType.NESTED_DATA).build(),
+        source(RemoteInputSource.TRANSFER_FORMAT_FRAMES).discoverSchema()
+    );
+    Assertions.assertThrows(RemoteSchemaException.class, () -> source().discoverSchema());
+
+    metadataResponse.set(StringUtils.format(metadata, "unknown"));
+    final IOException e = Assertions.assertThrows(
+        RemoteSchemaException.class,
+        () -> source(RemoteInputSource.TRANSFER_FORMAT_FRAMES).discoverSchema()
+    );
+    Assertions.assertTrue(e.getMessage().contains("Load the extension that defines the type"), e.getMessage());
+  }
+
+  @Test
+  public void testTransferFormat()
+  {
+    Assertions.assertEquals("json", source().getTransferFormat());
+    Assertions.assertNotEquals(source(), source(RemoteInputSource.TRANSFER_FORMAT_FRAMES));
+    Assertions.assertThrows(IllegalArgumentException.class, () -> source("binary"));
   }
 
   @Test
