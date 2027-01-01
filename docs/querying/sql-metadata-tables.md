@@ -188,37 +188,6 @@ until all services have been upgraded. After the upgrade, you can enable it by q
 `druid.query.default.context.useDruidEngineForSystemTables=true` on Brokers as the cluster-wide default. For more
 information, see [SQL query context](sql-query-context.md).
 
-The Broker fetches the rows of most of these tables from other services before it runs the query.
-To see what it fetches, use [`EXPLAIN PLAN FOR`](sql-translation.md#interpreting-explain-plan-output).
-The plan shows each fetch as a Scan subquery on a `systemTable` datasource, in the place of the table:
-
-```json
-"dataSource": {
-  "type": "query",
-  "query": {
-    "queryType": "scan",
-    "dataSource": {
-      "type": "systemTable",
-      "table": "server_properties",
-      "nodeRoles": ["broker", "coordinator", "historical", "indexer", "middleManager", "overlord", "peon", "router"],
-      "targetNodes": "ALL_NODES"
-    },
-    "filter": {"type": "equals", "column": "property", "matchValueType": "STRING", "matchValue": "druid.host"},
-    "columns": ["service_name", "property"],
-    ...
-  }
-}
-```
-
-The Broker sends this Scan to the services that `nodeRoles` and `targetNodes` describe, and runs the rest of the plan itself:
-
-- `nodeRoles`: The roles of the services that serve the table.
-- `targetNodes`: `ALL_NODES` if the Broker sends the Scan to every service with one of these roles, or `LEADER_ONLY` if it sends the Scan only to the current leader.
-
-These two fields only appear in the plan. Druid ignores them in a native query.
-
-If the Scan has no `filter`, each service returns all its rows, and the Broker applies the filters of the query.
-
 ### SEGMENTS table
 
 Segments table provides details on all Druid segments, whether they are published yet or not.

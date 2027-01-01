@@ -67,8 +67,7 @@ appreciated.
 The [EXPLAIN PLAN](sql.md#explain-plan) functionality can help you understand how a given SQL query will
 be translated to native.
 EXPLAIN PLAN statements return:
-- a `PLAN` column that contains a JSON array of native queries that Druid will run.
-  For [system tables](sql-metadata-tables.md#native-query-execution) that run on the Druid query engine, it also shows the Scans that the Broker sends to other services.
+- a `PLAN` column that contains a JSON array of native queries that Druid will run
 - a `RESOURCES` column that describes the resources used in the query
 - an `ATTRIBUTES` column that describes the attributes of the query, including:
   - `statementType`: the SQL statement type
