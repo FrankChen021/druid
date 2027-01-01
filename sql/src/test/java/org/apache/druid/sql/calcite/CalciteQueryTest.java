@@ -2546,6 +2546,38 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testGroupByWithRangeFilterOnMultiValueColumn()
+  {
+    // [a, b] has a value above the start of the range and one below its end, but none within it
+    testQuery(
+        """
+            SELECT dim1, COUNT(*)
+            FROM druid.numfoo
+            WHERE dim3 BETWEEN 'aa' AND 'ab' OR dim3 = 'd'
+            GROUP BY dim1""",
+        ImmutableList.of(
+            GroupByQuery.builder()
+                        .setDataSource(CalciteTests.DATASOURCE3)
+                        .setInterval(querySegmentSpec(Filtration.eternity()))
+                        .setGranularity(Granularities.ALL)
+                        .setDimFilter(
+                            or(
+                                equality("dim3", "d", ColumnType.STRING),
+                                range("dim3", ColumnType.STRING, "aa", "ab", false, false)
+                            )
+                        )
+                        .setDimensions(dimensions(new DefaultDimensionSpec("dim1", "d0")))
+                        .setAggregatorSpecs(aggregators(new CountAggregatorFactory("a0")))
+                        .setContext(QUERY_CONTEXT_DEFAULT)
+                        .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"2", 1L}
+        )
+    );
+  }
+
+  @Test
   public void testDECODE_BASE64_UTF8()
   {
     testQuery(
