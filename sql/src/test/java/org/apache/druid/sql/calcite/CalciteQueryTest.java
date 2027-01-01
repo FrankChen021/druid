@@ -2519,6 +2519,33 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testGroupByWithFilterOnFloat()
+  {
+    // as a FLOAT, 0.1 is another number than as a DOUBLE
+    testQuery(
+        """
+            SELECT dim1, COUNT(*)
+            FROM druid.numfoo
+            WHERE f1 = 0.1
+            GROUP BY dim1""",
+        ImmutableList.of(
+            GroupByQuery.builder()
+                        .setDataSource(CalciteTests.DATASOURCE3)
+                        .setInterval(querySegmentSpec(Filtration.eternity()))
+                        .setGranularity(Granularities.ALL)
+                        .setDimFilter(equality("f1", 0.1, ColumnType.FLOAT))
+                        .setDimensions(dimensions(new DefaultDimensionSpec("dim1", "d0")))
+                        .setAggregatorSpecs(aggregators(new CountAggregatorFactory("a0")))
+                        .setContext(QUERY_CONTEXT_DEFAULT)
+                        .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"10.1", 1L}
+        )
+    );
+  }
+
+  @Test
   public void testDECODE_BASE64_UTF8()
   {
     testQuery(
