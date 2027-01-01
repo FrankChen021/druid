@@ -126,7 +126,7 @@ public class StageMakerTest
 
   private static LogicalInputSpec makeTableInput(@Nullable final Policy policy)
   {
-    return LogicalInputSpec.of(new TableInputSpec(TABLE, null, null), SIGNATURE, policy);
+    return LogicalInputSpec.of(new TableInputSpec(TABLE, null, null), 0, SIGNATURE, policy);
   }
 
   private static StageMaker makeStageMaker(final Optional<Policy> tablePolicy)

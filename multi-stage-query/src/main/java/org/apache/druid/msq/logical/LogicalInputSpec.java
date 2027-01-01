@@ -91,9 +91,14 @@ public abstract class LogicalInputSpec
   /**
    * @param policy policy that restricts which rows of the input the user may read, or null if there is none
    */
-  public static LogicalInputSpec of(InputSpec inputSpec, RowSignature rowSignature, @Nullable Policy policy)
+  public static LogicalInputSpec of(
+      InputSpec inputSpec,
+      int inputIndex,
+      RowSignature rowSignature,
+      @Nullable Policy policy
+  )
   {
-    return new PhysicalInputSpec(inputSpec, 0, rowSignature, policy, Collections.emptySet());
+    return new PhysicalInputSpec(inputSpec, inputIndex, rowSignature, policy, Collections.emptySet());
   }
 
   public static LogicalInputSpec of(LogicalStage logicalStage, int inputIndex, InputProperty prop)
