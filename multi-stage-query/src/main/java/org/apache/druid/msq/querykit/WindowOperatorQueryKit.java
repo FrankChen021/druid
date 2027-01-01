@@ -168,7 +168,12 @@ public class WindowOperatorQueryKit implements QueryKit<WindowOperatorQuery>
       for (OperatorFactory of : query.getOperators()) {
         if (!currentStage.canAccept(of)) {
           stages.add(currentStage);
+          final AbstractSortOperatorFactory priorSortOperatorFactory = currentStage.sortOperatorFactory;
           currentStage = new WindowStage(getMaxRowsMaterialized());
+          if (of instanceof AbstractPartitioningOperatorFactory && priorSortOperatorFactory != null) {
+            // The next operators rely on the order of the last sort, but the shuffle between the stages loses it.
+            currentStage.addOperatorFactory(priorSortOperatorFactory);
+          }
         }
         currentStage.addOperatorFactory(of);
       }
@@ -412,7 +417,8 @@ public class WindowOperatorQueryKit implements QueryKit<WindowOperatorQuery>
         return true;
       }
       if (operatorFactory instanceof AbstractPartitioningOperatorFactory) {
-        return sortOperatorFactory != null;
+        // The rows are shuffled by the partition columns before each stage, so a stage can't have two partitionings.
+        return partitioningOperatorFactory == null && windowOperatorFactories.isEmpty();
       }
       throw new ISE("Encountered unexpected operatorFactory type: [%s]", operatorFactory.getClass().getName());
     }
