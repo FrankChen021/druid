@@ -129,7 +129,7 @@ public class Windowing
         partialQuery.getSelectProject(),
         partialQuery.getWindowProject(),
         partialQuery.computeInputCollation(plannerContext),
-        false,
+        !plannerContext.featureAvailable(EngineFeature.WINDOW_KEEPS_ORDER),
         plannerContext,
         sourceRowSignature,
         rexBuilder,
@@ -373,7 +373,7 @@ public class Windowing
       sortColumns.addAll(group.getOrdering());
 
       final boolean partitioningMatches = group.getPartitionColumns().equals(priorPartitionColumns);
-      if (partitioningLosesOrder && !partitioningMatches) {
+      if (partitioningLosesOrder && priorPartitionColumns != null && !partitioningMatches) {
         priorSortColumns = new LinkedHashSet<>();
       }
 
