@@ -31,7 +31,6 @@ import org.apache.druid.msq.logical.LogicalInputSpec;
 import org.apache.druid.msq.logical.StageMaker;
 import org.apache.druid.msq.querykit.QueryKitUtils;
 import org.apache.druid.msq.querykit.common.SortMergeJoinStageProcessor;
-import org.apache.druid.query.DataSource;
 import org.apache.druid.query.JoinAlgorithm;
 import org.apache.druid.query.JoinDataSource;
 import org.apache.druid.query.LookupDataSource;
@@ -200,8 +199,8 @@ public class JoinStage
     if (node instanceof DruidProject project && project.isMapping()) {
       return getLookup(project.getInput());
     } else if (node instanceof DruidTableScan scan) {
-      final DataSource dataSource = scan.getTable().unwrapOrThrow(DruidTable.class).getDataSource();
-      return dataSource instanceof LookupDataSource lookup ? lookup : null;
+      final DruidTable table = scan.getTable().unwrap(DruidTable.class);
+      return table != null && table.getDataSource() instanceof LookupDataSource lookup ? lookup : null;
     } else {
       return null;
     }
