@@ -93,6 +93,9 @@ public class DruidJoinRule extends ConverterRule
    * <p>
    * In all matches {@code l.a} is the same as {@code r.c}, so {@code l.a = l.b} can be replaced by {@code r.c = l.b}.
    * This is also true for {@code IS NOT DISTINCT FROM}, where both can be {@code NULL}.
+   * <p>
+   * Then {@code l.b} is compared with the other input too, so {@code l.b = 'x'} can be replaced by {@code r.c = 'x'}.
+   * That's why this repeats until it finds no more values that are compared with the other input.
    */
   private static RexNode replaceEqualitiesWithinInputs(final Join join)
   {
@@ -102,27 +105,31 @@ public class DruidJoinRule extends ConverterRule
 
     // For the values that are compared with the other input: the value that they are compared with.
     final Map<RexNode, RexNode> matchingValues = new HashMap<>();
-    for (final RexNode condition : conditions) {
-      if (isEquality(condition) && !isWithinInput(condition, numLeftFields)) {
-        final List<RexNode> values = ((RexCall) condition).getOperands();
-        matchingValues.put(values.get(0), values.get(1));
-        matchingValues.put(values.get(1), values.get(0));
-      }
-    }
-
-    conditions.replaceAll(condition -> {
-      if (isEquality(condition) && isWithinInput(condition, numLeftFields)) {
-        final RexCall equality = (RexCall) condition;
-        final RexNode first = equality.getOperands().get(0);
-        final RexNode second = equality.getOperands().get(1);
-        if (matchingValues.containsKey(first)) {
-          return rexBuilder.makeCall(equality.getOperator(), matchingValues.get(first), second);
-        } else if (matchingValues.containsKey(second)) {
-          return rexBuilder.makeCall(equality.getOperator(), first, matchingValues.get(second));
+    int numMatchingValues;
+    do {
+      numMatchingValues = matchingValues.size();
+      for (final RexNode condition : conditions) {
+        if (isEquality(condition) && !isWithinInput(condition, numLeftFields)) {
+          final List<RexNode> values = ((RexCall) condition).getOperands();
+          matchingValues.put(values.get(0), values.get(1));
+          matchingValues.put(values.get(1), values.get(0));
         }
       }
-      return condition;
-    });
+
+      conditions.replaceAll(condition -> {
+        if (isEquality(condition) && isWithinInput(condition, numLeftFields)) {
+          final RexCall equality = (RexCall) condition;
+          final RexNode first = equality.getOperands().get(0);
+          final RexNode second = equality.getOperands().get(1);
+          if (matchingValues.containsKey(first)) {
+            return rexBuilder.makeCall(equality.getOperator(), matchingValues.get(first), second);
+          } else if (matchingValues.containsKey(second)) {
+            return rexBuilder.makeCall(equality.getOperator(), first, matchingValues.get(second));
+          }
+        }
+        return condition;
+      });
+    } while (matchingValues.size() > numMatchingValues);
     return RexUtil.composeConjunction(rexBuilder, conditions);
   }
 
