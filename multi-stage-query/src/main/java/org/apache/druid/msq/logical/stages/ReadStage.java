@@ -71,7 +71,7 @@ public class ReadStage extends AbstractFrameProcessorStage
   }
 
   /**
-   * Creates a stage that reads several inputs, one after the other, as if they were one table.
+   * Creates a stage that reads several inputs as if they were one table.
    */
   private ReadStage(RowSignature signature, List<LogicalInputSpec> inputSpecs)
   {
