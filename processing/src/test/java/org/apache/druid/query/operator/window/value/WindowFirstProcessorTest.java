@@ -88,6 +88,19 @@ public class WindowFirstProcessorTest
   }
 
   @Test
+  public void testFirstOfMissingColumn()
+  {
+    final WindowFirstProcessor processor = new WindowFirstProcessor("missing", "out", null);
+
+    final RowsAndColumns results = processor.process(makeStringRac(new String[]{"a", "b"}));
+
+    new RowsAndColumnsHelper()
+        .expectColumn("col", ColumnType.STRING, "a", "b")
+        .allColumnsRegistered()
+        .validate(results);
+  }
+
+  @Test
   public void testFirstWithRowsFramePrecedingAndFollowing()
   {
     // ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING

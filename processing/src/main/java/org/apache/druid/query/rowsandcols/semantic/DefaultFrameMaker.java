@@ -19,9 +19,12 @@
 
 package org.apache.druid.query.rowsandcols.semantic;
 
+import com.google.common.annotations.VisibleForTesting;
 import org.apache.druid.frame.Frame;
 import org.apache.druid.frame.allocation.HeapMemoryAllocatorFactory;
+import org.apache.druid.frame.segment.FrameCursorUtils;
 import org.apache.druid.frame.write.FrameWriter;
+import org.apache.druid.frame.write.FrameWriterFactory;
 import org.apache.druid.frame.write.FrameWriters;
 import org.apache.druid.query.rowsandcols.RowsAndColumns;
 import org.apache.druid.query.rowsandcols.column.Column;
@@ -29,15 +32,27 @@ import org.apache.druid.segment.ColumnSelectorFactory;
 import org.apache.druid.segment.column.RowSignature;
 
 import java.util.Collections;
+import java.util.Iterator;
+import java.util.NoSuchElementException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public class DefaultFrameMaker implements FrameMaker
 {
+  private static final int MAX_FRAME_SIZE = 200 << 20; // 200 MB
+
   private final RowsAndColumns rac;
+  private final int maxFrameSize;
 
   public DefaultFrameMaker(RowsAndColumns rac)
   {
+    this(rac, MAX_FRAME_SIZE);
+  }
+
+  @VisibleForTesting
+  DefaultFrameMaker(final RowsAndColumns rac, final int maxFrameSize)
+  {
     this.rac = rac;
+    this.maxFrameSize = maxFrameSize;
   }
 
   @Override
@@ -56,26 +71,49 @@ public class DefaultFrameMaker implements FrameMaker
   }
 
   @Override
-  public Frame toColumnBasedFrame()
+  public Iterable<Frame> toColumnBasedFrames()
   {
-    final AtomicInteger rowId = new AtomicInteger(0);
     final int numRows = rac.numRows();
-    final ColumnSelectorFactoryMaker csfm = ColumnSelectorFactoryMaker.fromRAC(rac);
-    final ColumnSelectorFactory selectorFactory = csfm.make(rowId);
-
-    final HeapMemoryAllocatorFactory memFactory = new HeapMemoryAllocatorFactory(200 << 20); // 200 MB at most
-
-    final FrameWriter frameWriter = FrameWriters.makeColumnBasedFrameWriterFactory(
-        memFactory,
+    final FrameWriterFactory frameWriterFactory = FrameWriters.makeColumnBasedFrameWriterFactory(
+        new HeapMemoryAllocatorFactory(maxFrameSize),
         computeSignature(),
         Collections.emptyList()
-    ).newFrameWriter(selectorFactory);
+    );
 
-    rowId.set(0);
-    for (; rowId.get() < numRows; rowId.incrementAndGet()) {
-      frameWriter.addSelection();
-    }
+    return () -> new Iterator<>()
+    {
+      private final AtomicInteger rowId = new AtomicInteger(0);
+      private final ColumnSelectorFactory selectorFactory = ColumnSelectorFactoryMaker.fromRAC(rac).make(rowId);
+      // Without rows, there is still one frame, which is empty.
+      private boolean hasNext = true;
 
-    return Frame.wrap(frameWriter.toByteArray());
+      @Override
+      public boolean hasNext()
+      {
+        return hasNext;
+      }
+
+      @Override
+      public Frame next()
+      {
+        if (!hasNext) {
+          throw new NoSuchElementException();
+        }
+
+        try (final FrameWriter frameWriter = frameWriterFactory.newFrameWriter(selectorFactory)) {
+          // The writer returns false if the row doesn't fit into the frame any more.
+          while (rowId.get() < numRows && frameWriter.addSelection()) {
+            rowId.incrementAndGet();
+          }
+
+          if (numRows > 0 && frameWriter.getNumRows() == 0) {
+            throw FrameCursorUtils.SUBQUERY_ROW_TOO_LARGE_EXCEPTION;
+          }
+
+          hasNext = rowId.get() < numRows;
+          return Frame.wrap(frameWriter.toByteArray());
+        }
+      }
+    };
   }
 }

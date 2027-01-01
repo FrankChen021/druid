@@ -31,10 +31,11 @@ import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * A RowsAndColumns implementation that effectively concatenates multiple RowsAndColumns objects together.
@@ -79,10 +80,12 @@ public class ConcatRowsAndColumns implements RowsAndColumns
   @Override
   public Collection<String> getColumnNames()
   {
-    if (racBuffer.isEmpty()) {
-      return Collections.emptySet();
+    // The parts can have different columns.
+    final Set<String> columnNames = new LinkedHashSet<>();
+    for (final RowsAndColumns rac : racBuffer) {
+      columnNames.addAll(rac.getColumnNames());
     }
-    return racBuffer.get(0).getColumnNames();
+    return columnNames;
   }
 
   @Override
@@ -101,22 +104,13 @@ public class ConcatRowsAndColumns implements RowsAndColumns
       if (racBuffer.isEmpty()) {
         return null;
       }
-      final Column firstCol = racBuffer.get(0).findColumn(name);
-      if (firstCol == null) {
-        for (int i = 1; i < racBuffer.size(); ++i) {
-          RowsAndColumns rac = racBuffer.get(i);
-          if (rac.findColumn(name) != null) {
-            throw new ISE("Column[%s] was not always null...", name);
-          }
-        }
+      final ColumnType type = findColumnType(name);
+      if (type == null) {
         columnCache.put(name, null);
         return null;
       } else {
         ArrayList<ColumnAccessor> accessors = new ArrayList<>(racBuffer.size());
-        final ColumnAccessor firstAccessor = firstCol.toAccessor();
-        accessors.add(firstAccessor);
-        final ColumnType type = firstAccessor.getType();
-        for (int i = 1; i < racBuffer.size(); ++i) {
+        for (int i = 0; i < racBuffer.size(); ++i) {
           RowsAndColumns rac = racBuffer.get(i);
           Column col = rac.findColumn(name);
           if (col == null) {
@@ -145,6 +139,21 @@ public class ConcatRowsAndColumns implements RowsAndColumns
   @Override
   public <T> T as(Class<T> clazz)
   {
+    return null;
+  }
+
+  /**
+   * Returns the type of a column in the first part that has it, or null if no part has it.
+   */
+  @Nullable
+  private ColumnType findColumnType(final String name)
+  {
+    for (final RowsAndColumns rac : racBuffer) {
+      final Column column = rac.findColumn(name);
+      if (column != null) {
+        return column.toAccessor().getType();
+      }
+    }
     return null;
   }
 

@@ -21,7 +21,6 @@ package org.apache.druid.query.operator.window.value;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import org.apache.druid.error.DruidException;
-import org.apache.druid.java.util.common.ISE;
 import org.apache.druid.query.operator.window.Processor;
 import org.apache.druid.query.operator.window.WindowFrame;
 import org.apache.druid.query.rowsandcols.RowsAndColumns;
@@ -71,13 +70,13 @@ public abstract class WindowValueProcessorBase implements Processor
    */
   public RowsAndColumns processInternal(RowsAndColumns input, Function<Column, Column> fn)
   {
-    final AppendableRowsAndColumns retVal = RowsAndColumns.expectAppendable(input);
-
     final Column column = input.findColumn(inputColumn);
     if (column == null) {
-      throw new ISE("column[%s] doesn't exist, but window function FIRST wants it to", inputColumn);
+      // A column that doesn't exist is null in all rows. So is the result, which doesn't need a column either.
+      return input;
     }
 
+    final AppendableRowsAndColumns retVal = RowsAndColumns.expectAppendable(input);
     retVal.addColumn(outputColumn, fn.apply(column));
     return retVal;
   }

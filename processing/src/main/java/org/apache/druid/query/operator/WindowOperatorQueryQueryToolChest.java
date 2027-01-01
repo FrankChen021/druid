@@ -42,6 +42,7 @@ import org.apache.druid.query.rowsandcols.column.Column;
 import org.apache.druid.query.rowsandcols.column.ColumnAccessor;
 import org.apache.druid.query.rowsandcols.column.NullColumn;
 import org.apache.druid.query.rowsandcols.semantic.FrameMaker;
+import org.apache.druid.query.rowsandcols.semantic.RowsAndColumnsDecorator;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
 
@@ -81,7 +82,15 @@ public class WindowOperatorQueryQueryToolChest extends QueryToolChest<RowsAndCol
                     responseContext
                 )
             );
+            // The rows arrive in several parts if the input has several segments, such as the frames of a subquery's result.
+            // A sort combines the parts, but the other operators would treat each of them as partitions of its own.
+            boolean combined = false;
             for (OperatorFactory operatorFactory : opFactories) {
+              if (!combined && operatorFactory instanceof AbstractPartitioningOperatorFactory) {
+                retVal = new ConcatOperator(retVal);
+                combined = true;
+              }
+              combined = combined || operatorFactory instanceof AbstractSortOperatorFactory;
               retVal = operatorFactory.wrap(retVal);
             }
             return retVal;
@@ -193,7 +202,7 @@ public class WindowOperatorQueryQueryToolChest extends QueryToolChest<RowsAndCol
           case ROWS:
             return asRows(baseSequence, query);
           case FRAMES:
-            return asFrames(baseSequence);
+            return asFrames(baseSequence, query);
           default:
             throw DruidException.defensive("Serialization mode[%s] not supported", serializationMode);
         }
@@ -244,15 +253,19 @@ public class WindowOperatorQueryQueryToolChest extends QueryToolChest<RowsAndCol
     /**
      * Translates a sequence of RACs to a Sequence of Frames
      */
-    private static Sequence asFrames(final Sequence<RowsAndColumns> baseSequence)
+    private static Sequence asFrames(final Sequence<RowsAndColumns> baseSequence, final WindowOperatorQuery query)
     {
-      return baseSequence.map(
+      final List<String> columnNames = query.getRowSignature().getColumnNames();
+      return baseSequence.flatMap(
           rac -> {
-            FrameMaker frameMaker = FrameMaker.fromRAC(rac);
-            return new FrameSignaturePair(
-                frameMaker.toColumnBasedFrame(),
-                frameMaker.computeSignature()
+            // The rows can have more columns than the result of the query.
+            // Leave them out, because the outer query may use the same names for its own columns.
+            final FrameMaker frameMaker = FrameMaker.fromRAC(
+                RowsAndColumnsDecorator.fromRAC(rac).restrictColumns(columnNames)
             );
+            final RowSignature signature = frameMaker.computeSignature();
+            return Sequences.simple(frameMaker.toColumnBasedFrames())
+                            .map(frame -> new FrameSignaturePair(frame, signature));
           }
       );
     }

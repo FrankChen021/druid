@@ -36,5 +36,9 @@ public interface FrameMaker
 
   RowSignature computeSignature();
 
-  Frame toColumnBasedFrame();
+  /**
+   * Writes all rows into frames. That's a single frame, unless the rows need more space than one frame can have.
+   * The iterator writes a frame when it returns it, so that the caller can stop before all rows are in memory.
+   */
+  Iterable<Frame> toColumnBasedFrames();
 }
