@@ -582,7 +582,8 @@ public class DruidRexExecutorTest extends InitializedNullHandlingTest
   {
     return PlannerContext.create(
         PLANNER_TOOLBOX,
-        "SELECT 1", // The actual query isn't important for this test
+        """
+            SELECT 1""", // The actual query isn't important for this test
         null, /* Don't need a SQL node */
         null, /* Don't need an engine */
         null, /* Don't need an authentication result */
