@@ -144,6 +144,32 @@ public class CalciteSketchFunctionsTest extends BaseCalciteQueryTest
   }
 
   /**
+   * HLL_SKETCH_ESTIMATE also exists as an expression, so the default planner makes one expression of the whole string.
+   * The expression rounds the estimate to a whole number, but the post aggregator would return 2.0.
+   */
+  @EnumSource(PlannerStrategy.class)
+  @ParameterizedTest
+  public void testFunctionWithExpression(PlannerStrategy plannerStrategy)
+  {
+    testQuery(
+        plannerStrategy,
+        """
+            SELECT
+              dim2,
+              HLL_SKETCH_ESTIMATE(DS_HLL(dim1), true) || 'x',
+              DS_GET_QUANTILE(DS_QUANTILES_SKETCH(m1), 0.5)
+            FROM numfoo
+            GROUP BY dim2""",
+        List.of(
+            new Object[]{null, "2x", 2.0},
+            new Object[]{"", "1x", 3.0},
+            new Object[]{"a", "1x", 1.0},
+            new Object[]{"abc", "1x", 5.0}
+        )
+    );
+  }
+
+  /**
    * The functions need the sketches, though DS_HLL returns its estimate here.
    */
   @EnumSource(PlannerStrategy.class)

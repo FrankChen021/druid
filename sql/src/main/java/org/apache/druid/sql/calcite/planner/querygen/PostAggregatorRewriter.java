@@ -38,6 +38,7 @@ import org.apache.calcite.rex.RexVisitorImpl;
 import org.apache.calcite.sql.validate.SqlValidatorUtil;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.query.aggregation.PostAggregator;
+import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.sql.calcite.expression.Expressions;
 import org.apache.druid.sql.calcite.expression.OperatorConversions;
@@ -94,8 +95,6 @@ public class PostAggregatorRewriter
 
   /**
    * Rewrites a plan for {@link DruidQueryGenerator}, where one query aggregates, evaluates HAVING and the projection.
-   *
-   * Functions that also exist as an expression stay where they are, because each query can compute them.
    */
   public static DruidLogicalNode rewriteForQueries(final PlannerContext plannerContext, final DruidLogicalNode root)
   {
@@ -105,9 +104,7 @@ public class PostAggregatorRewriter
   /**
    * Rewrites a plan for engines that run each node as a stage of its own.
    *
-   * There, only the stage that aggregates sees the sketches, the other stages may get their final values.
-   * So this moves all functions that exist as a {@link PostAggregator}, even if there's an expression, too.
-   * The projection above an aggregation has nothing but columns and such functions, see {@link #hasPostAggregators}.
+   * There, the projection with the functions has nothing else but columns, see {@link #hasPostAggregators}.
    */
   public static DruidLogicalNode rewriteForStages(final PlannerContext plannerContext, final DruidLogicalNode root)
   {
@@ -115,7 +112,8 @@ public class PostAggregatorRewriter
   }
 
   /**
-   * Whether a projection has functions that exist as {@link PostAggregator}.
+   * Whether {@link #rewriteForStages} has put functions into a projection,
+   * which the stage of the aggregation has to compute.
    *
    * @param signature columns that the projection reads
    */
@@ -125,7 +123,30 @@ public class PostAggregatorRewriter
       final Project project
   )
   {
-    return project.getProjects().stream().anyMatch(expression -> isPostAggregator(plannerContext, signature, expression));
+    return project.getProjects()
+                  .stream()
+                  .anyMatch(expression -> needsAggregation(plannerContext, signature, expression, true));
+  }
+
+  /**
+   * Whether only the query or stage that aggregates can compute a function of the aggregation's columns.
+   *
+   * The others can compute functions that also exist as an expression, so these stay where they are.
+   * But with sqlFinalizeOuterSketches, a stage that aggregates returns the estimates of the sketches,
+   * so the stages after it don't have the sketches.
+   */
+  private static boolean needsAggregation(
+      final PlannerContext plannerContext,
+      final RowSignature signature,
+      final RexNode function,
+      final boolean separateStages
+  )
+  {
+    final boolean losesSketches =
+        separateStages
+        && plannerContext.queryContext().getOrDefault(QueryContextParameters.SQL_FINALIZE_OUTER_SKETCHES);
+    return isPostAggregator(plannerContext, signature, function)
+           && (losesSketches || !isExpression(plannerContext, signature, function));
   }
 
   private static boolean isPostAggregator(
@@ -142,6 +163,21 @@ public class PostAggregatorRewriter
                new PostAggregatorVisitor("p"),
                false
            ) != null;
+  }
+
+  private static boolean isExpression(
+      final PlannerContext plannerContext,
+      final RowSignature signature,
+      final RexNode function
+  )
+  {
+    try {
+      return Expressions.toDruidExpression(plannerContext, signature, function) != null;
+    }
+    catch (DruidException e) {
+      // Functions like THETA_SKETCH_UNION throw it, because they can't be used on columns.
+      return false;
+    }
   }
 
   private DruidLogicalNode rewriteRoot(final DruidLogicalNode root)
@@ -318,8 +354,7 @@ public class PostAggregatorRewriter
   {
     if (node instanceof Aggregate) {
       final RowSignature signature = RowSignatures.fromRelDataTypeWithUniqueFields(node.getRowType());
-      return isPostAggregator(plannerContext, signature, function)
-             && (separateStages || !isExpression(signature, function));
+      return needsAggregation(plannerContext, signature, function, separateStages);
     } else if (node instanceof Project project) {
       return belongsToAggregation(project.getInput(), RelOptUtil.pushPastProject(function, project));
     } else if (node instanceof Filter || node instanceof Sort) {
@@ -330,17 +365,6 @@ public class PostAggregatorRewriter
           RelOptUtil.InputFinder.bits(function).get(input.getRowType().getFieldCount());
       return !usesUnnestedValue && belongsToAggregation(input, function);
     } else {
-      return false;
-    }
-  }
-
-  private boolean isExpression(final RowSignature signature, final RexNode function)
-  {
-    try {
-      return Expressions.toDruidExpression(plannerContext, signature, function) != null;
-    }
-    catch (DruidException e) {
-      // Functions like THETA_SKETCH_UNION throw it, because they can't be used on columns.
       return false;
     }
   }
