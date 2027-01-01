@@ -82,6 +82,7 @@ import org.apache.druid.sql.calcite.rule.logical.DruidAggregateRemoveRedundancyR
 import org.apache.druid.sql.calcite.rule.logical.DruidJoinRule;
 import org.apache.druid.sql.calcite.rule.logical.DruidLogicalRules;
 import org.apache.druid.sql.calcite.rule.logical.LogicalUnnestRule;
+import org.apache.druid.sql.calcite.rule.logical.LookupJoinRule;
 import org.apache.druid.sql.calcite.rule.logical.UnnestInputCleanupRule;
 import org.apache.druid.sql.calcite.run.EngineFeature;
 import org.apache.druid.sql.hook.DruidHook;
@@ -316,6 +317,8 @@ public class CalciteRulesManager
     return Programs.sequence(
         Programs.of(builder.build(), true, DefaultRelMetadataProvider.INSTANCE),
         new DruidTrimFieldsProgram(),
+        // Unused columns are gone now, so the rule sees whether a join reads a lookup directly.
+        Programs.hep(List.of(new LookupJoinRule(plannerContext)), true, DefaultRelMetadataProvider.INSTANCE),
         Programs.of(cleanupRules.build(), true, DefaultRelMetadataProvider.INSTANCE)
     );
   }

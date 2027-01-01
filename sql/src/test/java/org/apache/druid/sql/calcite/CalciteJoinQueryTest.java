@@ -971,6 +971,101 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
+  @Test
+  public void testFilterComparesValuesOfTwoLookups()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT t.dim1, l.v
+                FROM foo t
+                JOIN lookup.lookyloo l ON t.dim1 = l.k
+                JOIN lookup.lookyloo121 m ON t.dim1 = m.k
+                WHERE m.v = l.v"""
+        )
+        .expectedQuery(
+            newScanQueryBuilder()
+                .dataSource(
+                    join(
+                        join(
+                            new TableDataSource(CalciteTests.DATASOURCE1),
+                            new LookupDataSource("lookyloo"),
+                            "j0.",
+                            equalsCondition(
+                                DruidExpression.ofColumn(ColumnType.STRING, "dim1"),
+                                DruidExpression.ofColumn(ColumnType.STRING, "j0.k")
+                            ),
+                            JoinType.INNER
+                        ),
+                        new LookupDataSource("lookyloo121"),
+                        "_j0.",
+                        equalsCondition(
+                            DruidExpression.ofColumn(ColumnType.STRING, "dim1"),
+                            DruidExpression.ofColumn(ColumnType.STRING, "_j0.k")
+                        ),
+                        JoinType.INNER
+                    )
+                )
+                .intervals(querySegmentSpec(Filtration.eternity()))
+                // This isn't a part of the join, because lookups can only be joined by their key.
+                .filters(expressionFilter("(\"_j0.v\" == \"j0.v\")"))
+                .columns("dim1", "j0.v")
+                .columnTypes(ColumnType.STRING, ColumnType.STRING)
+                .context(QUERY_CONTEXT_DEFAULT)
+                .build()
+        )
+        .expectedResults(ImmutableList.of(new Object[]{"abc", "xabc"}))
+        .run();
+  }
+
+  @Test
+  public void testCountWithTwoFiltersOnLookupValues()
+  {
+    cannotVectorize();
+
+    testBuilder()
+        .sql(
+            """
+                SELECT COUNT(*)
+                FROM foo t
+                JOIN lookup.lookyloo l ON t.dim2 = l.k
+                JOIN lookup.lookyloo m ON t.dim2 = m.k
+                WHERE l.v = m.v AND m.v <> t.dim1"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{3L}))
+        .run();
+  }
+
+  @Test
+  public void testFilterOnValueOfLookupWithConstantColumn()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT t.dim1, l.c
+                FROM foo t
+                JOIN (SELECT k, v, 'constant' AS c FROM lookup.lookyloo) l ON t.dim1 = l.k
+                WHERE l.v = 'x' || t.dim1"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{"abc", "constant"}))
+        .run();
+  }
+
+  @Test
+  public void testFilterComparesLookupValueWithExpressionOverLeftJoin()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT t.dim1, l.v
+                FROM foo t
+                LEFT JOIN lookup.lookyloo l ON t.dim1 = l.k
+                WHERE l.v = 'x' || t.dim1"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{"abc", "xabc"}))
+        .run();
+  }
+
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testFilterAndGroupByLookupUsingPostAggregationJoinOperator(Map<String, Object> queryContext)
