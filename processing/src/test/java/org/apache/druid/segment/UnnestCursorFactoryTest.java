@@ -216,6 +216,10 @@ public class UnnestCursorFactoryTest extends InitializedNullHandlingTest
         cursorFactory.getColumnCapabilities(OUTPUT_COLUMN_NAME).hasMultipleValues(),
         ColumnCapabilities.Capable.FALSE
     );
+    Assertions.assertEquals(
+        ColumnCapabilities.Capable.TRUE, // the unnested array or multi-value string can contain nulls
+        cursorFactory.getColumnCapabilities(OUTPUT_COLUMN_NAME).hasNulls()
+    );
   }
 
   @Test

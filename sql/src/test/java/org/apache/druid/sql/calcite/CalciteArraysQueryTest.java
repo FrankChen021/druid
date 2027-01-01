@@ -43,6 +43,7 @@ import org.apache.druid.query.aggregation.CountAggregatorFactory;
 import org.apache.druid.query.aggregation.DoubleSumAggregatorFactory;
 import org.apache.druid.query.aggregation.ExpressionLambdaAggregatorFactory;
 import org.apache.druid.query.aggregation.FilteredAggregatorFactory;
+import org.apache.druid.query.aggregation.LongMinAggregatorFactory;
 import org.apache.druid.query.aggregation.LongSumAggregatorFactory;
 import org.apache.druid.query.aggregation.post.ExpressionPostAggregator;
 import org.apache.druid.query.context.QueryContextParameters;
@@ -62,6 +63,7 @@ import org.apache.druid.query.ordering.StringComparators;
 import org.apache.druid.query.scan.ScanQuery;
 import org.apache.druid.query.spec.MultipleIntervalSegmentSpec;
 import org.apache.druid.query.topn.DimensionTopNMetricSpec;
+import org.apache.druid.query.topn.NumericTopNMetricSpec;
 import org.apache.druid.query.topn.TopNQueryBuilder;
 import org.apache.druid.segment.VirtualColumns;
 import org.apache.druid.segment.column.ColumnType;
@@ -5176,6 +5178,61 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testUnnestOfSubqueryWithOrderBy()
+  {
+    // Native sorts the unnested rows with a window query.
+    skipVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, d3
+                FROM (SELECT dim1, dim3 FROM foo LIMIT 6) AS t
+                CROSS JOIN UNNEST(MV_TO_ARRAY(t.dim3)) AS u(d3)
+                ORDER BY d3 DESC, dim1
+                LIMIT 3"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"2", "d"},
+                new Object[]{"10.1", "c"},
+                new Object[]{"", "b"}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testUnnestOfJoinWithOrderBy()
+  {
+    // Native sorts the unnested rows with a window query.
+    skipVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT t.dim1, u.l
+                FROM numfoo t
+                INNER JOIN (
+                  SELECT DISTINCT dim1
+                  FROM foo
+                ) s ON t.dim1 = s.dim1
+                CROSS JOIN UNNEST(ARRAY[t.l1, t.l2]) AS u(l)
+                ORDER BY u.l DESC, t.dim1
+                LIMIT 6"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"10.1", 325323L},
+                new Object[]{"10.1", 325323L},
+                new Object[]{"", 7L},
+                new Object[]{"2", 0L},
+                new Object[]{"2", 0L},
+                new Object[]{"", null}
+            )
+        )
+        .run();
+  }
+
+  @Test
   public void testUnnestVirtualWithColumns1()
   {
     testQuery(
@@ -6433,6 +6490,40 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testUnnestWithTopNOfMinOnUnnestedArrayColumn()
+  {
+    testQuery(
+        """
+            SELECT dim1, MIN(l)
+            FROM numfoo
+            CROSS JOIN UNNEST(ARRAY[l1, l2]) AS u(l)
+            GROUP BY dim1
+            ORDER BY MIN(l) DESC
+            LIMIT 3""",
+        ImmutableList.of(
+            new TopNQueryBuilder()
+                .dataSource(UnnestDataSource.create(
+                    new TableDataSource(CalciteTests.DATASOURCE3),
+                    expressionVirtualColumn("j0.unnest", "array(\"l1\",\"l2\")", ColumnType.LONG_ARRAY),
+                    null
+                ))
+                .intervals(querySegmentSpec(Filtration.eternity()))
+                .dimension(new DefaultDimensionSpec("dim1", "d0", ColumnType.STRING))
+                .metric(new NumericTopNMetricSpec("a0"))
+                .threshold(3)
+                .aggregators(aggregators(new LongMinAggregatorFactory("a0", "j0.unnest")))
+                .context(QUERY_CONTEXT_DEFAULT)
+                .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"10.1", 325323L},
+            new Object[]{"", 7L},
+            new Object[]{"2", 0L}
+        )
+    );
+  }
+
+  @Test
   public void testUnnestWithGroupByHavingWithWhereOnAggCol()
   {
     cannotVectorize();
@@ -7557,30 +7648,6 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                 new Object[]{"[]", "[]", null, null},
                 new Object[]{"[null]", "[null]", null, null},
                 new Object[]{"null", null, null, null}
-            )
-        )
-        .run();
-  }
-
-  @Test
-  public void testUnnestOfSubqueryWithOrderBy()
-  {
-    // Native sorts the unnested rows with a window query.
-    skipVectorize();
-    testBuilder()
-        .sql(
-            """
-                SELECT dim1, d3
-                FROM (SELECT dim1, dim3 FROM foo LIMIT 6) AS t
-                CROSS JOIN UNNEST(MV_TO_ARRAY(t.dim3)) AS u(d3)
-                ORDER BY d3 DESC, dim1
-                LIMIT 3"""
-        )
-        .expectedResults(
-            ImmutableList.of(
-                new Object[]{"2", "d"},
-                new Object[]{"10.1", "c"},
-                new Object[]{"", "b"}
             )
         )
         .run();
