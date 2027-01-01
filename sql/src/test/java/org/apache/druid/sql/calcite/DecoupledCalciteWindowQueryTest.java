@@ -27,7 +27,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 /**
  * Runs {@link CalciteWindowQueryTest} with the decoupled planner.
  */
-public class DecoupledPlanningCalciteWindowQueryTest extends CalciteWindowQueryTest
+public class DecoupledCalciteWindowQueryTest extends CalciteWindowQueryTest
 {
   @RegisterExtension
   NotYetSupportedProcessor decoupledNotYetSupportedProcessor = new NotYetSupportedProcessor(NotYetSupported.Scope.DECOUPLED);
