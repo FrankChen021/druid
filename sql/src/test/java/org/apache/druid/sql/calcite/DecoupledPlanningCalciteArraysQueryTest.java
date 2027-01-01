@@ -20,10 +20,18 @@
 package org.apache.druid.sql.calcite;
 
 import com.google.common.collect.ImmutableList;
+import org.apache.druid.java.util.common.Intervals;
+import org.apache.druid.query.FilteredDataSource;
+import org.apache.druid.query.ProjectDataSource;
 import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.TableDataSource;
+import org.apache.druid.query.UnnestDataSource;
 import org.apache.druid.query.context.QueryContextParameters;
+import org.apache.druid.segment.VirtualColumns;
+import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
 import org.apache.druid.sql.calcite.NotYetSupported.Scope;
+import org.apache.druid.sql.calcite.util.CalciteTests;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
@@ -70,6 +78,37 @@ public class DecoupledPlanningCalciteArraysQueryTest extends CalciteArraysQueryT
                 new Object[]{"def", "abc", "abc"},
                 new Object[]{null, null, "6"},
                 new Object[]{null, null, "nosuchkey"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * If the query had an interval for each of the two instants, the join would return the rows of its right side that have no match twice.
+   */
+  @Test
+  public void testRightJoinWithUnnestOfTwoInstants()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT q.dim2, l.k
+                FROM (
+                  SELECT
+                    dim2,
+                    u
+                  FROM foo
+                  CROSS JOIN UNNEST(ARRAY[dim1, dim2]) AS t(u)
+                  WHERE __time IN (TIMESTAMP '2000-01-01', TIMESTAMP '2001-01-02')
+                ) q
+                RIGHT JOIN lookup.lookyloo l ON q.u = l.k"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"a", "a"},
+                new Object[]{"abc", "abc"},
+                new Object[]{null, "6"},
+                new Object[]{null, "nosuchkey"}
             )
         )
         .run();
@@ -132,6 +171,54 @@ public class DecoupledPlanningCalciteArraysQueryTest extends CalciteArraysQueryT
                 new Object[]{"def", "xabc"},
                 new Object[]{"abc", "xabc"},
                 new Object[]{"", "xa"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The query has to read only the segments with this time.
+   * It gets its intervals from a range of __time in its datasource, so this range can't become an equality.
+   */
+  @Test
+  public void testUnnestWithExpressionAndSingleInstant()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, u
+                FROM foo
+                CROSS JOIN UNNEST(ARRAY[dim1, dim2]) AS t(u)
+                WHERE UPPER(dim1) = 'ABC'
+                  AND __time = TIMESTAMP '2001-01-03'"""
+        )
+        .expectedQuery(
+            newScanQueryBuilder()
+                .dataSource(
+                    UnnestDataSource.create(
+                        FilteredDataSource.create(
+                            new ProjectDataSource(
+                                new TableDataSource(CalciteTests.DATASOURCE1),
+                                VirtualColumns.create(expressionVirtualColumn("v0", "upper(\"dim1\")", ColumnType.STRING))
+                            ),
+                            and(
+                                equality("v0", "ABC", ColumnType.STRING),
+                                range("__time", ColumnType.LONG, timestamp("2001-01-03"), timestamp("2001-01-03"), false, false)
+                            )
+                        ),
+                        expressionVirtualColumn("j0.unnest", "array(\"dim1\",\"dim2\")", ColumnType.STRING_ARRAY),
+                        null
+                    )
+                )
+                .intervals(querySegmentSpec(Intervals.of("2001-01-03T00:00:00.000Z/2001-01-03T00:00:00.001Z")))
+                .columns("dim1", "j0.unnest")
+                .columnTypes(ColumnType.STRING, ColumnType.STRING)
+                .build()
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"abc", "abc"},
+                new Object[]{"abc", null}
             )
         )
         .run();

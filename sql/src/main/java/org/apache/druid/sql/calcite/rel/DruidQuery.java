@@ -1808,12 +1808,14 @@ public class DruidQuery
    * @param rowSignature   signature of {@code dataSource}
    * @param filter         filter to apply, or null for none
    * @param virtualColumns virtual columns to project, or empty for none
+   * @param keepTimeRanges see {@link Filtration#optimizeFilterOnly(RowSignature, boolean)}
    */
   public static DataSource makeFilteredProjectedDataSource(
       final DataSource dataSource,
       final RowSignature rowSignature,
       @Nullable final DimFilter filter,
-      final VirtualColumns virtualColumns
+      final VirtualColumns virtualColumns,
+      final boolean keepTimeRanges
   )
   {
     final boolean filterOnTop = filterReadsVirtualColumns(filter, virtualColumns);
@@ -1821,7 +1823,7 @@ public class DruidQuery
     DataSource retVal = dataSource;
 
     if (filter != null && !filterOnTop) {
-      retVal = makeFilteredDataSource(retVal, rowSignature, filter);
+      retVal = makeFilteredDataSource(retVal, rowSignature, filter, keepTimeRanges);
     }
 
     if (!virtualColumns.isEmpty()) {
@@ -1829,7 +1831,12 @@ public class DruidQuery
     }
 
     if (filterOnTop) {
-      retVal = makeFilteredDataSource(retVal, virtualColumns.wrappedSignature(rowSignature, rowSignature), filter);
+      retVal = makeFilteredDataSource(
+          retVal,
+          virtualColumns.wrappedSignature(rowSignature, rowSignature),
+          filter,
+          keepTimeRanges
+      );
     }
 
     return retVal;
@@ -1850,19 +1857,21 @@ public class DruidQuery
    * Wraps a datasource in a {@link FilteredDataSource}. The filter is optimized, but time filters are left in place
    * rather than being moved into query intervals, since the datasource has no intervals of its own.
    *
-   * @param dataSource   datasource to wrap
-   * @param rowSignature signature of {@code dataSource}
-   * @param filter       filter to apply
+   * @param dataSource     datasource to wrap
+   * @param rowSignature   signature of {@code dataSource}
+   * @param filter         filter to apply
+   * @param keepTimeRanges see {@link Filtration#optimizeFilterOnly(RowSignature, boolean)}
    */
   public static FilteredDataSource makeFilteredDataSource(
       final DataSource dataSource,
       final RowSignature rowSignature,
-      final DimFilter filter
+      final DimFilter filter,
+      final boolean keepTimeRanges
   )
   {
     return FilteredDataSource.create(
         dataSource,
-        Filtration.create(filter).optimizeFilterOnly(rowSignature).getDimFilter()
+        Filtration.create(filter).optimizeFilterOnly(rowSignature, keepTimeRanges).getDimFilter()
     );
   }
 }

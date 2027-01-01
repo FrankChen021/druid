@@ -559,7 +559,10 @@ public class DruidQueryGenerator
               origInput.dataSource,
               origInput.rowSignature,
               q.getFilter(),
-              needsVirtualColumns ? virtualColumns : VirtualColumns.EMPTY
+              needsVirtualColumns ? virtualColumns : VirtualColumns.EMPTY,
+              // The query that reads this datasource derives its intervals from the filter.
+              // A RIGHT or FULL join would return its rows without a match once for each interval.
+              tweaks.projectedDatasourceAllowed()
           );
           return new SourceDesc(dataSource, q.getOutputRowSignature());
         }
