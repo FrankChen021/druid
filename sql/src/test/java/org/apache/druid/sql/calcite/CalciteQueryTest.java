@@ -17521,6 +17521,32 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testScanAndSortThenAggregateOnMultiValueColumn()
+  {
+    // The aggregation over the window query cannot vectorize.
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  COUNT(*) FILTER (WHERE MV_CONTAINS(dim3, 'b')),
+                  COUNT(*) FILTER (WHERE MV_CONTAINS(dim3, 'b') OR m1 > 3),
+                  COUNT(*) FILTER (WHERE MV_LENGTH(dim3) = 1),
+                  COUNT(*) FILTER (WHERE dim1 = '2'),
+                  SUM(CASE WHEN MV_OVERLAP(dim3, ARRAY['a', 'd']) THEN m1 ELSE 0 END),
+                  MAX(MV_TO_STRING(dim3, '+') || dim1)
+                FROM (
+                  SELECT *
+                  FROM (SELECT dim1, dim3, m1 FROM foo LIMIT 4)
+                  ORDER BY m1 DESC
+                  LIMIT 3
+                )"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{1L, 2L, 2L, 1L, 3.0, "d2"}))
+        .run();
+  }
+
+  @Test
   public void testScanAndSortCanGetSchemaFromScanQuery()
   {
     msqIncompatible();
