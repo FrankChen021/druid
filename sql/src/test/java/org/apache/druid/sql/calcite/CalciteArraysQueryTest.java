@@ -7071,6 +7071,35 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testLeftJoinUnnestWithContradictoryFilters()
+  {
+    assumeTrue(testBuilder().isDecoupledMode(), "Only the decoupled planner supports these filters.");
+
+    // No element matches, so the filter above the join only needs dim1.
+    testBuilder()
+        .sql(
+            """
+                SELECT m1, d3
+                FROM foo
+                LEFT JOIN UNNEST(MV_TO_ARRAY(dim3)) AS t(d3) ON d3 = 'a' AND d3 = 'b'
+                WHERE COALESCE(d3, dim1) = 'abc'"""
+        )
+        .expectedQuery(
+            newScanQueryBuilder()
+                .dataSource(CalciteTests.DATASOURCE1)
+                .intervals(querySegmentSpec(Filtration.eternity()))
+                .filters(equality("dim1", "abc", ColumnType.STRING))
+                .virtualColumns(expressionVirtualColumn("v0", "null", ColumnType.STRING))
+                .columns("m1", "v0")
+                .columnTypes(ColumnType.FLOAT, ColumnType.STRING)
+                .context(QUERY_CONTEXT_DEFAULT)
+                .build()
+        )
+        .expectedResults(ImmutableList.of(new Object[]{6.0f, null}))
+        .run();
+  }
+
+  @Test
   public void testWindowOverUnnestWithContradictoryFilters()
   {
     // The plan reads no table at all and can be vectorized.

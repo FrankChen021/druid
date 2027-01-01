@@ -191,6 +191,30 @@ DruidSort(sort0=[$0], sort1=[$1], dir0=[ASC], dir1=[DESC], druid=[logical])
 
 !druidPlan
 
+# Rounding keeps the order of the subquery, so the outer sort is left out.
+
+SELECT 'a' AS c, EXTRACT(YEAR FROM __time) AS y, FLOOR(__time TO MONTH) AS mon, m1
+FROM (SELECT * FROM foo ORDER BY __time DESC LIMIT 5)
+ORDER BY 1, 2 DESC, 3 DESC;
++---+------+-------------------------+-----+
+| c | y    | mon                     | m1  |
++---+------+-------------------------+-----+
+| a | 2001 | 2001-01-01 00:00:00.000 | 6.0 |
+| a | 2001 | 2001-01-01 00:00:00.000 | 5.0 |
+| a | 2001 | 2001-01-01 00:00:00.000 | 4.0 |
+| a | 2000 | 2000-01-01 00:00:00.000 | 3.0 |
+| a | 2000 | 2000-01-01 00:00:00.000 | 2.0 |
++---+------+-------------------------+-----+
+(5 rows)
+
+!ok
+DruidProject(c=['a'], y=[EXTRACT(FLAG(YEAR), $0)], mon=[FLOOR($0, FLAG(MONTH))], m1=[$1], druid=[logical])
+  DruidSort(sort0=[$0], dir0=[DESC], fetch=[5], druid=[logical])
+    DruidProject(__time=[$0], m1=[$5], druid=[logical])
+      DruidTableScan(table=[[druid, foo]], druid=[logical])
+
+!druidPlan
+
 # The rows of the subquery are only sorted by x within the same value of dim2, so the outer sort must stay.
 
 SELECT * FROM (SELECT dim2, - m1 AS x FROM foo GROUP BY dim2, m1 ORDER BY dim2, m1 LIMIT 5) ORDER BY 2 DESC;
@@ -236,5 +260,88 @@ DruidWindow(window#0=[window(order by [1] rows between UNBOUNDED PRECEDING and C
     DruidSort(sort0=[$0], sort1=[$1], dir0=[ASC], dir1=[ASC], fetch=[5], druid=[logical])
       DruidAggregate(group=[{2, 5}], druid=[logical])
         DruidTableScan(table=[[druid, foo]], druid=[logical])
+
+!druidPlan
+
+# The inner window function sorts the rows by m1, so the order of the subquery is lost, and the outer one must sort them by dim1 again.
+
+SELECT 'a' AS c, cnt, dim1, ROW_NUMBER() OVER (ORDER BY dim1) AS rn
+FROM (
+  SELECT dim1, m1, COUNT(*) OVER (ORDER BY m1) AS cnt
+  FROM (SELECT dim1, m1 FROM foo GROUP BY dim1, m1 ORDER BY dim1, m1 LIMIT 5)
+)
+ORDER BY c, cnt;
++---+-----+------+----+
+| c | cnt | dim1 | rn |
++---+-----+------+----+
+| a |   1 |      |  1 |
+| a |   2 | 10.1 |  3 |
+| a |   3 | 2    |  4 |
+| a |   4 | 1    |  2 |
+| a |   5 | abc  |  5 |
++---+-----+------+----+
+(5 rows)
+
+!ok
+DruidProject(c=['a'], cnt=[$1], dim1=[$0], rn=[$2], druid=[logical])
+  DruidSort(sort0=[$1], dir0=[ASC], druid=[logical])
+    DruidWindow(window#0=[window(order by [0] rows between UNBOUNDED PRECEDING and CURRENT ROW aggs [ROW_NUMBER()])])
+      DruidProject(dim1=[$0], cnt=[$2], druid=[logical])
+        DruidWindow(window#0=[window(order by [1] aggs [COUNT()])])
+          DruidSort(sort0=[$0], sort1=[$1], dir0=[ASC], dir1=[ASC], fetch=[5], druid=[logical])
+            DruidAggregate(group=[{1, 5}], druid=[logical])
+              DruidTableScan(table=[[druid, foo]], druid=[logical])
+
+!druidPlan
+
+# For the same reason, the outer sort must stay here.
+
+SELECT 'a' AS c, FLOOR(m1) AS f, cnt
+FROM (
+  SELECT m1, COUNT(*) OVER (ORDER BY dim1) AS cnt
+  FROM (SELECT dim1, m1 FROM foo GROUP BY dim1, m1 ORDER BY m1 LIMIT 5)
+)
+WHERE cnt > 1
+ORDER BY c, f;
++---+-----+-----+
+| c | f   | cnt |
++---+-----+-----+
+| a | 2.0 |   3 |
+| a | 3.0 |   4 |
+| a | 4.0 |   2 |
+| a | 5.0 |   5 |
++---+-----+-----+
+(4 rows)
+
+!ok
+DruidSort(sort0=[$1], dir0=[ASC], druid=[logical])
+  DruidProject(c=['a'], f=[FLOOR($1)], cnt=[$2], druid=[logical])
+    DruidFilter(condition=[>($2, 1)])
+      DruidWindow(window#0=[window(order by [0] aggs [COUNT()])])
+        DruidSort(sort0=[$1], dir0=[ASC], fetch=[5], druid=[logical])
+          DruidAggregate(group=[{1, 5}], druid=[logical])
+            DruidTableScan(table=[[druid, foo]], druid=[logical])
+
+!druidPlan
+
+# The rows of this list are sorted by x and also by y. A window function fails if its input claims both orders.
+
+SELECT 'a' AS c, x, x + y AS s, SUM(y) OVER (ORDER BY x) AS total
+FROM (VALUES (1, 3), (2, 4)) AS t(x, y)
+ORDER BY c, x;
++---+---+---+-------+
+| c | x | s | total |
++---+---+---+-------+
+| a | 1 | 4 |     3 |
+| a | 2 | 6 |     7 |
++---+---+---+-------+
+(2 rows)
+
+!ok
+DruidProject(c=['a'], x=[$0], s=[$2], total=[$3], druid=[logical])
+  DruidSort(sort0=[$0], dir0=[ASC], druid=[logical])
+    DruidWindow(window#0=[window(order by [0] aggs [SUM($1)])])
+      DruidProject(x=[$0], y=[$1], s=[+($0, $1)], druid=[logical])
+        DruidValues(tuples=[[{ 1, 3 }, { 2, 4 }]])
 
 !druidPlan
