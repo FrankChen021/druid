@@ -34,7 +34,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Tests which tables {@link SystemTableFetchPlanner#withFetchScans} shows Scans for.
+ * Tests which tables {@link SystemTableFetchPlanner#explain} shows Scans for.
  * {@link SystemTableQueryClientTest} tests what the Scans read.
  */
 public class SystemTableFetchPlannerTest
@@ -54,7 +54,7 @@ public class SystemTableFetchPlannerTest
   public void testTableServedByOtherServicesIsReplacedByScan()
   {
     final ScanQuery query = scan(ServerPropertiesTableDescriptor.TABLE_NAME, "property");
-    final Query<?> explained = planner.withFetchScans(query);
+    final Query<?> explained = planner.explain(query);
 
     final QueryDataSource dataSource = Assertions.assertInstanceOf(QueryDataSource.class, explained.getDataSource());
     final ScanQuery fetchScan = Assertions.assertInstanceOf(ScanQuery.class, dataSource.getQuery());
@@ -80,7 +80,7 @@ public class SystemTableFetchPlannerTest
     for (final String table : List.of(QueryContextParametersTableDescriptor.TABLE_NAME, "unknown")) {
       Assertions.assertInstanceOf(
           SystemTableDataSource.class,
-          planner.withFetchScans(scan(table, "name")).getDataSource()
+          planner.explain(scan(table, "name")).getDataSource()
       );
     }
   }
@@ -88,7 +88,7 @@ public class SystemTableFetchPlannerTest
   @Test
   public void testTableServedByLeaderShowsLeaderAsTarget()
   {
-    final Query<?> explained = planner.withFetchScans(scan(SupervisorTableDescriptor.TABLE_NAME, "supervisor_id"));
+    final Query<?> explained = planner.explain(scan(SupervisorTableDescriptor.TABLE_NAME, "supervisor_id"));
 
     final QueryDataSource dataSource = Assertions.assertInstanceOf(QueryDataSource.class, explained.getDataSource());
     final SystemTableDataSource table =

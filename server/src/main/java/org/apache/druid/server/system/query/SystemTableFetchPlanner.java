@@ -75,7 +75,7 @@ public class SystemTableFetchPlanner
    * <p>Tables that the Broker reads by itself are left as they are, and so are tables without a descriptor, which can't
    * be queried.</p>
    */
-  public Query<?> withFetchScans(final Query<?> query)
+  public Query<?> explain(final Query<?> query)
   {
     // SQL gives the tables this scope only when it runs the query.
     final Query<?> clusterQuery = query.withDataSource(

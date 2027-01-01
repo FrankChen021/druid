@@ -155,6 +155,6 @@ public class QueryLifecycleFactory
     if (!SystemTableDataSource.readsSystemTable(query.getDataSource())) {
       return query;
     }
-    return new SystemTableFetchPlanner(systemTableDescriptors).withFetchScans(query);
+    return new SystemTableFetchPlanner(systemTableDescriptors).explain(query);
   }
 }
