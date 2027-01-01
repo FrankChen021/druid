@@ -6764,8 +6764,12 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestWithTimeFilterOnlyNested()
   {
     testQuery(
-        "select c from foo CROSS JOIN UNNEST(ARRAY[m1,m2]) as un(d) CROSS JOIN unnest(MV_TO_ARRAY(dim3)) as u(c)"
-        + " where __time >= TIMESTAMP '2000-01-02 00:00:00' and __time <= TIMESTAMP '2000-01-03 00:10:00'",
+        """
+            select c
+            from foo
+            CROSS JOIN UNNEST(ARRAY[m1,m2]) as un(d)
+            CROSS JOIN unnest(MV_TO_ARRAY(dim3)) as u(c)
+            where __time >= TIMESTAMP '2000-01-02 00:00:00' and __time <= TIMESTAMP '2000-01-03 00:10:00'""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
@@ -6803,9 +6807,13 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestWithTimeFilterOnlyNestedAndNestedAgain()
   {
     testQuery(
-        "select c from foo CROSS JOIN UNNEST(ARRAY[m1,m2]) as un(d) CROSS JOIN UNNEST(ARRAY[dim1,dim2]) as ud(a) "
-        + " CROSS JOIN unnest(MV_TO_ARRAY(dim3)) as u(c)"
-        + " where __time >= TIMESTAMP '2000-01-02 00:00:00' and __time <= TIMESTAMP '2000-01-03 00:10:00'",
+        """
+            select c
+            from foo
+            CROSS JOIN UNNEST(ARRAY[m1,m2]) as un(d)
+            CROSS JOIN UNNEST(ARRAY[dim1,dim2]) as ud(a)
+            CROSS JOIN unnest(MV_TO_ARRAY(dim3)) as u(c)
+            where __time >= TIMESTAMP '2000-01-02 00:00:00' and __time <= TIMESTAMP '2000-01-03 00:10:00'""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
