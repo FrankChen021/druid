@@ -1037,6 +1037,21 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testFilterOnValueOfLookupWithConstantColumn()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT t.dim1, l.c
+                FROM foo t
+                JOIN (SELECT k, v, 'constant' AS c FROM lookup.lookyloo) l ON t.dim1 = l.k
+                WHERE l.v = 'x' || t.dim1"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{"abc", "constant"}))
+        .run();
+  }
+
+  @Test
   public void testFilterComparesLookupValueWithExpressionOverLeftJoin()
   {
     testBuilder()

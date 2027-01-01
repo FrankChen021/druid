@@ -20,7 +20,14 @@
 package org.apache.druid.sql.calcite;
 
 import com.google.common.collect.ImmutableList;
+import org.apache.druid.query.LookupDataSource;
+import org.apache.druid.query.QueryDataSource;
+import org.apache.druid.query.TableDataSource;
+import org.apache.druid.segment.column.ColumnType;
+import org.apache.druid.segment.join.JoinType;
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
+import org.apache.druid.sql.calcite.filtration.Filtration;
+import org.apache.druid.sql.calcite.util.CalciteTests;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -67,6 +74,71 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
                 JOIN lookup.lookyloo l ON t.dim1 = l.k AND l.v = 'x' || t.dim1"""
         )
         .expectedResults(ImmutableList.of(new Object[]{"abc", "xabc"}))
+        .run();
+  }
+
+  @Test
+  public void testFilterOnLookupValueWithSortMergeHint()
+  {
+    // Native queries only have broadcast joins, so they ignore the hint.
+    testBuilder()
+        .sql(
+            """
+                SELECT /*+ sort_merge */ t.dim1, l.v
+                FROM foo t
+                JOIN lookup.lookyloo l ON t.dim1 = l.k
+                WHERE l.v = 'x' || t.dim1"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{"abc", "xabc"}))
+        .run();
+  }
+
+  @Test
+  public void testFilterOnValueOfLookupWithComputedColumn()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT t.dim1, n.u
+                FROM foo t
+                JOIN lookup.lookyloo l ON t.dim1 = l.k
+                JOIN (SELECT k, v, UPPER(v) AS u FROM lookup.lookyloo121) n ON t.dim1 = n.k
+                WHERE n.v = l.v"""
+        )
+        .expectedQuery(
+            newScanQueryBuilder()
+                .dataSource(
+                    join(
+                        join(
+                            new TableDataSource(CalciteTests.DATASOURCE1),
+                            new LookupDataSource("lookyloo"),
+                            "j0.",
+                            "(\"dim1\" == \"j0.k\")",
+                            JoinType.INNER
+                        ),
+                        new QueryDataSource(
+                            newScanQueryBuilder()
+                                .dataSource(new LookupDataSource("lookyloo121"))
+                                .intervals(querySegmentSpec(Filtration.eternity()))
+                                .virtualColumns(expressionVirtualColumn("v0", "upper(\"v\")", ColumnType.STRING))
+                                .columns("k", "v", "v0")
+                                .columnTypes(ColumnType.STRING, ColumnType.STRING, ColumnType.STRING)
+                                .context(QUERY_CONTEXT_DEFAULT)
+                                .build()
+                        ),
+                        "_j0.",
+                        // The join can use both columns, because it gets the rows of the lookup from a subquery.
+                        "((\"dim1\" == \"_j0.k\") && (\"j0.v\" == \"_j0.v\"))",
+                        JoinType.INNER
+                    )
+                )
+                .intervals(querySegmentSpec(Filtration.eternity()))
+                .columns("dim1", "_j0.v0")
+                .columnTypes(ColumnType.STRING, ColumnType.STRING)
+                .context(QUERY_CONTEXT_DEFAULT)
+                .build()
+        )
+        .expectedResults(ImmutableList.of(new Object[]{"abc", "XABC"}))
         .run();
   }
 
