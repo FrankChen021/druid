@@ -43,6 +43,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  *
@@ -358,25 +359,6 @@ public class DefaultLimitSpecTest
   @ValueSource(ints = {0, 1, 2})
   public void testBuildWithTimestampResultField(final int timestampResultFieldIndex)
   {
-    final GroupByQuery query =
-        GroupByQuery.builder()
-                    .setDataSource("dummy")
-                    .setInterval("1000/3000")
-                    .setDimensions(
-                        new DefaultDimensionSpec("d0", "d0", ColumnType.LONG),
-                        new DefaultDimensionSpec("d1", "d1", ColumnType.LONG),
-                        new DefaultDimensionSpec("d2", "d2", ColumnType.LONG)
-                    )
-                    .setGranularity(Granularities.ALL)
-                    .setContext(
-                        QueryContext.ofMap(
-                            QueryContextParameters.TIMESTAMP_RESULT_FIELD,
-                            "d" + timestampResultFieldIndex,
-                            QueryContextParameters.TIMESTAMP_RESULT_FIELD_IN_ORIGINAL_DIMENSIONS,
-                            timestampResultFieldIndex
-                        )
-                    )
-                    .build();
     final DefaultLimitSpec limitSpec = new DefaultLimitSpec(
         ImmutableList.of(
             new OrderByColumnSpec("d0", OrderByColumnSpec.Direction.ASCENDING, StringComparators.NUMERIC)
@@ -387,8 +369,30 @@ public class DefaultLimitSpecTest
 
     Assertions.assertEquals(
         timestampResultFieldIndex == 1 ? Lists.reverse(rows) : rows,
-        limitSpec.build(query).apply(Sequences.simple(rows)).toList()
+        limitSpec.build(makeQueryWithTimestampResultField(timestampResultFieldIndex))
+                 .apply(Sequences.simple(rows))
+                 .toList()
     );
+  }
+
+  @Test
+  public void testBuildWithTimestampResultFieldAndWithoutColumns()
+  {
+    final DefaultLimitSpec limitSpec = new DefaultLimitSpec(null, 1);
+    final List<ResultRow> rows = ImmutableList.of(ResultRow.of(2L, 1L, 3L), ResultRow.of(1L, 2L, 3L));
+    final AtomicInteger numRowsRead = new AtomicInteger();
+
+    Assertions.assertEquals(
+        ImmutableList.of(rows.get(0)),
+        limitSpec.build(makeQueryWithTimestampResultField(1))
+                 .apply(Sequences.simple(rows).map(row -> {
+                   numRowsRead.incrementAndGet();
+                   return row;
+                 }))
+                 .toList()
+    );
+    // Sorting would read all rows.
+    Assertions.assertEquals(1, numRowsRead.get());
   }
 
   @Test
@@ -517,5 +521,27 @@ public class DefaultLimitSpecTest
     Assertions.assertEquals("b", result.get(0).get(0));
     Assertions.assertEquals("a", result.get(1).get(0));
     Assertions.assertNull(result.get(2).get(0));
+  }
+
+  private static GroupByQuery makeQueryWithTimestampResultField(final int timestampResultFieldIndex)
+  {
+    return GroupByQuery.builder()
+                       .setDataSource("dummy")
+                       .setInterval("1000/3000")
+                       .setDimensions(
+                           new DefaultDimensionSpec("d0", "d0", ColumnType.LONG),
+                           new DefaultDimensionSpec("d1", "d1", ColumnType.LONG),
+                           new DefaultDimensionSpec("d2", "d2", ColumnType.LONG)
+                       )
+                       .setGranularity(Granularities.ALL)
+                       .setContext(
+                           QueryContext.ofMap(
+                               QueryContextParameters.TIMESTAMP_RESULT_FIELD,
+                               "d" + timestampResultFieldIndex,
+                               QueryContextParameters.TIMESTAMP_RESULT_FIELD_IN_ORIGINAL_DIMENSIONS,
+                               timestampResultFieldIndex
+                           )
+                       )
+                       .build();
   }
 }

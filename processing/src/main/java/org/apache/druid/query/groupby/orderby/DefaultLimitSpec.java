@@ -236,7 +236,8 @@ public class DefaultLimitSpec implements LimitSpec
       sortingNeeded = !query.getGranularity().equals(Granularities.ALL) && query.getContextSortByDimsFirst();
     }
 
-    if (!sortingNeeded) {
+    // Without columns to sort by, the rows can have any order, and a limit doesn't have to read all of them.
+    if (!sortingNeeded && !columns.isEmpty()) {
       final QueryContext queryContext = query.context();
       String timestampField = queryContext.get(QueryContextParameters.TIMESTAMP_RESULT_FIELD);
       if (timestampField != null && !timestampField.isEmpty()) {

@@ -10532,7 +10532,7 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
                 SELECT dim2, SUM(m1)
                 FROM foo
                 GROUP BY dim2
-                ORDER BY SUM(m1) DESC
+                ORDER BY SUM(m1) DESC, dim2
                 OFFSET 1"""
         )
         .expectedResults(
