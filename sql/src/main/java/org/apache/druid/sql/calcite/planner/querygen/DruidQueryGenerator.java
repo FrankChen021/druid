@@ -30,10 +30,20 @@ import org.apache.calcite.rex.RexBuilder;
 import org.apache.commons.lang3.builder.ToStringBuilder;
 import org.apache.commons.lang3.builder.ToStringStyle;
 import org.apache.druid.error.DruidException;
+import org.apache.druid.math.expr.Expr;
+import org.apache.druid.math.expr.InputBindings;
 import org.apache.druid.query.DataSource;
 import org.apache.druid.query.FilteredDataSource;
+import org.apache.druid.query.JoinDataSource;
+import org.apache.druid.query.ProjectDataSource;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.UnionDataSource;
+import org.apache.druid.segment.ColumnInspector;
+import org.apache.druid.segment.VirtualColumns;
+import org.apache.druid.segment.column.Types;
+import org.apache.druid.segment.column.ValueType;
+import org.apache.druid.segment.join.JoinType;
+import org.apache.druid.segment.virtual.ExpressionVirtualColumn;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.querygen.DruidQueryGenerator.PDQVertexFactory.PDQVertex;
 import org.apache.druid.sql.calcite.planner.querygen.SourceDescProducer.SourceDesc;
@@ -46,6 +56,8 @@ import org.apache.druid.sql.calcite.rel.logical.DruidJoin;
 import org.apache.druid.sql.calcite.rel.logical.DruidLogicalNode;
 import org.apache.druid.sql.calcite.rel.logical.DruidSort;
 import org.apache.druid.sql.calcite.rel.logical.DruidUnion;
+import org.apache.druid.sql.calcite.rule.logical.DruidUnnest;
+import org.apache.druid.sql.calcite.rule.logical.JoinLeftInputPullUpProgram;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
@@ -235,15 +247,53 @@ public class DruidQueryGenerator
   private static class VertexTweaks
   {
     public final JoinPosition joinType;
+    private final boolean projectedDatasourceAllowed;
 
-    public VertexTweaks(JoinPosition joinType)
+    public VertexTweaks(JoinPosition joinType, boolean projectedDatasourceAllowed)
     {
       this.joinType = joinType;
+      this.projectedDatasourceAllowed = projectedDatasourceAllowed;
     }
 
     static VertexTweaks analyze(DruidNodeStack stack)
     {
-      return new VertexTweaks(JoinPosition.analyze(stack));
+      final boolean isInputOfUnnest = stack.size() > 1 && stack.parentNode() instanceof DruidUnnest;
+      return new VertexTweaks(
+          JoinPosition.analyze(stack),
+          isInputOfUnnest && !needsSubquery(stack)
+      );
+    }
+
+    /**
+     * Whether a join or sort that reads the datasource of the current node needs a subquery in it.
+     * <ul>
+     * <li>
+     * A RIGHT or FULL join returns the rows of its right side that have no match once for each segment of its left side.
+     * Only a subquery is always a single segment.
+     * </li>
+     * <li>
+     * The native engine can sort the rows of a table only by time. Other sorts need the rows of a subquery.
+     * </li>
+     * </ul>
+     */
+    private static boolean needsSubquery(DruidNodeStack stack)
+    {
+      for (int i = 1; i < stack.size(); i++) {
+        final DruidLogicalNode parent = stack.getNode(i).node;
+        if (parent instanceof DruidJoin) {
+          if (stack.getNode(i - 1).operandIndex > 0) {
+            return false;
+          }
+          if (((DruidJoin) parent).getJoinType().generatesNullsOnLeft()) {
+            return true;
+          }
+        } else if (parent instanceof DruidSort) {
+          return !JoinLeftInputPullUpProgram.canSortTable((DruidSort) parent, stack.getPlannerContext());
+        } else if (!(parent instanceof DruidUnnest || parent instanceof Filter || parent instanceof Project)) {
+          return false;
+        }
+      }
+      return false;
     }
 
     boolean forceSubQuery(SourceDesc sourceDesc)
@@ -258,6 +308,14 @@ public class DruidQueryGenerator
     boolean filteredDatasourceAllowed()
     {
       return joinType == JoinPosition.NONE;
+    }
+
+    /**
+     * Whether computed columns can be a part of the datasource, see {@link ProjectDataSource}.
+     */
+    boolean projectedDatasourceAllowed()
+    {
+      return projectedDatasourceAllowed;
     }
 
     boolean finalizeSubQuery()
@@ -499,12 +557,19 @@ public class DruidQueryGenerator
         if (canUnwrapSourceDesc()) {
           DruidQuery q = buildQuery(false);
           SourceDesc origInput = getSource();
-          final DataSource dataSource;
-          if (q.getFilter() == null) {
-            dataSource = origInput.dataSource;
-          } else {
-            dataSource = DruidQuery.makeFilteredDataSource(origInput.dataSource, origInput.rowSignature, q.getFilter());
-          }
+          final VirtualColumns virtualColumns = q.getScanVirtualColumns();
+          // The scan of a query without columns reads a constant, but a datasource doesn't need it.
+          final boolean needsVirtualColumns = q.getOutputRowSignature().size() > 0
+                                              || DruidQuery.filterReadsVirtualColumns(q.getFilter(), virtualColumns);
+          final DataSource dataSource = DruidQuery.makeFilteredProjectedDataSource(
+              origInput.dataSource,
+              origInput.rowSignature,
+              q.getFilter(),
+              needsVirtualColumns ? virtualColumns : VirtualColumns.EMPTY,
+              // The query that reads this datasource derives its intervals from the filter.
+              // A RIGHT or FULL join would return its rows without a match once for each interval.
+              tweaks.projectedDatasourceAllowed()
+          );
           return new SourceDesc(dataSource, q.getOutputRowSignature());
         }
         throw DruidException.defensive("Can't unwrap source of vertex[%s]", partialDruidQuery);
@@ -533,6 +598,12 @@ public class DruidQueryGenerator
         if (partialDruidQuery.stage() == Stage.SCAN) {
           return true;
         }
+        if (tweaks.projectedDatasourceAllowed()
+            && (partialDruidQuery.stage() == Stage.WHERE_FILTER || partialDruidQuery.stage() == Stage.SELECT_PROJECT)
+            && hasOnlyLeftJoins(getSource().dataSource)
+            && !replacesNullStrings()) {
+          return true;
+        }
         if (tweaks.filteredDatasourceAllowed() && partialDruidQuery.stage() == PartialDruidQuery.Stage.WHERE_FILTER) {
           return mayFilterIntoDataSource();
         }
@@ -557,6 +628,61 @@ public class DruidQueryGenerator
 
         final DruidQuery q = buildQuery(false);
         return !DruidQuery.filterReadsVirtualColumns(q.getFilter(), q.getScanVirtualColumns());
+      }
+
+      /**
+       * Whether a datasource contains no other joins than LEFT joins, outside of its subqueries.
+       * <ul>
+       * <li>
+       * An INNER join drops the columns of its right side if the query itself reads none of them,
+       * even if a filter or a computed column of the datasource needs them.
+       * </li>
+       * <li>
+       * The rows of a RIGHT or FULL join that have no match on the left side skip all filters on left columns in the same query,
+       * also the filters above the UNNEST and the joins that the engine replaces by a filter.
+       * </li>
+       * </ul>
+       */
+      private static boolean hasOnlyLeftJoins(final DataSource dataSource)
+      {
+        if (dataSource instanceof QueryDataSource || dataSource.getChildren().isEmpty()) {
+          return true;
+        }
+        return (!(dataSource instanceof JoinDataSource join) || join.getJoinType() == JoinType.LEFT)
+               && hasOnlyLeftJoins(dataSource.getChildren().get(0));
+      }
+
+      /**
+       * Whether this vertex computes a string that isn't NULL if its only input is a NULL string, such as COALESCE(dim3, 'none').
+       * If dim3 is an empty list, a GROUP BY, a filter or another expression reads such a column of a datasource as NULL.
+       * In the rows of a subquery, they find the right value.
+       */
+      private boolean replacesNullStrings()
+      {
+        final DruidQuery q = buildQuery(false);
+        final VirtualColumns virtualColumns = q.getScanVirtualColumns();
+        final ColumnInspector inspector = virtualColumns.wrapInspector(getSource().rowSignature);
+        for (final String column : q.getOutputRowSignature().getColumnNames()) {
+          if (virtualColumns.getVirtualColumn(column) instanceof ExpressionVirtualColumn expression
+              && expression.getOutputType().is(ValueType.STRING)
+              && expression.requiredColumns().size() == 1
+              && Types.isNullOr(inspector.getColumnCapabilities(expression.requiredColumns().get(0)), ValueType.STRING)
+              && hasValueForNull(expression.getParsedExpression().get())) {
+            return true;
+          }
+        }
+        return false;
+      }
+
+      private static boolean hasValueForNull(final Expr expression)
+      {
+        try {
+          return expression.eval(InputBindings.nilBindings()).value() != null;
+        }
+        catch (RuntimeException e) {
+          // The Broker can't evaluate all expressions, for example if it doesn't have a lookup.
+          return true;
+        }
       }
     }
   }

@@ -25,28 +25,38 @@ import org.apache.druid.query.filter.EqualityFilter;
 import org.apache.druid.query.filter.RangeFilter;
 import org.apache.druid.query.filter.SelectorDimFilter;
 import org.apache.druid.query.ordering.StringComparator;
+import org.apache.druid.segment.column.ColumnHolder;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.sql.calcite.expression.SimpleExtraction;
 import org.apache.druid.sql.calcite.table.RowSignatures;
 
+import java.util.Set;
+
 public class ConvertBoundsToSelectors extends BottomUpTransform
 {
   private final RowSignature rowSignature;
+  private final boolean keepTimeRanges;
 
-  private ConvertBoundsToSelectors(final RowSignature rowSignature)
+  private ConvertBoundsToSelectors(final RowSignature rowSignature, final boolean keepTimeRanges)
   {
     this.rowSignature = rowSignature;
+    this.keepTimeRanges = keepTimeRanges;
   }
 
-  public static ConvertBoundsToSelectors create(final RowSignature rowSignature)
+  /**
+   * @param keepTimeRanges whether a range of __time stays a range, even if it only contains a single instant
+   */
+  public static ConvertBoundsToSelectors create(final RowSignature rowSignature, final boolean keepTimeRanges)
   {
-    return new ConvertBoundsToSelectors(rowSignature);
+    return new ConvertBoundsToSelectors(rowSignature, keepTimeRanges);
   }
 
   @Override
   public DimFilter process(DimFilter filter)
   {
-    if (filter instanceof BoundDimFilter) {
+    if (keepTimeRanges && Set.of(ColumnHolder.TIME_COLUMN_NAME).equals(filter.getRequiredColumns())) {
+      return filter;
+    } else if (filter instanceof BoundDimFilter) {
       final BoundDimFilter bound = (BoundDimFilter) filter;
       final StringComparator comparator = RowSignatures.getNaturalStringComparator(
           rowSignature,

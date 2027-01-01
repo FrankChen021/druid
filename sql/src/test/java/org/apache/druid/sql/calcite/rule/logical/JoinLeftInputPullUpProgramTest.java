@@ -708,6 +708,29 @@ public class JoinLeftInputPullUpProgramTest
     assertUnchanged();
   }
 
+  @Test
+  public void test_unnestAboveLeftJoins()
+  {
+    scan("a").filter(isPositive("l")).project(upper("s"));
+    scan("b");
+    join(JoinRelType.LEFT);
+    scan("c");
+    join(JoinRelType.LEFT);
+    unnestFirstField();
+    assertPlan(
+        """
+            LogicalUnnest(unnestExpr=[$0])
+              LogicalProject($f0=[UPPER($0)], s=[$2], l=[$3], s0=[$4], l0=[$5])
+                LogicalFilter(condition=[>($1, 0)])
+                  LogicalJoin(condition=[=(UPPER($0), $4)], joinType=[left])
+                    LogicalJoin(condition=[=(UPPER($0), $2)], joinType=[left])
+                      LogicalTableScan(table=[[a]])
+                      LogicalTableScan(table=[[b]])
+                    LogicalTableScan(table=[[c]])
+            """
+    );
+  }
+
   /**
    * The subquery with the INNER join is a query of its own, so its filter can move above this join.
    */

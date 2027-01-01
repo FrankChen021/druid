@@ -77,12 +77,18 @@ import org.apache.druid.sql.calcite.util.CalciteTests;
 import org.apache.druid.sql.calcite.util.SqlTestFramework.StandardComponentSupplier;
 import org.apache.druid.sql.http.SqlParameter;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 /**
  * Tests for array functions and array types
@@ -5386,7 +5392,7 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.UNNEST_EXTRA_SCAN)
+  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.EQUIV_PLAN)
   @Test
   public void testUnnestWithFiltersWithExpressionInInnerQuery()
   {
@@ -5423,7 +5429,7 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.UNNEST_EXTRA_SCAN)
+  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.EQUIV_PLAN)
   @Test
   public void testUnnestWithInFiltersWithExpressionInInnerQuery()
   {
@@ -5456,6 +5462,262 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
             new Object[]{978307200000L, ""}
         )
     );
+  }
+
+  public static Stream<Arguments> unnestsWithFilterOrExpressionBelow()
+  {
+    return Stream.of(
+        Arguments.of(
+            Named.of(
+                "filter",
+                """
+                    SELECT dim1, u
+                    FROM numfoo
+                    CROSS JOIN UNNEST(ARRAY[dim2, dim4]) AS t(u)
+                    WHERE UPPER(dim1) IN ('DEF', 'ABC', '1')"""
+            ),
+            ImmutableList.of(
+                new Object[]{"1", "a"},
+                new Object[]{"1", "b"},
+                new Object[]{"def", "abc"},
+                new Object[]{"def", "b"},
+                new Object[]{"abc", null},
+                new Object[]{"abc", "b"}
+            )
+        ),
+        Arguments.of(
+            Named.of(
+                "expression",
+                """
+                    SELECT x, u
+                    FROM (SELECT dim1 || '-' || dim2 AS x, dim2, dim4 FROM numfoo WHERE m1 > 3)
+                    CROSS JOIN UNNEST(ARRAY[dim2, dim4]) AS t(u)"""
+            ),
+            ImmutableList.of(
+                new Object[]{"1-a", "a"},
+                new Object[]{"1-a", "b"},
+                new Object[]{"def-abc", "abc"},
+                new Object[]{"def-abc", "b"},
+                new Object[]{null, null},
+                new Object[]{null, "b"}
+            )
+        ),
+        Arguments.of(
+            Named.of(
+                "filter and time order",
+                """
+                    SELECT dim1, u
+                    FROM numfoo
+                    CROSS JOIN UNNEST(ARRAY[dim2, dim4]) AS t(u)
+                    WHERE UPPER(dim1) <> 'ABC'
+                    ORDER BY __time DESC
+                    LIMIT 3"""
+            ),
+            ImmutableList.of(
+                new Object[]{"def", "abc"},
+                new Object[]{"def", "b"},
+                new Object[]{"1", "a"}
+            )
+        ),
+        Arguments.of(
+            Named.of(
+                "two unnests",
+                """
+                    SELECT x, u, v
+                    FROM (
+                      SELECT
+                        dim1,
+                        dim1 || u AS x,
+                        u
+                      FROM numfoo
+                      CROSS JOIN UNNEST(ARRAY[dim2, dim4]) AS t(u)
+                      WHERE UPPER(dim1) <> 'ABC'
+                    )
+                    CROSS JOIN UNNEST(ARRAY[dim1, x]) AS s(v)
+                    WHERE UPPER(x) IN ('DEFB', '1A')"""
+            ),
+            ImmutableList.of(
+                new Object[]{"1a", "a", "1"},
+                new Object[]{"1a", "a", "1a"},
+                new Object[]{"defb", "b", "def"},
+                new Object[]{"defb", "b", "defb"}
+            )
+        ),
+        Arguments.of(
+            Named.of(
+                "group by",
+                """
+                    SELECT x, u, COUNT(*)
+                    FROM (SELECT LOWER(dim1) AS x, dim2, dim4 FROM numfoo WHERE m1 + m2 > 8)
+                    CROSS JOIN UNNEST(ARRAY[dim2, dim4]) AS t(u)
+                    GROUP BY x, u"""
+            ),
+            ImmutableList.of(
+                new Object[]{"abc", null, 1L},
+                new Object[]{"abc", "b", 1L},
+                new Object[]{"def", "abc", 1L},
+                new Object[]{"def", "b", 1L}
+            )
+        ),
+        Arguments.of(
+            Named.of(
+                "left join",
+                """
+                    SELECT f.dim1, l.v, u
+                    FROM numfoo f
+                    LEFT JOIN lookup.lookyloo l ON f.dim2 = l.k
+                    CROSS JOIN UNNEST(ARRAY[f.dim2, l.v]) AS t(u)
+                    WHERE f.dim1 || l.v <> 'xa'"""
+            ),
+            ImmutableList.of(
+                new Object[]{"1", "xa", "a"},
+                new Object[]{"1", "xa", "xa"},
+                new Object[]{"def", "xabc", "abc"},
+                new Object[]{"def", "xabc", "xabc"}
+            )
+        ),
+        Arguments.of(
+            Named.of(
+                "lookup on the right side of a join",
+                """
+                    SELECT f.dim1, q.u
+                    FROM numfoo f
+                    JOIN (
+                      SELECT
+                        k,
+                        u
+                      FROM lookup.lookyloo
+                      CROSS JOIN UNNEST(ARRAY[v]) AS t(u)
+                      WHERE UPPER(k) = 'ABC'
+                    ) q ON f.dim2 = q.k"""
+            ),
+            // The right side of the join is a subquery with this row.
+            ImmutableList.of(
+                new Object[]{"def", "xabc"}
+            )
+        )
+    );
+  }
+
+  /**
+   * These queries exceed the limit if a subquery reads the table for the filter or the expression.
+   */
+  @MethodSource("unnestsWithFilterOrExpressionBelow")
+  @ParameterizedTest(name = "{0}")
+  public void testUnnestWithoutSubquery(final String sql, final List<Object[]> expectedResults)
+  {
+    skipVectorize();
+    testBuilder()
+        .sql(sql)
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 1))
+        .expectedResults(expectedResults)
+        .run();
+  }
+
+  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.EQUIV_PLAN)
+  @Test
+  public void testUnnestWithExpressionsBelowAndAbove()
+  {
+    testQuery(
+        """
+            SELECT x || u
+            FROM (SELECT UPPER(dim2) AS x, dim2, dim4 FROM numfoo WHERE LOWER(dim1) = 'def')
+            CROSS JOIN UNNEST(ARRAY[dim2, dim4]) AS t(u)""",
+        ImmutableList.of(
+            newScanQueryBuilder()
+                .dataSource(
+                    UnnestDataSource.create(
+                        FilteredDataSource.create(
+                            new TableDataSource(CalciteTests.DATASOURCE3),
+                            expressionFilter("(lower(\"dim1\") == 'def')")
+                        ),
+                        expressionVirtualColumn("j0.unnest", "array(\"dim2\",\"dim4\")", ColumnType.STRING_ARRAY),
+                        null
+                    )
+                )
+                .intervals(querySegmentSpec(Filtration.eternity()))
+                .virtualColumns(
+                    expressionVirtualColumn("v0", "concat(upper(\"dim2\"),\"j0.unnest\")", ColumnType.STRING)
+                )
+                .columns("v0")
+                .columnTypes(ColumnType.STRING)
+                .context(QUERY_CONTEXT_DEFAULT)
+                .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"ABCabc"},
+            new Object[]{"ABCb"}
+        )
+    );
+  }
+
+  /**
+   * The expression reads a column of the right side, and the query itself reads none.
+   * An INNER join would drop that column if the expression was a part of the datasource.
+   */
+  @Test
+  public void testUnnestWithExpressionOnInnerJoin()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT x, u
+                FROM (
+                  SELECT
+                    a.dim1 || b.dim2 AS x,
+                    a.dim2,
+                    a.dim4
+                  FROM numfoo a
+                  JOIN numfoo b ON a.m1 = b.m1
+                  WHERE a.m1 IN (4, 5)
+                )
+                CROSS JOIN UNNEST(ARRAY[dim2, dim4]) AS t(u)"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"1a", "a"},
+                new Object[]{"1a", "b"},
+                new Object[]{"defabc", "abc"},
+                new Object[]{"defabc", "b"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The subquery returns the column of the first UNNEST, so the second one needs another name for its own column.
+   */
+  @ValueSource(strings = {"COALESCE(l.v, t.x) = 'xa'", "t.x || l.v = 'axa'"})
+  @ParameterizedTest(name = "{0}")
+  public void testUnnestOverJoinOnUnnestInSubquery(final String condition)
+  {
+    skipVectorize();
+    testBuilder()
+        .sql(
+            StringUtils.format(
+                """
+                    SELECT t.dim1, w.y
+                    FROM (
+                      SELECT
+                        f.dim1,
+                        u.x
+                      FROM foo f
+                      CROSS JOIN UNNEST(STRING_TO_ARRAY(f.dim1, 'b')) AS u(x)
+                      LIMIT 20
+                    ) t
+                    LEFT JOIN lookup.lookyloo l ON t.x = l.k
+                    CROSS JOIN UNNEST(ARRAY[t.dim1, 'z']) AS w(y)
+                    WHERE %s""",
+                condition
+            )
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"abc", "abc"},
+                new Object[]{"abc", "z"}
+            )
+        )
+        .run();
   }
 
   @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.UNUSED_VIRTUALCOLUMN)
@@ -6964,7 +7226,6 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(ignoreExpectedQueriesReason = IgnoreQueriesReason.UNNEST_EXTRA_SCANQUERY)
   @Test
   public void testUnnestWithTimeFilterInsideSubqueryArrayColumns()
   {

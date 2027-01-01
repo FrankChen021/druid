@@ -20,9 +20,13 @@
 package org.apache.druid.sql.calcite;
 
 import com.google.common.collect.ImmutableList;
+import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+
+import java.util.Collections;
 
 public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTest
 {
@@ -53,6 +57,32 @@ public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTes
             + ")"
         )
         .expectedResults(ImmutableList.of(new Object[]{8L}))
+        .run();
+  }
+
+  /**
+   * The window function needs no column of the union. It reads its rows directly, without another subquery.
+   * The coupled planner can't plan a union with a GROUP BY.
+   */
+  @Test
+  public void testWindowWithoutColumnsOverUnionAllWithGroupBy()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT COUNT(*) OVER ()
+                FROM (
+                  SELECT dim1
+                  FROM foo
+                  UNION ALL
+                  SELECT dim2
+                  FROM foo
+                  GROUP BY dim2
+                )"""
+        )
+        // The two inputs of the union return 10 rows together.
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 10))
+        .expectedResults(Collections.nCopies(10, new Object[]{10L}))
         .run();
   }
 }

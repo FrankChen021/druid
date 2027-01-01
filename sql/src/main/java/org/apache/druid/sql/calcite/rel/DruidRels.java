@@ -153,7 +153,8 @@ public class DruidRels
             query.getDataSource(),
             baseSignature,
             query.getFilter(),
-            query.getScanVirtualColumns()
+            query.getScanVirtualColumns(),
+            false
         ),
         query.getOutputRowSignature()
     );

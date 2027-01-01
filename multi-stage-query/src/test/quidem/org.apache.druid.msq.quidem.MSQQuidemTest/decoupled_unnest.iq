@@ -1,0 +1,122 @@
+!set plannerStrategy DECOUPLED
+!use druidtest://?componentSupplier=StandardMSQComponentSupplier
+!set outputformat mysql
+
+# The stage that unnests also reads the table for the filter and the expression, so there is no other stage for that.
+
+SELECT x, u
+FROM (SELECT UPPER(dim2) AS x, dim2, dim4 FROM numfoo WHERE LOWER(dim1) = 'def')
+CROSS JOIN UNNEST(ARRAY[dim2, dim4]) AS t(u);
++-----+-----+
+| x   | u   |
++-----+-----+
+| ABC | abc |
+| ABC | b   |
++-----+-----+
+(2 rows)
+
+!ok
+[ {
+  "stageNumber" : 0,
+  "definition" : {
+    "id" : "<taskId>_0",
+    "input" : [ {
+      "type" : "table",
+      "dataSource" : "numfoo"
+    } ],
+    "processor" : {
+      "type" : "scan",
+      "query" : {
+        "queryType" : "scan",
+        "dataSource" : {
+          "type" : "unnest",
+          "base" : {
+            "type" : "filter",
+            "base" : {
+              "type" : "project",
+              "base" : {
+                "type" : "inputNumber",
+                "inputNumber" : 0
+              },
+              "virtualColumns" : [ {
+                "type" : "expression",
+                "name" : "v0",
+                "expression" : "lower(\"dim1\")",
+                "outputType" : "STRING"
+              }, {
+                "type" : "expression",
+                "name" : "v1",
+                "expression" : "upper(\"dim2\")",
+                "outputType" : "STRING"
+              } ]
+            },
+            "filter" : {
+              "type" : "equals",
+              "column" : "v0",
+              "matchValueType" : "STRING",
+              "matchValue" : "def"
+            }
+          },
+          "virtualColumn" : {
+            "type" : "expression",
+            "name" : "j0.unnest",
+            "expression" : "array(\"dim2\",\"dim4\")",
+            "outputType" : "ARRAY<STRING>"
+          },
+          "unnestFilter" : null
+        },
+        "intervals" : {
+          "type" : "intervals",
+          "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+        },
+        "resultFormat" : "compactedList",
+        "columns" : [ "v1", "j0.unnest" ],
+        "context" : {
+          "finalize" : true,
+          "maxParseExceptions" : 0,
+          "plannerStrategy" : "DECOUPLED",
+          "rowBasedFrameType" : 19,
+          "sqlQueryId" : __SQL_QUERY_ID__
+          "sqlStringifyArrays" : false,
+          "startTime" : __TIMESTAMP__
+          "windowFunctionOperatorTransformation" : true
+        },
+        "columnTypes" : [ "STRING", "STRING" ],
+        "granularity" : {
+          "type" : "all"
+        },
+        "legacy" : false
+      }
+    },
+    "signature" : [ {
+      "name" : "__boost",
+      "type" : "LONG"
+    }, {
+      "name" : "v1",
+      "type" : "STRING"
+    }, {
+      "name" : "j0.unnest",
+      "type" : "STRING"
+    } ],
+    "shuffleSpec" : {
+      "type" : "maxCount",
+      "clusterBy" : {
+        "columns" : [ {
+          "columnName" : "__boost",
+          "order" : "ASCENDING"
+        } ]
+      },
+      "partitions" : 1
+    },
+    "maxWorkerCount" : 1
+  },
+  "phase" : "FINISHED",
+  "workerCount" : 1,
+  "partitionCount" : 1,
+  "shuffle" : "globalSort",
+  "output" : "localStorage",
+  "startTime" : __TIMESTAMP__
+  "duration" : __DURATION__
+  "sort" : true
+} ]
+!msqPlan

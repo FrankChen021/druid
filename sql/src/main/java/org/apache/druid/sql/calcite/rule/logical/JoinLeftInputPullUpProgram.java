@@ -105,11 +105,12 @@ import java.util.function.UnaryOperator;
  * So if the left input contains an UNNEST, the subquery reads these columns.
  * </li>
  * <li>
- * An UNNEST above the join reads it as a part of its own datasource, which can't have computed columns either.
+ * An UNNEST above the join reads it as a part of its own datasource.
+ * For the same reason, this datasource can't have computed columns if it contains an INNER join.
  * If a filter or projection between them needed some, the joined rows would become a subquery instead of the left input, and there can be more of them.
  * </li>
  * </ul>
- * The other joins in the datasource of a RIGHT join, a FULL join, a sort or an UNNEST stay as they are, too:
+ * The other joins in the datasource of a RIGHT join, a FULL join, a sort or such an UNNEST stay as they are, too:
  * moving a filter above them wouldn't save the subquery, it would only make the subquery read all their tables instead of the first one.
  */
 public class JoinLeftInputPullUpProgram implements Program
@@ -186,7 +187,9 @@ public class JoinLeftInputPullUpProgram implements Program
    */
   private RelNode visit(final RelNode rel)
   {
-    if (rel instanceof Unnest || (rel instanceof Sort sort && !canSortTable(sort)) || ignoresCastOfLeftColumn(rel)) {
+    if ((rel instanceof Unnest && readsInnerJoin(rel))
+        || (rel instanceof Sort sort && !canSortTable(sort, plannerContext))
+        || ignoresCastOfLeftColumn(rel)) {
       return visitInputs(rel, this::visitFilteredDataSource);
     }
     if (rel instanceof Join join && isBroadcastJoin(join)) {
@@ -202,7 +205,10 @@ public class JoinLeftInputPullUpProgram implements Program
    */
   private RelNode visitDataSource(final RelNode rel)
   {
-    return isPartOfDataSource(rel) && !(rel instanceof Unnest) ? visitInputs(rel, this::visitDataSource) : visit(rel);
+    if (rel instanceof Unnest) {
+      return visitInputs(rel, this::visitFilteredDataSource);
+    }
+    return isPartOfDataSource(rel) ? visitInputs(rel, this::visitDataSource) : visit(rel);
   }
 
   /**
@@ -329,6 +335,15 @@ public class JoinLeftInputPullUpProgram implements Program
   }
 
   /**
+   * Whether the datasource of an UNNEST contains an INNER join, outside of its subqueries.
+   */
+  private boolean readsInnerJoin(final RelNode rel)
+  {
+    return (isPartOfDataSource(rel) || isFilterOrProjection(rel))
+           && ((rel instanceof Join join && join.getJoinType() == JoinRelType.INNER) || readsInnerJoin(rel.getInput(0).stripped()));
+  }
+
+  /**
    * Whether the datasource that a rel stands for contains a RIGHT or FULL join, outside of its subqueries.
    */
   private boolean readsRightOrFullJoin(final RelNode rel)
@@ -351,7 +366,7 @@ public class JoinLeftInputPullUpProgram implements Program
   /**
    * Whether the engine can sort the rows of a table, or of joins that read it directly, without a subquery.
    */
-  private boolean canSortTable(final Sort sort)
+  public static boolean canSortTable(final Sort sort, final PlannerContext plannerContext)
   {
     final List<RelFieldCollation> fields = sort.getCollation().getFieldCollations();
     return fields.isEmpty()

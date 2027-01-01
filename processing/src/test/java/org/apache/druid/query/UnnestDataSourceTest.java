@@ -42,13 +42,13 @@ public class UnnestDataSourceTest extends InitializedNullHandlingTest
   @Test
   public void test_getReservedColumns()
   {
-    // Names reserved by the base are not reserved, since virtual columns applied on top of an unnest never reach it.
+    // Includes dim3 from the filter of the base, since the segment pruner of the base gets the virtual columns applied on top of an unnest.
     Assertions.assertEquals(
-        Set.of("u", "dim1", "dim2"),
+        Set.of("u", "dim1", "dim2", "dim3"),
         UnnestDataSource.create(BASE, UNNEST_COLUMN, null).getReservedColumns()
     );
     Assertions.assertEquals(
-        Set.of("u", "dim1", "dim2", "dim4"),
+        Set.of("u", "dim1", "dim2", "dim3", "dim4"),
         UnnestDataSource.create(BASE, UNNEST_COLUMN, DimFilters.dimEquals("dim4", "a")).getReservedColumns()
     );
   }
