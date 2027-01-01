@@ -30,6 +30,7 @@ import org.apache.calcite.rex.RexBuilder;
 import org.apache.commons.lang3.builder.ToStringBuilder;
 import org.apache.commons.lang3.builder.ToStringStyle;
 import org.apache.druid.error.DruidException;
+import org.apache.druid.java.util.common.Intervals;
 import org.apache.druid.query.DataSource;
 import org.apache.druid.query.FilteredDataSource;
 import org.apache.druid.query.QueryDataSource;
@@ -385,6 +386,7 @@ public class DruidQueryGenerator
        * or null if the union must be a {@link UnionQuery}, because an input can't be read directly.
        *
        * Engines without {@link UnionQuery} can read subqueries as arms.
+       * In this case, a table also becomes a subquery if only a part of its time range is needed, see {@link #readsTimeRange}.
        */
       @Nullable
       private List<SourceDesc> unwrapUnionArms()
@@ -393,15 +395,33 @@ public class DruidQueryGenerator
         final List<SourceDesc> arms = new ArrayList<>();
         for (final Vertex vertex : inputs) {
           final SourceDesc arm = vertex.unwrapUnionArm();
-          if (arm != null && arm.rowSignature.size() == fieldCount) {
-            arms.add(arm);
-          } else if (plannerContext.featureAvailable(EngineFeature.UNION_QUERY)) {
-            return null;
-          } else {
-            arms.add(toSubquery(vertex));
+          arms.add(arm != null && arm.rowSignature.size() == fieldCount ? arm : null);
+        }
+        if (!arms.contains(null)) {
+          return arms;
+        }
+        if (plannerContext.featureAvailable(EngineFeature.UNION_QUERY)) {
+          return null;
+        }
+
+        for (int i = 0; i < arms.size(); i++) {
+          if (arms.get(i) == null || readsTimeRange(inputs.get(i))) {
+            arms.set(i, toSubquery(inputs.get(i)));
           }
         }
         return arms;
+      }
+
+      /**
+       * Whether a vertex reads only a part of the time range of its table,
+       * because of a filter or because of {@link PlannerContext#getTimeCondition}.
+       *
+       * Such a table must not be an arm of a union with subqueries.
+       * The query on such a union has no intervals, so it would read all segments of the table, and ignore the time condition.
+       */
+      private boolean readsTimeRange(final Vertex vertex)
+      {
+        return !Intervals.ONLY_ETERNITY.equals(vertex.buildQuery(false).getQuery().getIntervals());
       }
 
       private SourceDesc toSubquery(final Vertex vertex)
