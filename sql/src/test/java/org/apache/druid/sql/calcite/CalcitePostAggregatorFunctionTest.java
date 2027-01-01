@@ -30,12 +30,23 @@ import org.apache.calcite.sql.SqlOperator;
 import org.apache.calcite.sql.type.SqlTypeFamily;
 import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.druid.initialization.DruidModule;
+import org.apache.druid.java.util.common.granularity.Granularities;
+import org.apache.druid.query.OperatorFactoryBuilders;
 import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.QueryContexts.PlannerStrategy;
+import org.apache.druid.query.WindowOperatorQueryBuilder;
+import org.apache.druid.query.aggregation.DoubleSumAggregatorFactory;
+import org.apache.druid.query.aggregation.LongSumAggregatorFactory;
 import org.apache.druid.query.aggregation.PostAggregator;
 import org.apache.druid.query.aggregation.post.ArithmeticPostAggregator;
 import org.apache.druid.query.aggregation.post.ConstantPostAggregator;
+import org.apache.druid.query.aggregation.post.FieldAccessPostAggregator;
 import org.apache.druid.query.context.QueryContextParameters;
+import org.apache.druid.query.dimension.DefaultDimensionSpec;
+import org.apache.druid.query.groupby.GroupByQuery;
+import org.apache.druid.query.groupby.orderby.DefaultLimitSpec;
+import org.apache.druid.query.operator.window.WindowFrame;
+import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.server.security.AuthConfig;
 import org.apache.druid.sql.DirectStatement;
@@ -45,6 +56,7 @@ import org.apache.druid.sql.calcite.expression.DruidExpression;
 import org.apache.druid.sql.calcite.expression.OperatorConversions;
 import org.apache.druid.sql.calcite.expression.PostAggregatorVisitor;
 import org.apache.druid.sql.calcite.expression.SqlOperatorConversion;
+import org.apache.druid.sql.calcite.filtration.Filtration;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.querygen.PostAggregatorRewriter;
 import org.apache.druid.sql.calcite.rel.logical.DruidLogicalNode;
@@ -188,6 +200,79 @@ public class CalcitePostAggregatorFunctionTest extends BaseCalciteQueryTest
             new Object[]{"abc", -1.0, 0.0}
         )
     );
+  }
+
+  /**
+   * The subquery is already sorted, so the window function doesn't need to sort its rows again.
+   */
+  @Test
+  public void testWindowOverSortedSubquery()
+  {
+    testBuilder()
+        .queryContext(DECOUPLED_CONTEXT)
+        .skipVectorize(true)
+        .sql(
+            """
+                SELECT
+                  dim2,
+                  SUM(TEST_NEGATE(total)) OVER (ORDER BY dim2) AS running_sum
+                FROM (
+                  SELECT
+                    dim2,
+                    SUM(cnt) AS total
+                  FROM foo
+                  GROUP BY dim2
+                  ORDER BY dim2
+                  LIMIT 3
+                )"""
+        )
+        .expectedQuery(
+            WindowOperatorQueryBuilder.builder()
+                .setDataSource(
+                    GroupByQuery.builder()
+                                .setDataSource(CalciteTests.DATASOURCE1)
+                                .setInterval(querySegmentSpec(Filtration.eternity()))
+                                .setGranularity(Granularities.ALL)
+                                .setDimensions(new DefaultDimensionSpec("dim2", "d0"))
+                                .setAggregatorSpecs(new LongSumAggregatorFactory("a0", "cnt"))
+                                .setPostAggregatorSpecs(
+                                    new ArithmeticPostAggregator(
+                                        "p1",
+                                        "*",
+                                        ImmutableList.of(
+                                            new FieldAccessPostAggregator("p0", "a0"),
+                                            new ConstantPostAggregator("minusOne", -1)
+                                        )
+                                    )
+                                )
+                                .setLimitSpec(DefaultLimitSpec.builder().orderBy("d0").limit(3).build())
+                                .build()
+                )
+                .setSignature(
+                    RowSignature.builder()
+                                .add("d0", ColumnType.STRING)
+                                .add("w0", ColumnType.DOUBLE)
+                                .build()
+                )
+                .setOperators(
+                    OperatorFactoryBuilders.naivePartitionOperator(),
+                    OperatorFactoryBuilders.windowOperators(
+                        OperatorFactoryBuilders.framedAggregateProcessor(
+                            WindowFrame.forOrderBy("d0"),
+                            new DoubleSumAggregatorFactory("w0", "p1")
+                        )
+                    )
+                )
+                .build()
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, -2.0},
+                new Object[]{"", -3.0},
+                new Object[]{"a", -5.0}
+            )
+        )
+        .run();
   }
 
   /**

@@ -20,7 +20,6 @@
 package org.apache.druid.sql.calcite.planner.querygen;
 
 import com.google.common.collect.ImmutableList;
-import org.apache.calcite.plan.RelOptCluster;
 import org.apache.calcite.plan.RelOptUtil;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.core.Aggregate;
@@ -44,7 +43,6 @@ import org.apache.druid.sql.calcite.expression.Expressions;
 import org.apache.druid.sql.calcite.expression.OperatorConversions;
 import org.apache.druid.sql.calcite.expression.PostAggregatorVisitor;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
-import org.apache.druid.sql.calcite.rel.logical.DruidLogicalConvention;
 import org.apache.druid.sql.calcite.rel.logical.DruidLogicalNode;
 import org.apache.druid.sql.calcite.rel.logical.DruidProject;
 import org.apache.druid.sql.calcite.rule.logical.DruidUnnest;
@@ -182,7 +180,7 @@ public class PostAggregatorRewriter
 
   private DruidLogicalNode rewriteRoot(final DruidLogicalNode root)
   {
-    return (DruidLogicalNode) removeAddedColumns(rewrite(root, null, ImmutableList.of()), root.getRowType());
+    return (DruidLogicalNode) removeAddedColumns(rewrite(root, null, ImmutableList.of()), root);
   }
 
   /**
@@ -202,7 +200,7 @@ public class PostAggregatorRewriter
       }
       final List<RexNode> expressions = getColumns(node, node.getRowType().getFieldCount());
       expressions.addAll(functions);
-      return makeProject(aggregation, expressions, node.getRowType());
+      return makeProject(aggregation, expressions, node);
     } else if (node instanceof Project project) {
       return rewriteProject(project, parent, functions);
     } else if (node instanceof Filter filter) {
@@ -234,7 +232,7 @@ public class PostAggregatorRewriter
     if (newInput == input && functions.isEmpty()) {
       return project;
     }
-    return makeProject(newInput, replaceFunctions(expressions, inputFunctions, input), project.getRowType());
+    return makeProject(newInput, replaceFunctions(expressions, inputFunctions, input), project);
   }
 
   private RelNode rewriteFilter(final Filter filter, final List<RexNode> functions)
@@ -272,14 +270,14 @@ public class PostAggregatorRewriter
     final List<RexNode> expressions = getColumns(newUnnest, inputFieldCount + functions.size());
     final RexNode unnestedValue = RexInputRef.of(newUnnest.getRowType().getFieldCount() - 1, newUnnest.getRowType());
     expressions.add(inputFieldCount, unnestedValue);
-    return makeProject(newUnnest, expressions, unnest.getRowType());
+    return makeProject(newUnnest, expressions, unnest);
   }
 
   private RelNode rewriteInputs(final RelNode node)
   {
     final List<RelNode> newInputs = new ArrayList<>();
     for (final RelNode input : node.getInputs()) {
-      newInputs.add(removeAddedColumns(rewrite(input, node, ImmutableList.of()), input.getRowType()));
+      newInputs.add(removeAddedColumns(rewrite(input, node, ImmutableList.of()), input));
     }
     return newInputs.equals(node.getInputs()) ? node : node.copy(node.getTraitSet(), newInputs);
   }
@@ -393,11 +391,12 @@ public class PostAggregatorRewriter
     return shuttle.apply(expressions);
   }
 
-  private static RelNode removeAddedColumns(final RelNode node, final RelDataType rowType)
+  private static RelNode removeAddedColumns(final RelNode node, final RelNode originalNode)
   {
-    return node.getRowType().getFieldCount() == rowType.getFieldCount()
+    final int fieldCount = originalNode.getRowType().getFieldCount();
+    return node.getRowType().getFieldCount() == fieldCount
            ? node
-           : makeProject(node, getColumns(node, rowType.getFieldCount()), rowType);
+           : makeProject(node, getColumns(node, fieldCount), originalNode);
   }
 
   /**
@@ -413,11 +412,16 @@ public class PostAggregatorRewriter
   }
 
   /**
-   * Creates a projection that has the columns of the given row type, then possibly more.
+   * Creates a projection that returns the rows of the original node, possibly with more columns at the end.
+   * So it also has the sort order of the original node.
    */
-  private static RelNode makeProject(final RelNode input, final List<RexNode> expressions, final RelDataType rowType)
+  private static RelNode makeProject(
+      final RelNode input,
+      final List<RexNode> expressions,
+      final RelNode originalNode
+  )
   {
-    final RelOptCluster cluster = input.getCluster();
+    final RelDataType rowType = originalNode.getRowType();
     final RelDataType newRowType;
 
     if (expressions.size() == rowType.getFieldCount()) {
@@ -428,19 +432,13 @@ public class PostAggregatorRewriter
         fieldNames.add(null);
       }
       newRowType = RexUtil.createStructType(
-          cluster.getTypeFactory(),
+          input.getCluster().getTypeFactory(),
           expressions,
           fieldNames,
           SqlValidatorUtil.F_SUGGESTER
       );
     }
 
-    return new DruidProject(
-        cluster,
-        cluster.traitSetOf(DruidLogicalConvention.instance()),
-        input,
-        expressions,
-        newRowType
-    );
+    return new DruidProject(input.getCluster(), originalNode.getTraitSet(), input, expressions, newRowType);
   }
 }
