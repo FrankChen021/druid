@@ -35,7 +35,10 @@ import org.apache.druid.segment.column.RowSignature;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 import java.util.Random;
 
 /**
@@ -92,6 +95,16 @@ public class HyperUniqueFinalizingPostAggregatorTest
 
     Assertions.assertInstanceOf(Long.class, cardinality);
     Assertions.assertEquals(99L, cardinality);
+  }
+
+  @Test
+  public void testComparator()
+  {
+    final HyperUniqueFinalizingPostAggregator postAggregator = new HyperUniqueFinalizingPostAggregator("a", "b");
+
+    final List<Number> estimates = new ArrayList<>(Arrays.asList(12L, 1.5, null, 3L));
+    estimates.sort(postAggregator.getComparator());
+    Assertions.assertEquals(Arrays.asList(null, 1.5, 3L, 12L), estimates);
   }
 
   @Test
