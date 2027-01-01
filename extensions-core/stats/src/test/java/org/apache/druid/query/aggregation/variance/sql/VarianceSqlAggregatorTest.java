@@ -685,6 +685,48 @@ public class VarianceSqlAggregatorTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testVarianceInSubquery()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT MAX(populationVariance), MAX(sampleVariance)
+                FROM (
+                  SELECT
+                    dim2,
+                    VAR_POP(m1) AS populationVariance,
+                    VARIANCE(m1) AS sampleVariance
+                  FROM numfoo
+                  GROUP BY dim2
+                )"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{4.0, 8.0}))
+        .run();
+  }
+
+  @Test
+  public void testVarianceInSortedSubquery()
+  {
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT SUM(populationVariance)
+                FROM (
+                  SELECT
+                    dim2,
+                    VAR_POP(m1) AS populationVariance
+                  FROM numfoo
+                  GROUP BY dim2
+                  ORDER BY populationVariance DESC
+                  LIMIT 2
+                )"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{6.25}))
+        .run();
+  }
+
+  @Test
   public void testOverWindow()
   {
     testBuilder()

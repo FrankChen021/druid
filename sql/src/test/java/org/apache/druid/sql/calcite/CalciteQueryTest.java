@@ -15758,6 +15758,62 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testGroupByStringAggOfSubquery()
+  {
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT dim2Values, COUNT(*)
+                FROM (
+                  SELECT
+                    m1 > 3 AS isLarge,
+                    STRING_AGG(dim2, '|') AS dim2Values
+                  FROM foo
+                  GROUP BY m1 > 3
+                )
+                GROUP BY dim2Values"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"a|", 1L},
+                new Object[]{"a|abc", 1L}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testGroupByLengthOfDistinctStringAggInSortedSubquery()
+  {
+    cannotVectorize();
+    // The subquery has to sort the texts "10.1|abc", "2", "def" and "|1".
+    // As lists, they would have another order, because ["", "1"] comes first.
+    testBuilder()
+        .sql(
+            """
+                SELECT CHAR_LENGTH(dim1Values), COUNT(*)
+                FROM (
+                  SELECT
+                    dim2,
+                    STRING_AGG(DISTINCT dim1, '|') AS dim1Values
+                  FROM foo
+                  GROUP BY dim2
+                  ORDER BY dim1Values DESC
+                  LIMIT 2
+                )
+                GROUP BY CHAR_LENGTH(dim1Values)"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{2, 1L},
+                new Object[]{3, 1L}
+            )
+        )
+        .run();
+  }
+
+  @Test
   public void testStringAggMultiValue()
   {
     cannotVectorize();
