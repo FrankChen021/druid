@@ -304,7 +304,6 @@ public class CalciteRulesManager
     builder.addRuleInstance(filterProjectTransposeRule(plannerContext));
     builder.addRuleInstance(JoinExtractFilterRule.Config.DEFAULT.toRule());
     builder.addRuleInstance(FilterIntoJoinRuleConfig.DEFAULT.withPredicate(DruidJoinRule::isSupportedPredicate).toRule());
-    builder.addRuleInstance(new LookupJoinRule(plannerContext));
     builder.addRuleInstance(filterProjectTransposeRule(plannerContext));
     builder.addRuleInstance(new LogicalUnnestRule());
     builder.addRuleInstance(new UnnestInputCleanupRule());
@@ -318,6 +317,8 @@ public class CalciteRulesManager
     return Programs.sequence(
         Programs.of(builder.build(), true, DefaultRelMetadataProvider.INSTANCE),
         new DruidTrimFieldsProgram(),
+        // Unused columns are gone now, so the rule sees whether a join reads a lookup directly.
+        Programs.hep(List.of(new LookupJoinRule(plannerContext)), true, DefaultRelMetadataProvider.INSTANCE),
         Programs.of(cleanupRules.build(), true, DefaultRelMetadataProvider.INSTANCE)
     );
   }

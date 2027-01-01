@@ -39,17 +39,21 @@ import javax.annotation.Nullable;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Joins a lookup that can only return the value of a key, but not all its entries.
  * Lookups of the type {@code pollingLookup} are like this.
  * These tests fail if a query reads the lookup like a table, which would also be slow for a large lookup.
+ * <p>
+ * Another lookup has a map that throws an exception if it is asked for the key {@code null}.
+ * Lookups of the type {@code kafka} are like this.
  */
 @SqlTestFrameworkConfig.ComponentSupplier(CalcitePollingLookupJoinTest.PollingLookupComponentSupplier.class)
 public class CalcitePollingLookupJoinTest extends BaseCalciteQueryTest
 {
   /**
-   * Adds the lookup {@code polling}.
+   * Adds the lookups {@code polling} and {@code kafka}.
    */
   public static class PollingLookupComponentSupplier extends StandardComponentSupplier
   {
@@ -70,13 +74,13 @@ public class CalcitePollingLookupJoinTest extends BaseCalciteQueryTest
     @Override
     public void configure(final Binder binder)
     {
-      MapBinder.newMapBinder(binder, String.class, LookupExtractor.class)
-               .addBinding("polling")
-               .toInstance(
-                   new PollingLookupExtractor(
-                       new MapLookupExtractor(ImmutableMap.of("a", "xa", "abc", "xabc", "6", "x6"), false)
-                   )
-               );
+      final Map<String, String> entries = ImmutableMap.of("a", "xa", "abc", "xabc", "6", "x6");
+      final MapBinder<String, LookupExtractor> lookups =
+          MapBinder.newMapBinder(binder, String.class, LookupExtractor.class);
+      lookups.addBinding("polling")
+             .toInstance(new PollingLookupExtractor(new MapLookupExtractor(entries, false)));
+      lookups.addBinding("kafka")
+             .toInstance(new MapLookupExtractor(new ConcurrentHashMap<>(entries), false));
     }
   }
 
@@ -134,6 +138,28 @@ public class CalcitePollingLookupJoinTest extends BaseCalciteQueryTest
                 JOIN lookup.polling l ON t.dim1 = l.k"""
         )
         .expectedResults(ImmutableList.of(new Object[]{"abc", "xabc"}))
+        .run();
+  }
+
+  @ParameterizedTest
+  @EnumSource
+  public void testInnerJoinWithKafkaLookup(final PlannerStrategy plannerStrategy)
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.PLANNER_STRATEGY, plannerStrategy))
+        .sql(
+            """
+                SELECT t.dim1, l.v
+                FROM foo t
+                JOIN lookup.kafka l ON t.dim2 = l.k"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", "xa"},
+                new Object[]{"1", "xa"},
+                new Object[]{"def", "xabc"}
+            )
+        )
         .run();
   }
 

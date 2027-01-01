@@ -46,6 +46,8 @@ import org.apache.druid.query.lookup.LookupExtractor;
 import org.apache.druid.segment.join.lookup.LookupColumnSelectorFactory;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.QueryUtils;
+import org.apache.druid.sql.calcite.run.NativeSqlEngine;
+import org.apache.druid.sql.calcite.run.QueryMaker;
 import org.apache.druid.sql.calcite.table.DruidTable;
 import org.immutables.value.Value;
 
@@ -92,9 +94,10 @@ public class LookupJoinRule extends RelRule<LookupJoinRule.Config>
   @Override
   public boolean matches(final RelOptRuleCall call)
   {
-    // Sort-merge joins read the lookup in a subquery. They can use both columns.
+    // Sort-merge joins read the lookup in a subquery. Native queries don't have them, and ignore a hint that asks for one.
     final Join join = call.rel(0);
-    return !QueryUtils.getJoinAlgorithm(join, plannerContext).requiresSubquery();
+    return NativeSqlEngine.NAME.equals(plannerContext.getEngine().name())
+           || !QueryUtils.getJoinAlgorithm(join, plannerContext).requiresSubquery();
   }
 
   @Override
@@ -128,9 +131,13 @@ public class LookupJoinRule extends RelRule<LookupJoinRule.Config>
     // So its conditions can't become filters, and neither can those of a lookup whose columns are NULL in such rows.
     final boolean canFilterAboveJoin = (otherConditions.isEmpty() || join.getJoinType() == JoinRelType.INNER)
                                        && (lookup.filters().isEmpty() || !join.getJoinType().generatesNullsOnRight());
+    // Dart runs the logical plan itself, and a stage reads the lookup if the join also uses its value.
+    final boolean needsSubquery =
+        lookup.needsSubquery()
+        || (!otherConditions.isEmpty() && plannerContext.getQueryMaker() instanceof QueryMaker.FromDruidLogical);
     if (!hasKeyCondition
         || !canFilterAboveJoin
-        || (lookup.needsSubquery() ? fitsIntoSubquery(lookup.name()) : otherConditions.isEmpty())) {
+        || (needsSubquery ? fitsIntoSubquery(lookup.name()) : otherConditions.isEmpty())) {
       return;
     }
 
