@@ -22,6 +22,7 @@ package org.apache.druid.sql.calcite;
 import com.google.common.collect.ImmutableList;
 import com.google.inject.Inject;
 import org.apache.druid.java.util.common.Intervals;
+import org.apache.druid.query.OrderBy;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.aggregation.AggregatorFactory;
 import org.apache.druid.query.aggregation.LongSumAggregatorFactory;
@@ -49,6 +50,12 @@ import org.junit.jupiter.api.Test;
 @SqlTestFrameworkConfig.ComponentSupplier(WindowFunctionComponentSupplier.class)
 public class CalciteInsertWindowFunctionTest extends CalciteIngestionDmlTest
 {
+  private static final RowSignature RUNNING_COUNT_SIGNATURE =
+      RowSignature.builder()
+                  .add("dim1", ColumnType.STRING)
+                  .add("running_count", ColumnType.LONG)
+                  .build();
+
   static class WindowFunctionComponentSupplier extends IngestionDmlComponentSupplier
   {
     public WindowFunctionComponentSupplier(TempDirProducer tempFolderProducer)
@@ -85,31 +92,6 @@ public class CalciteInsertWindowFunctionTest extends CalciteIngestionDmlTest
   @Test
   public void testInsertWindowFunctionOfConstant()
   {
-    final RowSignature expectedSignature =
-        RowSignature.builder()
-                    .add("dim1", ColumnType.STRING)
-                    .add("running_count", ColumnType.LONG)
-                    .build();
-
-    final ScanQuery scan =
-        newScanQueryBuilder()
-            .dataSource("foo")
-            .intervals(querySegmentSpec(Filtration.eternity()))
-            .columns("dim1", "m1")
-            .columnTypes(ColumnType.STRING, ColumnType.FLOAT)
-            .context(PARTITIONED_BY_ALL_TIME_QUERY_CONTEXT)
-            .build();
-
-    final ScanQuery scanWithConstant =
-        newScanQueryBuilder()
-            .dataSource(new QueryDataSource(scan))
-            .intervals(querySegmentSpec(Filtration.eternity()))
-            .virtualColumns(expressionVirtualColumn("v0", "1", ColumnType.LONG))
-            .columns("dim1", "m1", "v0")
-            .columnTypes(ColumnType.STRING, ColumnType.FLOAT, ColumnType.LONG)
-            .context(PARTITIONED_BY_ALL_TIME_QUERY_CONTEXT)
-            .build();
-
     testIngestionQuery()
         .sql(
             """
@@ -120,27 +102,91 @@ public class CalciteInsertWindowFunctionTest extends CalciteIngestionDmlTest
                 FROM foo
                 PARTITIONED BY ALL TIME"""
         )
-        .expectTarget("dst", expectedSignature)
+        .expectTarget("dst", RUNNING_COUNT_SIGNATURE)
         .expectResources(dataSourceRead("foo"), dataSourceRead("dst"), dataSourceWrite("dst"))
         .expectQuery(
-            new WindowOperatorQuery(
-                new QueryDataSource(scanWithConstant),
-                new LegacySegmentSpec(Intervals.ETERNITY),
-                PARTITIONED_BY_ALL_TIME_QUERY_CONTEXT,
-                RowSignature.builder().add("dim1", ColumnType.STRING).add("w0", ColumnType.LONG).build(),
-                ImmutableList.of(
-                    new NaiveSortOperatorFactory(ImmutableList.of(ColumnWithDirection.ascending("m1"))),
-                    new NaivePartitioningOperatorFactory(ImmutableList.of()),
-                    new WindowOperatorFactory(
-                        new WindowFramedAggregateProcessor(
-                            WindowFrame.forOrderBy("m1"),
-                            new AggregatorFactory[]{new LongSumAggregatorFactory("w0", "v0")}
-                        )
-                    )
-                ),
-                ImmutableList.of()
+            makeRunningCountQuery(
+                newScanQueryBuilder()
+                    .dataSource("foo")
+                    .intervals(querySegmentSpec(Filtration.eternity()))
+                    .columns("dim1", "m1")
+                    .columnTypes(ColumnType.STRING, ColumnType.FLOAT)
+                    .context(PARTITIONED_BY_ALL_TIME_QUERY_CONTEXT)
+                    .build()
             )
         )
         .verify();
+  }
+
+  /**
+   * The subquery that computes the constant doesn't keep the order of its input, so the window function has to sort again.
+   */
+  @Test
+  public void testInsertWindowFunctionOfConstantAboveSortedSubquery()
+  {
+    testIngestionQuery()
+        .sql(
+            """
+                INSERT INTO dst
+                SELECT
+                  dim1,
+                  SUM(1) OVER (ORDER BY m1) AS running_count
+                FROM (
+                  SELECT
+                    dim1,
+                    m1
+                  FROM foo
+                  ORDER BY m1
+                  LIMIT 5
+                )
+                PARTITIONED BY ALL TIME"""
+        )
+        .expectTarget("dst", RUNNING_COUNT_SIGNATURE)
+        .expectResources(dataSourceRead("foo"), dataSourceRead("dst"), dataSourceWrite("dst"))
+        .expectQuery(
+            makeRunningCountQuery(
+                newScanQueryBuilder()
+                    .dataSource("foo")
+                    .intervals(querySegmentSpec(Filtration.eternity()))
+                    .columns("dim1", "m1")
+                    .columnTypes(ColumnType.STRING, ColumnType.FLOAT)
+                    .orderBy(ImmutableList.of(OrderBy.ascending("m1")))
+                    .limit(5)
+                    .context(PARTITIONED_BY_ALL_TIME_QUERY_CONTEXT)
+                    .build()
+            )
+        )
+        .verify();
+  }
+
+  private WindowOperatorQuery makeRunningCountQuery(final ScanQuery source)
+  {
+    final ScanQuery scanWithConstant =
+        newScanQueryBuilder()
+            .dataSource(new QueryDataSource(source))
+            .intervals(querySegmentSpec(Filtration.eternity()))
+            .virtualColumns(expressionVirtualColumn("v0", "1", ColumnType.LONG))
+            .columns("dim1", "m1", "v0")
+            .columnTypes(ColumnType.STRING, ColumnType.FLOAT, ColumnType.LONG)
+            .context(PARTITIONED_BY_ALL_TIME_QUERY_CONTEXT)
+            .build();
+
+    return new WindowOperatorQuery(
+        new QueryDataSource(scanWithConstant),
+        new LegacySegmentSpec(Intervals.ETERNITY),
+        PARTITIONED_BY_ALL_TIME_QUERY_CONTEXT,
+        RowSignature.builder().add("dim1", ColumnType.STRING).add("w0", ColumnType.LONG).build(),
+        ImmutableList.of(
+            new NaiveSortOperatorFactory(ImmutableList.of(ColumnWithDirection.ascending("m1"))),
+            new NaivePartitioningOperatorFactory(ImmutableList.of()),
+            new WindowOperatorFactory(
+                new WindowFramedAggregateProcessor(
+                    WindowFrame.forOrderBy("m1"),
+                    new AggregatorFactory[]{new LongSumAggregatorFactory("w0", "v0")}
+                )
+            )
+        ),
+        ImmutableList.of()
+    );
   }
 }

@@ -233,6 +233,46 @@ public class CalciteSelectQueryMSQTest extends CalciteQueryTest
   }
 
   /**
+   * Several workers add the constant to the rows of the subquery, so the rows lose their order.
+   */
+  @ParameterizedTest
+  @EnumSource(PlannerStrategy.class)
+  public void testWindowFunctionOfConstantAboveSortedSubquery(final PlannerStrategy plannerStrategy)
+  {
+    testBuilder()
+        .queryContext(
+            QueryContext.ofMap(
+                QueryContextParameters.PLANNER_STRATEGY,
+                plannerStrategy,
+                QueryContextParameters.MAX_NUM_TASKS,
+                5
+            )
+        )
+        .sql(
+            """
+                SELECT dim1, SUM(2) OVER (ORDER BY m1) AS c1
+                FROM (
+                  SELECT
+                    dim1,
+                    m1
+                  FROM foo
+                  ORDER BY m1
+                  LIMIT 5
+                )"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", 2L},
+                new Object[]{"10.1", 4L},
+                new Object[]{"2", 6L},
+                new Object[]{"1", 8L},
+                new Object[]{"def", 10L}
+            )
+        )
+        .run();
+  }
+
+  /**
    * The subquery has one row for each {@code dim1}, so the planner may replace its {@code COUNT(*)} by 1.
    */
   @ParameterizedTest

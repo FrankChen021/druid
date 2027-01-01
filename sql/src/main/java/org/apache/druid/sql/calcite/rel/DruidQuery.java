@@ -1522,9 +1522,7 @@ public class DruidQuery
 
     // all virtual cols are needed - these columns are only referenced from the aggregates
     VirtualColumns virtualColumns = virtualColumnRegistry.build(Collections.emptySet());
-    // MSQ can only run the operators of the window functions, so a subquery has to compute the virtual columns.
-    final boolean scanVirtualColumns =
-        !virtualColumns.isEmpty() && plannerContext.featureAvailable(EngineFeature.WINDOW_LEAF_OPERATOR);
+    final boolean scanVirtualColumns = needsScanOfVirtualColumns(plannerContext, virtualColumnRegistry);
     final List<OperatorFactory> operators;
 
     if (virtualColumns.isEmpty() || scanVirtualColumns) {
@@ -1578,6 +1576,19 @@ public class DruidQuery
         operators,
         pushLeafOperator ? null : ImmutableList.of()
     );
+  }
+
+  /**
+   * Returns whether a scan below the window functions has to compute their virtual columns.
+   * MSQ needs that, because it can only run the operators of the window functions.
+   * Several workers can run this scan, so its rows don't have the order of its input.
+   */
+  static boolean needsScanOfVirtualColumns(
+      final PlannerContext plannerContext,
+      final VirtualColumnRegistry virtualColumnRegistry
+  )
+  {
+    return !virtualColumnRegistry.isEmpty() && plannerContext.featureAvailable(EngineFeature.WINDOW_LEAF_OPERATOR);
   }
 
   /**
