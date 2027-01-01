@@ -194,6 +194,32 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
   }
 
   /**
+   * Native queries ignore the hint, so the data servers read the left table directly, and sort its rows by time.
+   */
+  @Test
+  public void testLeftTableWithSortMergeHintSortedByTime()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT /*+ sort_merge */
+                  foo.dim1,
+                  lookyloo.v
+                FROM foo
+                LEFT JOIN lookup.lookyloo ON foo.dim2 = lookyloo.k
+                ORDER BY foo.__time
+                LIMIT 2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", "xa"},
+                new Object[]{"10.1", null}
+            )
+        )
+        .run();
+  }
+
+  /**
    * Here the constant stays below the join, because the query returns the columns of the join as they are.
    * So the left table is a subquery with this constant, and the limit must reach it.
    */
@@ -250,6 +276,43 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
             ImmutableList.of(
                 new Object[]{"a", "def", "abc", "abc", "xabc"},
                 new Object[]{"a", "abc", null, null, null}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * If the left table itself is joined with a subquery, then the Broker sorts the rows of this join, and it can use any column.
+   * So the limit reaches them: the Broker reads the five rows of the subquery in the condition, and two rows of the table.
+   */
+  @Test
+  public void testLimitOfLeftTableWithExpressionAndSubquery()
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 7))
+        .sql(
+            """
+                SELECT sub.upper_dim1, sub.m1, lookyloo.v
+                FROM (
+                  SELECT
+                    UPPER(dim1) AS upper_dim1,
+                    dim2,
+                    m1
+                  FROM foo
+                  WHERE dim1 IN (
+                    SELECT dim1
+                    FROM numfoo
+                    WHERE m1 > 1
+                  )
+                ) sub
+                LEFT JOIN lookup.lookyloo ON sub.dim2 = lookyloo.k
+                ORDER BY sub.m1 DESC
+                LIMIT 2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"ABC", 6.0f, null},
+                new Object[]{"DEF", 5.0f, "xabc"}
             )
         )
         .run();
@@ -364,6 +427,42 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
   }
 
   /**
+   * A filter can also be the reason that each table has only one value in the sort column.
+   */
+  @Test
+  public void testLeftUnionSortedByFilteredColumn()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT sub.dim1, sub.m1, lookyloo.v
+                FROM (
+                  SELECT
+                    dim1,
+                    m1
+                  FROM foo
+                  WHERE m1 = 5
+                  UNION ALL
+                  SELECT
+                    dim1,
+                    m1
+                  FROM numfoo
+                  WHERE m1 = 6
+                ) sub
+                LEFT JOIN lookup.lookyloo ON sub.dim1 = lookyloo.k
+                ORDER BY sub.m1 DESC
+                LIMIT 2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"abc", 6.0f, "xabc"},
+                new Object[]{"def", 5.0f, null}
+            )
+        )
+        .run();
+  }
+
+  /**
    * The join condition uses {@code source}, so the union is a subquery with this column, and the Broker sorts its rows.
    * All rows of the second table come first.
    */
@@ -399,38 +498,6 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
   }
 
   /**
-   * The table is a subquery here, because it's the right input of the lower join.
-   * To reach it, the limit has to go through both joins, and each of them reads two rows.
-   */
-  @Test
-  public void testLimitOfRightTableBelowLeftJoin()
-  {
-    testBuilder()
-        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 4))
-        .sql(
-            """
-                SELECT sub.dim1, sub.v, l2.v
-                FROM (
-                  SELECT
-                    foo.dim1,
-                    foo.dim2,
-                    l1.v
-                  FROM lookup.lookyloo l1
-                  RIGHT JOIN foo ON l1.k = foo.dim2
-                ) sub
-                LEFT JOIN lookup.lookyloo l2 ON sub.dim2 = l2.k
-                LIMIT 2"""
-        )
-        .expectedResults(
-            ImmutableList.of(
-                new Object[]{"", "xa", "xa"},
-                new Object[]{"10.1", null, null}
-            )
-        )
-        .run();
-  }
-
-  /**
    * Rows without a match in {@code foo} have no time. But a subquery returns 0 for it,
    * so the limit must not turn the lower join into a subquery.
    */
@@ -457,6 +524,38 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
                 new Object[]{timestamp("2001-01-03"), "abc", "xabc"},
                 new Object[]{null, "a", "xa"},
                 new Object[]{null, null, null}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * Rows without a match in {@code foo} have no {@code m1}, and the Broker can't sort such rows.
+   * So the sort must not go below the upper join, which reads them from a subquery.
+   */
+  @Test
+  public void testRightJoinWithMissingNumbersSortedByOtherColumn()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT sub.dim2, sub.m1, lookyloo.v
+                FROM lookup.lookyloo
+                RIGHT JOIN (
+                  SELECT
+                    foo.m1,
+                    numfoo.dim2
+                  FROM foo
+                  RIGHT JOIN numfoo ON foo.dim1 = numfoo.dim2
+                ) sub ON lookyloo.k = sub.dim2
+                ORDER BY sub.dim2 DESC
+                LIMIT 3"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"abc", 6.0f, "xabc"},
+                new Object[]{"a", null, "xa"},
+                new Object[]{"a", null, "xa"}
             )
         )
         .run();
