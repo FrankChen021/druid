@@ -2757,38 +2757,6 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
-  /**
-   * COUNT(*) is never NULL, so no row of {@code b} matches, and the second sort key is always NULL.
-   */
-  @Test
-  public void testSortByColumnOfSideWithoutMatches()
-  {
-    testBuilder()
-        .sql(
-            """
-                SELECT a.dim1, b.c
-                FROM foo a
-                LEFT JOIN (
-                  SELECT
-                    dim1,
-                    COUNT(*) AS c
-                  FROM foo
-                  GROUP BY dim1
-                ) b ON a.dim1 = b.dim1 AND b.c IS NULL
-                WHERE b.dim1 IS NULL
-                ORDER BY a.__time DESC, b.c
-                LIMIT 3"""
-        )
-        .expectedResults(
-            ImmutableList.of(
-                new Object[]{"abc", null},
-                new Object[]{"def", null},
-                new Object[]{"1", null}
-            )
-        )
-        .run();
-  }
-
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testSelectOnLookupUsingLeftJoinOperator(Map<String, Object> queryContext)

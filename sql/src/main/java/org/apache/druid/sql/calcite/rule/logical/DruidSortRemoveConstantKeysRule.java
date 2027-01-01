@@ -27,12 +27,15 @@ import org.apache.calcite.rel.RelCollations;
 import org.apache.calcite.rel.RelFieldCollation;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.core.Aggregate;
+import org.apache.calcite.rel.core.Correlate;
 import org.apache.calcite.rel.core.Filter;
 import org.apache.calcite.rel.core.Project;
 import org.apache.calcite.rel.core.SetOp;
 import org.apache.calcite.rel.core.Sort;
 import org.apache.calcite.rel.core.TableScan;
 import org.apache.calcite.rel.core.Values;
+import org.apache.calcite.rel.metadata.JaninoRelMetadataProvider;
+import org.apache.calcite.rel.metadata.RelMetadataQuery;
 import org.apache.calcite.rel.rules.SortRemoveConstantKeysRule;
 import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.rex.RexNode;
@@ -62,7 +65,8 @@ public class DruidSortRemoveConstantKeysRule extends SortRemoveConstantKeysRule
   {
     final Sort sort = call.rel(0);
     final List<RelFieldCollation> keys = sort.getCollation().getFieldCollations();
-    final List<RelFieldCollation> neededKeys = removeConstantKeys(sort.getInput(), keys);
+    // The planner caches its metadata. It doesn't know Unnest, but most of the time, the plan still has Calcite's Correlate instead.
+    final List<RelFieldCollation> neededKeys = removeConstantKeys(sort.getInput(), keys, call.getMetadataQuery());
     if (neededKeys.size() == keys.size()) {
       return;
     }
@@ -76,32 +80,24 @@ public class DruidSortRemoveConstantKeysRule extends SortRemoveConstantKeysRule
 
   /**
    * Returns the given sort keys without those that surely have the same value in all rows.
+   * This also works above an {@link Unnest}.
    */
   static List<RelFieldCollation> removeConstantKeys(final RelNode rel, final List<RelFieldCollation> keys)
   {
-    return keys.stream()
-               .filter(key -> !isConstant(rel, key.getFieldIndex()) || !isSingleValued(rel, key.getFieldIndex()))
-               .toList();
+    return removeConstantKeys(rel, keys, new UnnestMetadataQuery());
   }
 
-  /**
-   * Whether the planner knows that a column has the same value in all rows.
-   */
-  private static boolean isConstant(final RelNode rel, final int column)
+  private static List<RelFieldCollation> removeConstantKeys(
+      final RelNode rel,
+      final List<RelFieldCollation> keys,
+      final RelMetadataQuery metadataQuery
+  )
   {
-    final RelOptPredicateList predicates = rel.getCluster().getMetadataQuery().getPulledUpPredicates(rel);
-    if (predicates.constantMap.containsKey(RexInputRef.of(column, rel.getRowType()))) {
-      return true;
-    }
-    // Calcite doesn't know Druid's own node for UNNEST, so it doesn't find the constants below it.
-    return switch (rel.stripped()) {
-      case Unnest unnest -> column < unnest.getInput().getRowType().getFieldCount() && isConstant(unnest.getInput(), column);
-      case Project project -> project.getProjects().get(column) instanceof RexInputRef inputRef
-                             && isConstant(project.getInput(), inputRef.getIndex());
-      case Filter filter -> isConstant(filter.getInput(), column);
-      case Sort sort -> isConstant(sort.getInput(), column);
-      default -> false;
-    };
+    final RelOptPredicateList predicates = metadataQuery.getPulledUpPredicates(rel);
+    return keys.stream()
+               .filter(key -> !predicates.constantMap.containsKey(RexInputRef.of(key.getFieldIndex(), rel.getRowType()))
+                              || !isSingleValued(rel, key.getFieldIndex()))
+               .toList();
   }
 
   /**
@@ -135,5 +131,25 @@ public class DruidSortRemoveConstantKeysRule extends SortRemoveConstantKeysRule
       }
       default -> false;
     };
+  }
+
+  /**
+   * Finds the constants below an {@link Unnest}, too. Calcite only finds them below the {@link Correlate} that it replaces.
+   * If this rule has removed a constant sort key, {@link DruidLogicalConventionProgram} must find the constant again in the final plan.
+   * Otherwise, it can't tell that the rows are still in the right order.
+   */
+  private static class UnnestMetadataQuery extends RelMetadataQuery
+  {
+    private UnnestMetadataQuery()
+    {
+      super(JaninoRelMetadataProvider.DEFAULT);
+    }
+
+    @Override
+    public RelOptPredicateList getPulledUpPredicates(final RelNode rel)
+    {
+      // The columns of the input come first, and keep their values.
+      return rel instanceof Unnest unnest ? getPulledUpPredicates(unnest.getInput()) : super.getPulledUpPredicates(rel);
+    }
   }
 }

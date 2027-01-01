@@ -335,7 +335,7 @@ public class CalciteRulesManager
       baseRules.remove(CoreRules.SORT_REMOVE_CONSTANT_KEYS);
     } else {
       Collections.replaceAll(baseRules, CoreRules.SORT_REMOVE_CONSTANT_KEYS, DruidSortRemoveConstantKeysRule.INSTANCE);
-      // If one side of an outer join is empty, its columns become constants, and sorts above the join may use them.
+      // If an UNNEST in a LEFT JOIN never has a match, these rules replace its column by NULL. Native queries can't sort a table by this constant.
       pruneEmptyRules.add(DruidSortRemoveConstantKeysRule.INSTANCE);
     }
     builder.addRuleCollection(baseRules);
