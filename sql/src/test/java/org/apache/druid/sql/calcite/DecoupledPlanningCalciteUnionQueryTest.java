@@ -683,6 +683,43 @@ public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTes
   }
 
   /**
+   * In the native query, TO_JSON_STRING doesn't have the type STRING, so the two inputs have different types.
+   */
+  @Test
+  public void testOrderByOverUnionAllWithToJsonString()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  a,
+                  b
+                FROM (
+                  SELECT
+                    dim2 AS a,
+                    MAX(dim1) AS b
+                  FROM foo
+                  WHERE dim2 <> ''
+                  GROUP BY dim2
+                  UNION ALL
+                  SELECT
+                    'b',
+                    TO_JSON_STRING(JSON_OBJECT(KEY 'n' VALUE COUNT(*)))
+                  FROM foo
+                )
+                ORDER BY a"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"a", "1"},
+                new Object[]{"abc", "def"},
+                new Object[]{"b", "{\"n\":6}"}
+            )
+        )
+        .run();
+  }
+
+  /**
    * The first input uses the same column twice, the second one doesn't.
    */
   @Test
