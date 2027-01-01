@@ -32,6 +32,8 @@ import org.apache.druid.testing.InitializedNullHandlingTest;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.util.Comparator;
+
 public class VarianceAggregatorFactoryTest extends InitializedNullHandlingTest
 {
   @Test
@@ -83,6 +85,25 @@ public class VarianceAggregatorFactoryTest extends InitializedNullHandlingTest
   {
     VarianceAggregatorFactory target = new VarianceAggregatorFactory("test", "test", null, null);
     Assertions.assertNull(target.finalizeComputation(null));
+  }
+
+  @Test
+  public void testComparator()
+  {
+    final Comparator<VarianceAggregatorCollector> comparator =
+        new VarianceAggregatorFactory("test", "test", "population", null).getComparator();
+    final VarianceAggregatorCollector noRows = new VarianceAggregatorCollector();
+    final VarianceAggregatorCollector fourRows = new VarianceAggregatorCollector().add(4).add(6).add(8).add(10);
+    final VarianceAggregatorCollector twoRows = new VarianceAggregatorCollector().add(1).add(6);
+
+    Assertions.assertTrue(comparator.compare(null, fourRows) < 0);
+    Assertions.assertEquals(0, comparator.compare(null, noRows));
+    Assertions.assertTrue(comparator.compare(noRows, fourRows) < 0);
+    Assertions.assertTrue(comparator.compare(fourRows, twoRows) < 0);
+    Assertions.assertEquals(
+        0,
+        comparator.compare(new VarianceAggregatorCollector().add(1), new VarianceAggregatorCollector().add(2))
+    );
   }
 
   @Test
