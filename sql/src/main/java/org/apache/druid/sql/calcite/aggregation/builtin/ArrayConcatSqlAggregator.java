@@ -86,6 +86,10 @@ public class ArrayConcatSqlAggregator implements SqlAggregator
       maxSizeBytes = DruidSqlParserUtils.getNumericLiteral(RexLiteral.value(maxBytes), NAME, "maxBytes").intValue();
     }
     final DruidExpression arg = Expressions.toDruidExpression(plannerContext, inputAccessor.getInputRowSignature(), arguments.get(0));
+    if (arg == null) {
+      // can't translate argument
+      return null;
+    }
     final ExprMacroTable macroTable = plannerContext.getPlannerToolbox().exprMacroTable();
 
     final String fieldName;

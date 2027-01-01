@@ -7017,7 +7017,25 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
     );
     assertQueryIsUnplannable(
         """
+            SELECT FLOOR(ARRAY[__time, __time][1] TO DAY)
+            FROM foo""",
+        expectedError
+    );
+    assertQueryIsUnplannable(
+        """
+            SELECT CEIL(ARRAY[__time, __time][1] TO DAY)
+            FROM foo""",
+        expectedError
+    );
+    assertQueryIsUnplannable(
+        """
             SELECT MAX(ARRAY[m1, m2][1])
+            FROM foo""",
+        expectedError
+    );
+    assertQueryIsUnplannable(
+        """
+            SELECT ARRAY_CONCAT_AGG(ARRAY[ARRAY[dim1, dim2][1]])
             FROM foo""",
         expectedError
     );
