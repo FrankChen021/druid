@@ -78,7 +78,7 @@ public class CalciteWindowPartitionQueryTest extends BaseCalciteQueryTest
   }
 
   /**
-   * The last window has the same partitions as the one before, so it can use its order.
+   * The window of {@code rn} needs the same order as the one of {@code c2}, but larger partitions.
    */
   @Test
   public void testMoreAndThenFewerPartitionColumns()

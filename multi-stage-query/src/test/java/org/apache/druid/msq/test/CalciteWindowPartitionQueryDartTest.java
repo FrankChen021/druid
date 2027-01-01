@@ -20,10 +20,13 @@
 package org.apache.druid.msq.test;
 
 import com.google.common.collect.ImmutableList;
+import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.QueryContexts.PlannerStrategy;
+import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.sql.calcite.CalciteWindowPartitionQueryTest;
 import org.apache.druid.sql.calcite.QueryTestBuilder;
 import org.apache.druid.sql.calcite.SqlTestFrameworkConfig;
+import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
@@ -39,6 +42,32 @@ public class CalciteWindowPartitionQueryDartTest extends CalciteWindowPartitionQ
     return new QueryTestBuilder(new CalciteTestConfig(true))
         .skipVectorize(true)
         .verifyNativeQueries(xs -> false);
+  }
+
+  /**
+   * Both windows need the same order. With several partitions per worker, the shuffle before the second window loses it,
+   * so that window has to sort its rows again.
+   */
+  @Test
+  public void testOrderOfLaterWindowWithSeveralPartitionsPerWorker()
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.TARGET_PARTITIONS_PER_WORKER, 4))
+        .sql(
+            """
+                SELECT
+                  MAX(row_count) AS rows_of_largest_channel,
+                  COUNT(*) FILTER (WHERE previous_time > __time) AS rows_in_wrong_order
+                FROM (
+                  SELECT
+                    __time,
+                    COUNT(*) OVER (PARTITION BY channel ORDER BY isRobot, __time) AS row_count,
+                    LAG(__time) OVER (PARTITION BY channel, isRobot ORDER BY __time) AS previous_time
+                  FROM wikipedia
+                )"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{11549L, 0L}))
+        .run();
   }
 
   /**
