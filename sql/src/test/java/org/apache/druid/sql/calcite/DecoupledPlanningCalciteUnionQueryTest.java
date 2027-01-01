@@ -444,14 +444,54 @@ public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTes
   }
 
   /**
-   * The Broker could sort the rows of the join itself, because it joins a subquery.
-   * But with a sort, the second input would be a TopN query.
-   * This returns a timestamp as its first column, and the union would take it for {@code dim1}.
+   * The same with a left join on top. Here, the rows without a match have no time, so they come first.
+   * They would be missing if the data servers had to sort the rows of the joins by time.
+   */
+  @Test
+  public void testUnionAllLeftJoinAboveRightJoinSortedByTime()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  foo.__time AS t,
+                  l.k
+                FROM foo
+                RIGHT JOIN lookup.lookyloo l ON foo.dim2 = l.k
+                LEFT JOIN (
+                  SELECT dim1
+                  FROM numfoo
+                  GROUP BY dim1
+                ) sub ON l.k = sub.dim1
+                UNION ALL
+                SELECT
+                  MAX(__time),
+                  dim2
+                FROM foo
+                GROUP BY dim2
+                ORDER BY t
+                LIMIT 3"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, "6"},
+                new Object[]{null, "nosuchkey"},
+                new Object[]{timestamp("2000-01-01"), "a"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The Broker sorts the rows of the join itself, because it joins a subquery. So the limit reaches both inputs.
+   * The second one is a TopN query then.
+   * This returns a timestamp as its first column, which the union must not take for {@code dim1}.
    */
   @Test
   public void testUnionAllJoinWithSubqueryAndGroupBySortedByOtherColumn()
   {
     testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 7))
         .sql(
             """
                 SELECT sub.dim1, foo.m1
@@ -513,6 +553,40 @@ public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTes
   }
 
   /**
+   * The data servers can only sort {@code foo} by time.
+   * So the sort may only reach it if the planner removes {@code dim2} there, because the filter leaves only one value.
+   */
+  @Test
+  public void testUnionAllTableAndGroupBySortedByFilteredColumn()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  dim2,
+                  m1
+                FROM foo
+                WHERE dim2 = 'a'
+                UNION ALL
+                SELECT
+                  dim2,
+                  MAX(m1)
+                FROM numfoo
+                GROUP BY dim2
+                ORDER BY dim2 DESC
+                LIMIT 3"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"abc", 5.0f},
+                new Object[]{"a", 1.0f},
+                new Object[]{"a", 4.0f}
+            )
+        )
+        .run();
+  }
+
+  /**
    * The data servers can't sort the rows of both tables by {@code source}. But each table has only one value there,
    * so they only have to apply the limit to each table, and the Broker sorts the rows that are left.
    */
@@ -539,6 +613,85 @@ public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTes
             ImmutableList.of(
                 new Object[]{"a", ""},
                 new Object[]{"a", "10.1"},
+                new Object[]{"a", "2"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The same with a third input, which isn't a table. The planner sees a union of the first two inputs,
+   * and another union on top, so the limit has to go through both of them.
+   */
+  @Test
+  public void testUnionAllTablesAndValuesSortedByConstantsOfInputs()
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 8))
+        .sql(
+            """
+                SELECT
+                  'a' AS source,
+                  dim1
+                FROM foo
+                UNION ALL
+                SELECT
+                  'b' AS source,
+                  dim2
+                FROM numfoo
+                UNION ALL
+                SELECT
+                  'c' AS source,
+                  val
+                FROM (VALUES ('x'), ('y'), ('z')) AS t (val)
+                ORDER BY source
+                LIMIT 2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"a", ""},
+                new Object[]{"a", "10.1"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The filter stays above the union of the two tables, so a sort can't reach them.
+   * The Broker has to sort all rows, because the data servers can't sort a union of tables by {@code source}.
+   */
+  @Test
+  public void testUnionAllLookupAndFilteredUnionOfTablesSortedByConstantsOfInputs()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  'c' AS source,
+                  k AS dim1
+                FROM lookup.lookyloo
+                UNION ALL
+                SELECT
+                  source,
+                  dim1
+                FROM (
+                  SELECT
+                    'a' AS source,
+                    dim1
+                  FROM foo
+                  UNION ALL
+                  SELECT
+                    'b' AS source,
+                    dim2
+                  FROM numfoo
+                )
+                WHERE dim1 <> '10.1'
+                ORDER BY source
+                LIMIT 2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"a", ""},
                 new Object[]{"a", "2"}
             )
         )

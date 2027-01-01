@@ -96,7 +96,7 @@ public class DruidSortTransposeRules
         return true;
       }
       if (!readsTables(union)) {
-        return union.getInputs().stream().allMatch(input -> canSort(input, sort.getCollation()));
+        return union.getInputs().stream().allMatch(input -> canSortInside(input, sort.getCollation()));
       }
       // MSQ can sort the rows of all tables together by any column, and the data servers can sort them by time.
       // In other cases, the query can only work with a sort for each table:
@@ -139,17 +139,16 @@ public class DruidSortTransposeRules
       // The right input of a join is a subquery in any case, unless it's a lookup.
       if (!isLeftJoin) {
         final int leftFieldCount = join.getLeft().getRowType().getFieldCount();
-        return canSort(input, RelCollations.shift(sort.getCollation(), -leftFieldCount)) || joinsSubquery(input);
+        return canSortInside(input, RelCollations.shift(sort.getCollation(), -leftFieldCount));
       }
       if (isSubquery(input)) {
         return true;
       }
       final RelCollation collation = sort.getCollation();
       // Filters and expressions also make the left table a subquery, so a limit has to reach it.
-      // A sort can only reach it if the table is joined with another subquery. But it must not be a sort by time:
-      // the data servers would run it, and then the Broker can't sort the joined rows by time again.
+      // But a sort by time must not: the data servers would run it, and then the Broker can't sort the joined rows by time again.
       if (hasFilterOrExpression(input)) {
-        return collation.getKeys().isEmpty() || (joinsSubquery(input) && !canSort(input, collation));
+        return collation.getKeys().isEmpty() || (canSortInside(input, collation) && !canSort(input, collation));
       }
       // The data servers read the left input directly. But if it's a union, they may only be able to sort each of its tables.
       return !canSort(input, collation) && canSortEachTable(input, collation);
@@ -179,6 +178,18 @@ public class DruidSortTransposeRules
   }
 
   /**
+   * Whether the input still works as a query of its own, if this query has to sort its rows.
+   * The Broker can sort subqueries, and joins with subqueries, by any column. The data servers can sort each table by time.
+   * The planner removes other sort columns if they have only one value.
+   */
+  private static boolean canSortInside(final RelNode input, final RelCollation collation)
+  {
+    return isSubquery(input)
+           || joinsSubquery(input)
+           || collation.getKeys().stream().allMatch(column -> isConstant(input, column) || isTimeColumn(input, column, true));
+  }
+
+  /**
    * Whether the data servers can sort the rows of each table that the input reads.
    * If it reads a union, a table may also have only one value in a sort column,
    * like {@code source} in {@code SELECT 'a' AS source, x FROM t1 UNION ALL SELECT 'b', x FROM t2}.
@@ -197,7 +208,8 @@ public class DruidSortTransposeRules
   {
     return switch (input.stripped()) {
       case TableScan scan -> ColumnHolder.TIME_COLUMN_NAME.equals(scan.getRowType().getFieldNames().get(column));
-      case Filter filter -> isTimeColumn(filter.getInput(), column, orConstant);
+      // A sort can't go below a filter, so it doesn't reach the tables of a union there.
+      case Filter filter -> isTimeColumn(filter.getInput(), column, false);
       case Project project -> project.getProjects().get(column) instanceof RexInputRef inputRef
                               && isTimeColumn(project.getInput(), inputRef.getIndex(), orConstant);
       case Union union -> union.getInputs().stream().allMatch(
@@ -249,12 +261,17 @@ public class DruidSortTransposeRules
    */
   private static boolean joinsSubquery(final RelNode input)
   {
-    return switch (input.stripped()) {
-      // Numbers of the left input are missing in rows without a match, and the Broker can't sort such rows.
-      case Join join when join.getJoinType().generatesNullsOnLeft() -> false;
-      case Join join when !isGlobal(join.getRight()) -> true;
-      case RelNode node -> !node.getInputs().isEmpty() && joinsSubquery(node.getInput(0));
-    };
+    boolean joinsSubquery = false;
+    for (RelNode node = input.stripped(); !node.getInputs().isEmpty(); node = node.getInput(0).stripped()) {
+      if (node instanceof Join join) {
+        // Numbers of the left input are missing in rows without a match, and the Broker can't sort such rows.
+        if (join.getJoinType().generatesNullsOnLeft()) {
+          return false;
+        }
+        joinsSubquery |= !isGlobal(join.getRight());
+      }
+    }
+    return joinsSubquery;
   }
 
   /**

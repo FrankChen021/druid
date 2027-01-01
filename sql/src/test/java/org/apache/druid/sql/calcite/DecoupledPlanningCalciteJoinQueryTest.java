@@ -463,6 +463,42 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
   }
 
   /**
+   * The join condition uses {@code source}, so the union is a subquery with this column.
+   * Without a limit for each table, it has 12 rows.
+   */
+  @Test
+  public void testLimitOfLeftUnionWithConstantInCondition()
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 6))
+        .sql(
+            """
+                SELECT sub.source, l.v, sub.dim1
+                FROM (
+                  SELECT
+                    'a' AS source,
+                    dim1
+                  FROM foo
+                  UNION ALL
+                  SELECT
+                    'b' AS source,
+                    dim1
+                  FROM numfoo
+                ) sub
+                LEFT JOIN lookup.lookyloo l ON sub.source = l.k
+                ORDER BY sub.source
+                LIMIT 2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"a", "xa", ""},
+                new Object[]{"a", "xa", "10.1"}
+            )
+        )
+        .run();
+  }
+
+  /**
    * The join condition uses {@code source}, so the union is a subquery with this column, and the Broker sorts its rows.
    * All rows of the second table come first.
    */
