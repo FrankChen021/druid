@@ -174,7 +174,7 @@ public class DruidQueryGenerator
   {
     DruidLogicalNode node = stack.getNode();
     if (node instanceof SourceDescProducer) {
-      return vertexFactory.createVertex(stack, PartialDruidQuery.create(node), newInputs);
+      return vertexFactory.createVertex(stack, PartialDruidQuery.create(node), newInputs, false);
     }
     if (newInputs.size() == 1) {
       Vertex inputVertex = newInputs.get(0);
@@ -185,7 +185,8 @@ public class DruidQueryGenerator
       inputVertex = vertexFactory.createVertex(
           stack,
           PartialDruidQuery.createOuterQuery(((PDQVertex) inputVertex).partialDruidQuery, vertexFactory.plannerContext),
-          ImmutableList.of(inputVertex)
+          ImmutableList.of(inputVertex),
+          true
       );
       newVertex = inputVertex.extendWith(stack);
       if (newVertex.isPresent()) {
@@ -235,28 +236,49 @@ public class DruidQueryGenerator
   private static class VertexTweaks
   {
     public final JoinPosition joinType;
+    private final boolean windowInput;
 
-    public VertexTweaks(JoinPosition joinType)
+    public VertexTweaks(JoinPosition joinType, boolean windowInput)
     {
       this.joinType = joinType;
+      this.windowInput = windowInput;
     }
 
     static VertexTweaks analyze(DruidNodeStack stack)
     {
-      return new VertexTweaks(JoinPosition.analyze(stack));
+      return new VertexTweaks(
+          JoinPosition.analyze(stack),
+          stack.size() >= 2 && stack.parentNode() instanceof Window
+      );
     }
 
     boolean forceSubQuery(SourceDesc sourceDesc)
     {
+      if (windowInput) {
+        return !canReadWithWindow(sourceDesc);
+      }
       if (sourceDesc.dataSource.isGlobal()) {
         return false;
       }
       return joinType == JoinPosition.RIGHT;
     }
 
+    /**
+     * Whether a window can read this source directly.
+     * It only runs on the rows of a query, so any other source needs a scan query below the window.
+     */
+    static boolean canReadWithWindow(SourceDesc sourceDesc)
+    {
+      return sourceDesc.dataSource instanceof QueryDataSource;
+    }
+
+    /**
+     * Whether the source may contain the filter of its rows.
+     * A window can't read such a source, see {@link #canReadWithWindow}.
+     */
     boolean filteredDatasourceAllowed()
     {
-      return joinType == JoinPosition.NONE;
+      return joinType == JoinPosition.NONE && !windowInput;
     }
 
     boolean finalizeSubQuery()
@@ -300,23 +322,39 @@ public class DruidQueryGenerator
       this.rexBuilder = rexBuilder;
     }
 
-    Vertex createVertex(DruidNodeStack stack, PartialDruidQuery partialDruidQuery, List<Vertex> inputs)
+    Vertex createVertex(
+        DruidNodeStack stack,
+        PartialDruidQuery partialDruidQuery,
+        List<Vertex> inputs,
+        boolean outerQuery
+    )
     {
       VertexTweaks tweaks = VertexTweaks.analyze(stack);
-      return new PDQVertex(partialDruidQuery, inputs, tweaks);
+      return new PDQVertex(partialDruidQuery, inputs, outerQuery, tweaks);
     }
 
     public class PDQVertex implements Vertex
     {
       final PartialDruidQuery partialDruidQuery;
       final List<Vertex> inputs;
+      /**
+       * Whether this vertex reads the rows of its only input.
+       * Its scan is a copy of the last node of that input, so it must not create a source from the scan.
+       */
+      final boolean outerQuery;
       final VertexTweaks tweaks;
       private SourceDesc source;
 
-      public PDQVertex(PartialDruidQuery partialDruidQuery, List<Vertex> inputs, VertexTweaks tweaks)
+      public PDQVertex(
+          PartialDruidQuery partialDruidQuery,
+          List<Vertex> inputs,
+          boolean outerQuery,
+          VertexTweaks tweaks
+      )
       {
         this.partialDruidQuery = partialDruidQuery;
         this.inputs = inputs;
+        this.outerQuery = outerQuery;
         this.tweaks = tweaks;
       }
 
@@ -349,7 +387,7 @@ public class DruidQueryGenerator
       {
         final RelNode scan = partialDruidQuery.getScan();
         final List<SourceDesc> sourceDescs = new ArrayList<>();
-        if (scan instanceof DruidUnion) {
+        if (scan instanceof DruidUnion && !outerQuery) {
           final List<SourceDesc> arms = unwrapUnionArms();
           if (arms != null) {
             return DruidRels.makeUnionSourceDesc(arms, scan.getRowType());
@@ -368,7 +406,7 @@ public class DruidQueryGenerator
             }
           }
         }
-        if (scan instanceof SourceDescProducer) {
+        if (scan instanceof SourceDescProducer && !outerQuery) {
           SourceDescProducer inp = (SourceDescProducer) scan;
           return inp.getSourceDesc(plannerContext, sourceDescs);
         }
@@ -414,7 +452,7 @@ public class DruidQueryGenerator
           return Optional.empty();
 
         }
-        return Optional.of(createVertex(stack, newPartialQuery.get(), inputs));
+        return Optional.of(createVertex(stack, newPartialQuery.get(), inputs, outerQuery));
       }
 
       /**
@@ -451,11 +489,12 @@ public class DruidQueryGenerator
           PartialDruidQuery newPartialQuery = partialDruidQuery.withSortProject((Project) parentNode);
           return Optional.of(newPartialQuery);
         }
-        if (accepts(stack, Stage.WINDOW, Window.class)) {
+        if (accepts(stack, Stage.WINDOW, Window.class) && VertexTweaks.canReadWithWindow(getSource())) {
           PartialDruidQuery newPartialQuery = partialDruidQuery.withWindow((Window) parentNode);
           return Optional.of(newPartialQuery);
         }
-        if (accepts(stack, Stage.WINDOW_PROJECT, Project.class)) {
+        // This projection can only select columns. Expressions need an outer query.
+        if (accepts(stack, Stage.WINDOW_PROJECT, Project.class) && ((Project) parentNode).isMapping()) {
           PartialDruidQuery newPartialQuery = partialDruidQuery.withWindowProject((Project) parentNode);
           return Optional.of(newPartialQuery);
         }
