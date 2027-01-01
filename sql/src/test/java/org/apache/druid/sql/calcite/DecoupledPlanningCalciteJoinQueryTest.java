@@ -521,6 +521,33 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
   }
 
   /**
+   * There are two rows with 'A', so this query exceeds the limit if a subquery filters foo below the join, or the joined rows above it.
+   */
+  @Test
+  public void testUnnestOverLeftJoinWithFilteredTable()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT f.dim1, l.v, u.x
+                FROM foo f
+                LEFT JOIN lookup.lookyloo l ON f.dim2 = l.k
+                CROSS JOIN UNNEST(ARRAY[f.dim1, l.v]) AS u(x)
+                WHERE UPPER(f.dim2) = 'A'"""
+        )
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 1))
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", "xa", ""},
+                new Object[]{"", "xa", "xa"},
+                new Object[]{"1", "xa", "1"},
+                new Object[]{"1", "xa", "xa"}
+            )
+        )
+        .run();
+  }
+
+  /**
    * If the UNNEST reads the INNER join without a subquery, the join drops the columns of numfoo, because the query itself doesn't read them.
    */
   @Test
