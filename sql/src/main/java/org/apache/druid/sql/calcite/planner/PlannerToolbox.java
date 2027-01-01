@@ -26,8 +26,11 @@ import org.apache.druid.query.policy.PolicyEnforcer;
 import org.apache.druid.segment.join.JoinableFactoryWrapper;
 import org.apache.druid.server.security.AuthConfig;
 import org.apache.druid.server.security.AuthorizerMapper;
+import org.apache.druid.server.system.query.SystemTableFetchPlanner;
 import org.apache.druid.sql.calcite.schema.DruidSchemaCatalogProvider;
 import org.apache.druid.sql.hook.DruidHookDispatcher;
+
+import java.util.Map;
 
 public class PlannerToolbox
 {
@@ -45,9 +48,11 @@ public class PlannerToolbox
   protected final AuthConfig authConfig;
   protected final PolicyEnforcer policyEnforcer;
   protected final DruidHookDispatcher hookDispatcher;
+  protected final SystemTableFetchPlanner systemTableFetchPlanner;
 
   /**
-   * Convenience for callers that never execute catalog DDL, such as tests and benchmarks.
+   * Convenience for callers that never execute catalog DDL or explain queries on system tables, such as tests
+   * and benchmarks.
    */
   public PlannerToolbox(
       final DruidOperatorTable operatorTable,
@@ -79,7 +84,8 @@ public class PlannerToolbox
         authorizerMapper,
         authConfig,
         policyEnforcer,
-        hookDispatcher
+        hookDispatcher,
+        new SystemTableFetchPlanner(Map.of())
     );
   }
 
@@ -97,7 +103,8 @@ public class PlannerToolbox
       final AuthorizerMapper authorizerMapper,
       final AuthConfig authConfig,
       final PolicyEnforcer policyEnforcer,
-      final DruidHookDispatcher hookDispatcher
+      final DruidHookDispatcher hookDispatcher,
+      final SystemTableFetchPlanner systemTableFetchPlanner
   )
   {
     this.operatorTable = operatorTable;
@@ -114,6 +121,7 @@ public class PlannerToolbox
     this.authConfig = authConfig;
     this.policyEnforcer = policyEnforcer;
     this.hookDispatcher = hookDispatcher;
+    this.systemTableFetchPlanner = systemTableFetchPlanner;
   }
 
   public DruidOperatorTable operatorTable()
@@ -169,5 +177,10 @@ public class PlannerToolbox
   public DruidHookDispatcher getHookDispatcher()
   {
     return hookDispatcher;
+  }
+
+  public SystemTableFetchPlanner systemTableFetchPlanner()
+  {
+    return systemTableFetchPlanner;
   }
 }

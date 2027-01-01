@@ -188,6 +188,26 @@ until all services have been upgraded. After the upgrade, you can enable it by q
 `druid.query.default.context.useDruidEngineForSystemTables=true` on Brokers as the cluster-wide default. For more
 information, see [SQL query context](sql-query-context.md).
 
+The Broker fetches the rows of most of these tables from other services before it runs the query.
+To see what it fetches, use [`EXPLAIN PLAN FOR`](sql-translation.md#interpreting-explain-plan-output).
+The plan shows each fetch as a Scan subquery on a `systemTable` datasource, in the place of the table:
+
+```json
+"dataSource": {
+  "type": "query",
+  "query": {
+    "queryType": "scan",
+    "dataSource": {"type": "systemTable", "table": "server_properties"},
+    "filter": {"type": "equals", "column": "property", "matchValueType": "STRING", "matchValue": "druid.host"},
+    "columns": ["service_name", "property"],
+    ...
+  }
+}
+```
+
+The Broker sends this Scan to each service, and runs the rest of the plan itself.
+If the Scan has no `filter`, each service returns all its rows, and the Broker applies the filters of the query.
+
 ### SEGMENTS table
 
 Segments table provides details on all Druid segments, whether they are published yet or not.

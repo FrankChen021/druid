@@ -1140,24 +1140,24 @@ public class SystemTableQueryClientTest
   {
     final DimFilter pushable = new SelectorDimFilter("supervisor_id", "supervisor-a", null);
 
-    Assertions.assertTrue(SystemTableQueryClient.canPushToNode(pushable));
-    Assertions.assertTrue(SystemTableQueryClient.canPushToNode(
+    Assertions.assertTrue(SystemTableFetchPlanner.canPushToNode(pushable));
+    Assertions.assertTrue(SystemTableFetchPlanner.canPushToNode(
         new InDimFilter("supervisor_id", Set.of("supervisor-a", "supervisor-b"))
     ));
-    Assertions.assertTrue(SystemTableQueryClient.canPushToNode(
+    Assertions.assertTrue(SystemTableFetchPlanner.canPushToNode(
         new EqualityFilter("datasource", ColumnType.STRING, "wikipedia", null)
     ));
-    Assertions.assertTrue(SystemTableQueryClient.canPushToNode(
+    Assertions.assertTrue(SystemTableFetchPlanner.canPushToNode(
         new LikeDimFilter("supervisor_id", "supervisor-%", null, null)
     ));
-    Assertions.assertTrue(SystemTableQueryClient.canPushToNode(bound(null)));
-    Assertions.assertTrue(SystemTableQueryClient.canPushToNode(
+    Assertions.assertTrue(SystemTableFetchPlanner.canPushToNode(bound(null)));
+    Assertions.assertTrue(SystemTableFetchPlanner.canPushToNode(
         new TypedInFilter("supervisor_id", ColumnType.STRING, List.of("supervisor-a", "supervisor-b"), null, null)
     ));
-    Assertions.assertTrue(SystemTableQueryClient.canPushToNode(
+    Assertions.assertTrue(SystemTableFetchPlanner.canPushToNode(
         new RangeFilter("supervisor_id", ColumnType.STRING, "supervisor-a", "supervisor-c", null, null, null)
     ));
-    Assertions.assertTrue(SystemTableQueryClient.canPushToNode(new NullFilter("supervisor_id", null)));
+    Assertions.assertTrue(SystemTableFetchPlanner.canPushToNode(new NullFilter("supervisor_id", null)));
   }
 
   /**
@@ -1169,14 +1169,14 @@ public class SystemTableQueryClientTest
   {
     final DimFilter notPushable = new ExpressionDimFilter("strlen(spec) > 10", ExprMacroTable.nil());
 
-    Assertions.assertFalse(SystemTableQueryClient.canPushToNode(notPushable));
-    Assertions.assertFalse(SystemTableQueryClient.canPushToNode(
+    Assertions.assertFalse(SystemTableFetchPlanner.canPushToNode(notPushable));
+    Assertions.assertFalse(SystemTableFetchPlanner.canPushToNode(
         new SelectorDimFilter("supervisor_id", "SUPERVISOR-A", new UpperExtractionFn(null))
     ));
-    Assertions.assertFalse(SystemTableQueryClient.canPushToNode(
+    Assertions.assertFalse(SystemTableFetchPlanner.canPushToNode(
         new LikeDimFilter("supervisor_id", "SUPERVISOR-%", null, new UpperExtractionFn(null))
     ));
-    Assertions.assertFalse(SystemTableQueryClient.canPushToNode(bound(new UpperExtractionFn(null))));
+    Assertions.assertFalse(SystemTableFetchPlanner.canPushToNode(bound(new UpperExtractionFn(null))));
   }
 
   /**
@@ -1189,15 +1189,15 @@ public class SystemTableQueryClientTest
     final DimFilter pushable = new SelectorDimFilter("supervisor_id", "supervisor-a", null);
     final DimFilter notPushable = new ExpressionDimFilter("strlen(spec) > 10", ExprMacroTable.nil());
 
-    Assertions.assertTrue(SystemTableQueryClient.canPushToNode(
+    Assertions.assertTrue(SystemTableFetchPlanner.canPushToNode(
         new AndDimFilter(new OrDimFilter(pushable, bound(null)), new NotDimFilter(pushable))
     ));
 
-    Assertions.assertFalse(SystemTableQueryClient.canPushToNode(new NotDimFilter(notPushable)));
-    Assertions.assertFalse(SystemTableQueryClient.canPushToNode(new OrDimFilter(pushable, notPushable)));
-    Assertions.assertFalse(SystemTableQueryClient.canPushToNode(new AndDimFilter(pushable, notPushable)));
+    Assertions.assertFalse(SystemTableFetchPlanner.canPushToNode(new NotDimFilter(notPushable)));
+    Assertions.assertFalse(SystemTableFetchPlanner.canPushToNode(new OrDimFilter(pushable, notPushable)));
+    Assertions.assertFalse(SystemTableFetchPlanner.canPushToNode(new AndDimFilter(pushable, notPushable)));
     // The filter that can't be pushed is nested two levels deep.
-    Assertions.assertFalse(SystemTableQueryClient.canPushToNode(
+    Assertions.assertFalse(SystemTableFetchPlanner.canPushToNode(
         new AndDimFilter(pushable, new OrDimFilter(pushable, new NotDimFilter(notPushable)))
     ));
   }
