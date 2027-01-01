@@ -15793,16 +15793,21 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
                 SELECT CHAR_LENGTH(dim1Values), COUNT(*)
                 FROM (
                   SELECT
-                    cnt,
+                    dim2,
                     STRING_AGG(DISTINCT dim1, ',') AS dim1Values
                   FROM foo
-                  GROUP BY cnt
+                  GROUP BY dim2
                   ORDER BY dim1Values DESC
-                  LIMIT 3
+                  LIMIT 2
                 )
                 GROUP BY CHAR_LENGTH(dim1Values)"""
         )
-        .expectedResults(ImmutableList.of(new Object[]{17, 1L}))
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{1, 1L},
+                new Object[]{3, 1L}
+            )
+        )
         .run();
   }
 
