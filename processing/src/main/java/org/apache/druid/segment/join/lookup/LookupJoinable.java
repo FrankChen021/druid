@@ -36,9 +36,9 @@ import org.apache.druid.segment.join.Joinable;
 import javax.annotation.Nullable;
 import java.io.Closeable;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -101,30 +101,13 @@ public class LookupJoinable implements Joinable
     if (LookupColumnSelectorFactory.KEY_COLUMN.equals(columnName) && extractor.supportsAsMap()) {
       final Set<String> keys = extractor.asMap().keySet();
 
-      final Set<String> nonMatchingValues;
-
-      if (includeNull) {
-        nonMatchingValues = Collections.emptySet();
-      } else {
-        nonMatchingValues = new HashSet<>();
-        nonMatchingValues.add(null);
-      }
-
-      // size() of Sets.difference is slow; avoid it.
-      int matchingKeys = keys.size();
-
-      for (String value : nonMatchingValues) {
-        if (keys.contains(value)) {
-          matchingKeys--;
-        }
-      }
-
-      if (matchingKeys > maxNumValues) {
+      if (keys.size() > maxNumValues) {
         return new ColumnValuesWithUniqueFlag(ImmutableSet.of(), false);
-      } else if (matchingKeys == keys.size()) {
+      } else if (includeNull) {
         return new ColumnValuesWithUniqueFlag(keys, true);
       } else {
-        return new ColumnValuesWithUniqueFlag(Sets.difference(keys, nonMatchingValues), true);
+        // Don't use keys.contains(null), which throws an exception for the ConcurrentHashMap of a Kafka lookup.
+        return new ColumnValuesWithUniqueFlag(Sets.filter(keys, Objects::nonNull), true);
       }
     } else {
       return new ColumnValuesWithUniqueFlag(ImmutableSet.of(), false);
