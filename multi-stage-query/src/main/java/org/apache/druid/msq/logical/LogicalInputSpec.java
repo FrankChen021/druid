@@ -55,6 +55,14 @@ public abstract class LogicalInputSpec
   public abstract RowSignature getRowSignature();
 
   /**
+   * Like {@link #getRowSignature()}, but with the types that the input really returns, see {@link LogicalStage#getRowSignature()}.
+   */
+  public RowSignature getRealRowSignature()
+  {
+    return getRowSignature();
+  }
+
+  /**
    * Provides the {@link SourceDesc} for this input spec.
    *
    * Supplied to make it more easily interoperable with {@link DataSource}
@@ -145,6 +153,12 @@ public abstract class LogicalInputSpec
     public RowSignature getRowSignature()
     {
       return inputStage.getLogicalRowSignature();
+    }
+
+    @Override
+    public RowSignature getRealRowSignature()
+    {
+      return inputStage.getRowSignature();
     }
   }
 }

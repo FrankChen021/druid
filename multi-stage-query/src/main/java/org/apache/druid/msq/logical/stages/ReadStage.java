@@ -71,6 +71,15 @@ public class ReadStage extends AbstractFrameProcessorStage
     super(newSignature, readStage.inputSpecs);
   }
 
+  /**
+   * Columns that this stage only passes on keep the type that the input returns them with.
+   */
+  @Override
+  public RowSignature getRowSignature()
+  {
+    return withRealTypes(signature, inputSpecs.get(0).getRealRowSignature());
+  }
+
   @Override
   public LogicalStage extendWith(DruidNodeStack stack)
   {

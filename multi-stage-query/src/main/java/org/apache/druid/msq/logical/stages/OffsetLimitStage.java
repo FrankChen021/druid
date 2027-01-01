@@ -34,7 +34,11 @@ public class OffsetLimitStage extends AbstractFrameProcessorStage
 
   public OffsetLimitStage(LogicalStage inputStage, OffsetLimit offsetLimit)
   {
-    super(inputStage.getRowSignature(), ImmutableList.of(LogicalInputSpec.of(inputStage)));
+    super(
+        // Restores the logical order of the columns, because a sort puts its key columns first.
+        withRealTypes(inputStage.getLogicalRowSignature(), inputStage.getRowSignature()),
+        ImmutableList.of(LogicalInputSpec.of(inputStage))
+    );
     this.offsetLimit = offsetLimit;
   }
 
