@@ -113,7 +113,7 @@ public class CalciteRulesManager
   private static final int HEP_DEFAULT_MATCH_LIMIT = Integer.parseInt(
       System.getProperty(HEP_DEFAULT_MATCH_LIMIT_CONFIG_STRING, "1200")
   );
-  private static final int DECOUPLED_MATCHES_PER_NODE = 100;
+  private static final int DECOUPLED_MATCHES_PER_NODE = 10;
 
   /**
    * Rules from {@link org.apache.calcite.plan.RelOptRules#BASE_RULES}, minus:
@@ -302,10 +302,14 @@ public class CalciteRulesManager
   }
 
   /**
-   * Returns how often the decoupled planner may apply rules to a query.
+   * Returns how often the decoupled planner may apply each set of rules to a query.
    * The limit is only meant to stop rules that undo each other, so it grows with the query.
    * If the optimization of a large query stopped halfway, the query could fail:
    * window functions, for example, are only supported after a rule rewrote them.
+   * <p>
+   * Normal queries need at most about two rule applications per node.
+   * The limit isn't much higher, because the planner searches the whole plan again after each rule application:
+   * rules that undo each other could keep it busy for minutes.
    */
   private static int getDecoupledMatchLimit(final RelNode rel)
   {

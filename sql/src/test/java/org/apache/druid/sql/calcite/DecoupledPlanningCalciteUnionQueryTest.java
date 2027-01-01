@@ -23,9 +23,12 @@ import com.google.common.collect.ImmutableList;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 
 public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTest
 {
@@ -76,6 +79,45 @@ public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTes
             )
         )
         .expectedResults(ImmutableList.of(new Object[]{1260L}))
+        .run();
+  }
+
+  @Test
+  @Timeout(20)
+  public void testUnionAllOfManyQueriesSortedByLabel()
+  {
+    skipVectorize();
+    final List<String> inputs = new ArrayList<>();
+    for (int i = 0; i < 100; i++) {
+      inputs.add(
+          StringUtils.format(
+              """
+                  SELECT 'source%d' AS source, dim1
+                  FROM foo
+                  WHERE m1 = 1""",
+              i
+          )
+      );
+    }
+    // Rules can undo each other if a sort key is a constant in the inputs of a union.
+    // The planner has to stop them early, because it searches the whole plan again after each rule application.
+    testBuilder()
+        .sql(
+            StringUtils.format(
+                """
+                    %s
+                    ORDER BY source
+                    LIMIT 3""",
+                String.join("\nUNION ALL\n", inputs)
+            )
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"source0", ""},
+                new Object[]{"source1", ""},
+                new Object[]{"source10", ""}
+            )
+        )
         .run();
   }
 
