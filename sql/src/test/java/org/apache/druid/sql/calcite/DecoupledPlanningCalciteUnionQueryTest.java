@@ -442,8 +442,9 @@ public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTes
   }
 
   /**
-   * The Broker could sort the rows of the join itself, because it joins a subquery. But with a sort, the second input
-   * would be a TopN query. This returns a timestamp as its first column, and the union would take it for {@code dim1}.
+   * The Broker could sort the rows of the join itself, because it joins a subquery.
+   * But with a sort, the second input would be a TopN query.
+   * This returns a timestamp as its first column, and the union would take it for {@code dim1}.
    */
   @Test
   public void testUnionAllJoinWithSubqueryAndGroupBySortedByOtherColumn()
@@ -472,6 +473,38 @@ public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTes
                 new Object[]{"abc", 6.0f},
                 new Object[]{"abc", 6.0f},
                 new Object[]{null, 5.0f}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The data servers can't sort the rows of both tables by {@code m1}. But because of the filters, each table has only one value there.
+   */
+  @Test
+  public void testUnionAllTablesSortedByFilteredColumn()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  dim1,
+                  m1
+                FROM foo
+                WHERE m1 = 5
+                UNION ALL
+                SELECT
+                  dim1,
+                  m1
+                FROM numfoo
+                WHERE m1 = 6
+                ORDER BY m1 DESC
+                LIMIT 2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"abc", 6.0f},
+                new Object[]{"def", 5.0f}
             )
         )
         .run();
