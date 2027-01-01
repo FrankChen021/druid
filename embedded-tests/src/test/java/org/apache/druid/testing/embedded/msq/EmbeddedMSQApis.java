@@ -98,7 +98,14 @@ public class EmbeddedMSQApis
    */
   public String runDartSql(PlannerStrategy plannerStrategy, String sql, Object... args)
   {
-    return runDartSql(StringUtils.format("SET plannerStrategy = '%s';\n", plannerStrategy) + sql, args);
+    final String sqlWithPlannerStrategy = StringUtils.format(
+        """
+            SET plannerStrategy = '%s';
+            %s""",
+        plannerStrategy,
+        sql
+    );
+    return runDartSql(sqlWithPlannerStrategy, args);
   }
 
   /**

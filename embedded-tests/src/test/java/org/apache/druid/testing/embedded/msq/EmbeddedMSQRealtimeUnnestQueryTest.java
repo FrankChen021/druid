@@ -136,18 +136,22 @@ public class EmbeddedMSQRealtimeUnnestQueryTest extends BaseRealtimeQueryTest
   public void test_unnest_dart(PlannerStrategy plannerStrategy)
   {
     final String sql = StringUtils.format(
-        "SELECT d3 FROM \"%s\" CROSS JOIN UNNEST(MV_TO_ARRAY(\"placementish\")) AS d3\n"
-        + "LIMIT 5",
+        """
+            SELECT d3
+            FROM "%s"
+            CROSS JOIN UNNEST(MV_TO_ARRAY("placementish")) AS d3
+            LIMIT 5""",
         dataSource
     );
     final String result = msqApis.runDartSql(plannerStrategy, sql);
 
     Assertions.assertEquals(
-        "a\n"
-        + "preferred\n"
-        + "b\n"
-        + "preferred\n"
-        + "e",
+        """
+            a
+            preferred
+            b
+            preferred
+            e""",
         result
     );
   }
