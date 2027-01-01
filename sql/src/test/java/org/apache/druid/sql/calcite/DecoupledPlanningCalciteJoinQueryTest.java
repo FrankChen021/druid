@@ -20,9 +20,20 @@
 package org.apache.druid.sql.calcite;
 
 import com.google.common.collect.ImmutableList;
+import org.apache.druid.java.util.common.granularity.Granularities;
+import org.apache.druid.query.Druids;
 import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.QueryDataSource;
+import org.apache.druid.query.aggregation.CountAggregatorFactory;
 import org.apache.druid.query.context.QueryContextParameters;
+import org.apache.druid.query.dimension.DefaultDimensionSpec;
+import org.apache.druid.query.groupby.GroupByQuery;
+import org.apache.druid.segment.column.ColumnType;
+import org.apache.druid.segment.join.JoinType;
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
+import org.apache.druid.sql.calcite.expression.DruidExpression;
+import org.apache.druid.sql.calcite.filtration.Filtration;
+import org.apache.druid.sql.calcite.util.CalciteTests;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -647,6 +658,235 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
             ImmutableList.of(
                 new Object[]{"", "xa"},
                 new Object[]{"10.1", null}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testUnusedLeftJoin()
+  {
+    // The query doesn't use the values of "b", and each of them exists only once. So the join isn't needed.
+    // It couldn't run either, because joins don't support the condition on "a" only.
+    testBuilder()
+        .sql(
+            """
+                SELECT a.m1, COUNT(*)
+                FROM foo a
+                LEFT JOIN (
+                  SELECT DISTINCT dim2
+                  FROM foo
+                ) b ON a.dim1 = b.dim2 AND a.m1 > 2
+                WHERE a.m2 < 4
+                GROUP BY a.m1
+                ORDER BY a.m1 DESC"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{3.0f, 1L},
+                new Object[]{2.0f, 1L},
+                new Object[]{1.0f, 1L}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testUnusedLeftJoinBelowSort()
+  {
+    // Without the join, this would be a sorted table, which native queries only support for __time.
+    testBuilder()
+        .sql(
+            """
+                SELECT a.dim1
+                FROM foo a
+                LEFT JOIN (
+                  SELECT DISTINCT dim1
+                  FROM numfoo
+                ) b ON a.dim1 = b.dim1
+                ORDER BY a.dim1 DESC
+                LIMIT 3"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"def"},
+                new Object[]{"abc"},
+                new Object[]{"2"}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testUnusedLeftJoinWithLargestGroups()
+  {
+    // The computed column, the HAVING and the LIMIT don't change that "b" has at most one row for each value of "dim2".
+    testBuilder()
+        .sql(
+            """
+                SELECT a.dim2, COUNT(*)
+                FROM foo a
+                LEFT JOIN (
+                  SELECT
+                    dim2,
+                    COUNT(*) + 1 AS c
+                  FROM foo
+                  GROUP BY dim2
+                  HAVING COUNT(*) > 0
+                  ORDER BY COUNT(*) DESC, dim2
+                  LIMIT 2
+                ) b ON a.dim1 = b.dim2 AND a.m1 > 2
+                GROUP BY a.dim2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, 2L},
+                new Object[]{"", 1L},
+                new Object[]{"a", 2L},
+                new Object[]{"abc", 1L}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testLeftJoinWithGroupsOfFilteredMultiValueColumn()
+  {
+    // Two rows have the value 'b' in "dim3": one with 'a' and 'b', and one with 'b' and 'c'.
+    // So the subquery returns a group for each of the three values, and two of them have one row.
+    // Each row of "a" matches these two, so the join stays.
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT COUNT(*)
+                FROM foo a
+                LEFT JOIN (
+                  SELECT
+                    dim3,
+                    COUNT(*) AS c
+                  FROM foo
+                  WHERE dim3 = 'b'
+                  GROUP BY dim3
+                ) b ON a.cnt = b.c"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{12L}))
+        .run();
+  }
+
+  @Test
+  public void testLeftJoinWithNestedGroups()
+  {
+    // The subquery returns six groups with the same value in "y". Each row of "a" matches all of them, so the join stays.
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT COUNT(*)
+                FROM foo a
+                LEFT JOIN (
+                  SELECT
+                    MAX(m1) AS x,
+                    MIN(c) AS y
+                  FROM (
+                    SELECT
+                      m1,
+                      MAX(m2) AS m2,
+                      COUNT(*) AS c
+                    FROM foo
+                    GROUP BY m1
+                  )
+                  GROUP BY m2
+                  HAVING MAX(m1) > 0
+                ) b ON a.cnt = b.y"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{36L}))
+        .run();
+  }
+
+  @Test
+  public void testUnusedRightJoinBelowOtherJoin()
+  {
+    // The query needs the join with the lookup, but not the one with "a".
+    testBuilder()
+        .sql(
+            """
+                SELECT b.m1, c.v
+                FROM (
+                  SELECT DISTINCT m1
+                  FROM foo
+                ) a
+                RIGHT JOIN foo b ON a.m1 = b.m1 AND b.m2 > 2
+                LEFT JOIN lookup.lookyloo c ON b.dim2 = c.k"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{1.0f, "xa"},
+                new Object[]{2.0f, null},
+                new Object[]{3.0f, null},
+                new Object[]{4.0f, "xa"},
+                new Object[]{5.0f, "xabc"},
+                new Object[]{6.0f, null}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testUnusedRightJoinWithString()
+  {
+    // Each value of "a" exists only once, but a row of "b" can have several values in "dim3".
+    // Such a row can match several rows of "a", so the join stays.
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT COUNT(*)
+                FROM (
+                  SELECT DISTINCT dim2
+                  FROM foo
+                ) a
+                RIGHT JOIN foo b ON a.dim2 = b.dim3"""
+        )
+        .expectedQuery(
+            Druids.newTimeseriesQueryBuilder()
+                  .dataSource(
+                      join(
+                          new QueryDataSource(
+                              GroupByQuery.builder()
+                                          .setDataSource(CalciteTests.DATASOURCE1)
+                                          .setInterval(querySegmentSpec(Filtration.eternity()))
+                                          .setGranularity(Granularities.ALL)
+                                          .setDimensions(dimensions(new DefaultDimensionSpec("dim2", "d0")))
+                                          .setContext(QUERY_CONTEXT_DEFAULT)
+                                          .build()
+                          ),
+                          new QueryDataSource(
+                              newScanQueryBuilder()
+                                  .dataSource(CalciteTests.DATASOURCE1)
+                                  .intervals(querySegmentSpec(Filtration.eternity()))
+                                  .columns("dim3")
+                                  .columnTypes(ColumnType.STRING)
+                                  .context(QUERY_CONTEXT_DEFAULT)
+                                  .build()
+                          ),
+                          "j0.",
+                          equalsCondition(
+                              DruidExpression.ofColumn(ColumnType.STRING, "d0"),
+                              DruidExpression.ofColumn(ColumnType.STRING, "j0.dim3")
+                          ),
+                          JoinType.RIGHT
+                      )
+                  )
+                  .intervals(querySegmentSpec(Filtration.eternity()))
+                  .granularity(Granularities.ALL)
+                  .aggregators(new CountAggregatorFactory("a0"))
+                  .context(QUERY_CONTEXT_DEFAULT)
+                  .build()
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{6L}
             )
         )
         .run();

@@ -261,6 +261,34 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testUnusedSortMergeJoin()
+  {
+    // The query doesn't use the values of "b", and each of them exists only once. So the join isn't needed.
+    // It couldn't run either, because sort-merge joins don't support the condition on "a" only.
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.SQL_JOIN_ALGORITHM, JoinAlgorithm.SORT_MERGE))
+        .sql(
+            """
+                SELECT a.m1, COUNT(*)
+                FROM foo a
+                LEFT JOIN (
+                  SELECT DISTINCT dim2
+                  FROM foo
+                ) b ON a.dim1 = b.dim2 AND a.m1 > 2
+                WHERE a.m2 < 4
+                GROUP BY a.m1"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{1.0f, 1L},
+                new Object[]{2.0f, 1L},
+                new Object[]{3.0f, 1L}
+            )
+        )
+        .run();
+  }
+
+  @Test
   public void testJoin()
   {
     testBuilder()
