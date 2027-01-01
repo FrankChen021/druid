@@ -25,6 +25,7 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterators;
 import nl.jqno.equalsverifier.EqualsVerifier;
 import org.apache.druid.java.util.common.StringUtils;
+import org.apache.druid.java.util.common.guava.Sequences;
 import org.apache.druid.math.expr.ExprMacroTable;
 import org.apache.druid.query.filter.DimFilters;
 import org.apache.druid.query.filter.FalseDimFilter;
@@ -33,28 +34,41 @@ import org.apache.druid.query.filter.TrueDimFilter;
 import org.apache.druid.query.planning.ExecutionVertexTest;
 import org.apache.druid.query.planning.JoinDataSourceAnalysis;
 import org.apache.druid.query.policy.NoRestrictionPolicy;
+import org.apache.druid.query.scan.ScanQuery;
+import org.apache.druid.segment.ColumnValueSelector;
+import org.apache.druid.segment.Cursor;
+import org.apache.druid.segment.CursorBuildSpec;
+import org.apache.druid.segment.CursorFactory;
+import org.apache.druid.segment.CursorHolder;
+import org.apache.druid.segment.RowBasedSegment;
+import org.apache.druid.segment.Segment;
 import org.apache.druid.segment.TestHelper;
 import org.apache.druid.segment.VirtualColumns;
 import org.apache.druid.segment.column.ColumnType;
+import org.apache.druid.segment.column.RowSignature;
+import org.apache.druid.segment.join.InlineJoinableFactory;
 import org.apache.druid.segment.join.JoinConditionAnalysis;
 import org.apache.druid.segment.join.JoinType;
 import org.apache.druid.segment.join.JoinableFactoryWrapper;
 import org.apache.druid.segment.join.NoopJoinableFactory;
 import org.apache.druid.segment.virtual.ExpressionVirtualColumn;
+import org.apache.druid.testing.InitializedNullHandlingTest;
 import org.easymock.Mock;
 import org.hamcrest.CoreMatchers;
 import org.hamcrest.MatcherAssert;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 
-public class JoinDataSourceTest
+public class JoinDataSourceTest extends InitializedNullHandlingTest
 {
   public static final JoinableFactoryWrapper NOOP_JOINABLE_FACTORY_WRAPPER = new JoinableFactoryWrapper(
       NoopJoinableFactory.INSTANCE
@@ -588,6 +602,78 @@ public class JoinDataSourceTest
     JoinDataSourceAnalysis analysis = dataSource.getJoinAnalysisForDataSource();
     Assertions.assertEquals(left, analysis.getBaseDataSource());
     Assertions.assertEquals("table1", analysis.getBaseDataSource().getTableNames().iterator().next());
+  }
+
+  @Test
+  public void test_createSegmentMapFunction_unnestReadsRightTableOfInnerJoin()
+  {
+    final CursorFactory cursorFactory = createCursorFactoryForUnnestOfInnerJoin("array(\"v\", \"j.v\")");
+
+    final List<Object> values = new ArrayList<>();
+    try (final CursorHolder cursorHolder = cursorFactory.makeCursorHolder(CursorBuildSpec.FULL_SCAN)) {
+      final Cursor cursor = cursorHolder.asCursor();
+      final ColumnValueSelector<?> selector = cursor.getColumnSelectorFactory().makeColumnValueSelector("u");
+      while (!cursor.isDone()) {
+        values.add(selector.getObject());
+        cursor.advance();
+      }
+    }
+    Assertions.assertEquals(List.of("left a", "right a", "left b", "right b"), values);
+  }
+
+  @Test
+  public void test_createSegmentMapFunction_unnestReadsLeftTableOfInnerJoin()
+  {
+    final CursorFactory cursorFactory = createCursorFactoryForUnnestOfInnerJoin("array(\"k\", \"v\")");
+
+    // The join is only a filter on the left table, so there are no columns of the right table.
+    Assertions.assertEquals(List.of("k", "v", "u"), cursorFactory.getRowSignature().getColumnNames());
+  }
+
+  /**
+   * Maps a segment for a query that reads only the column "u" of an UNNEST above an INNER join.
+   * Both tables have the columns "k" and "v", and the right table has the prefix "j.".
+   */
+  private static CursorFactory createCursorFactoryForUnnestOfInnerJoin(final String unnestExpression)
+  {
+    final RowSignature rowSignature = RowSignature.builder()
+                                                  .add("k", ColumnType.STRING)
+                                                  .add("v", ColumnType.STRING)
+                                                  .build();
+    final InlineDataSource left = InlineDataSource.fromIterable(
+        List.of(new Object[]{"a", "left a"}, new Object[]{"b", "left b"}, new Object[]{"c", "left c"}),
+        rowSignature
+    );
+    final InlineDataSource right = InlineDataSource.fromIterable(
+        List.of(new Object[]{"a", "right a"}, new Object[]{"b", "right b"}),
+        rowSignature
+    );
+    final JoinDataSource join = JoinDataSource.create(
+        left,
+        right,
+        "j.",
+        "k == \"j.k\"",
+        JoinType.INNER,
+        null,
+        ExprMacroTable.nil(),
+        new JoinableFactoryWrapper(new InlineJoinableFactory()),
+        JoinAlgorithm.BROADCAST
+    );
+    final DataSource unnest = UnnestDataSource.create(
+        join,
+        new ExpressionVirtualColumn("u", unnestExpression, ColumnType.STRING_ARRAY, ExprMacroTable.nil()),
+        null
+    );
+    final ScanQuery query = Druids.newScanQueryBuilder().dataSource(unnest).eternityInterval().columns("u").build();
+    final Segment leftSegment = new RowBasedSegment<>(
+        Sequences.simple(left.getRows()),
+        left.rowAdapter(),
+        left.getRowSignature()
+    );
+    return unnest.createSegmentMapFunction(query)
+                 .apply(Optional.of(leftSegment))
+                 .orElseThrow()
+                 .as(CursorFactory.class);
   }
 
   @Test

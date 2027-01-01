@@ -6570,6 +6570,107 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testUnnestReadsRightTableOfInnerJoin()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT l.dim1, u.v
+                FROM foo l
+                INNER JOIN foo r ON l.m1 = r.m1
+                CROSS JOIN UNNEST(ARRAY[l.dim1, r.dim2]) AS u(v)"""
+        )
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{"", ""},
+                    new Object[]{"", "a"},
+                    new Object[]{"10.1", "10.1"},
+                    new Object[]{"10.1", null},
+                    new Object[]{"2", "2"},
+                    new Object[]{"2", ""},
+                    new Object[]{"1", "1"},
+                    new Object[]{"1", "a"},
+                    new Object[]{"def", "def"},
+                    new Object[]{"def", "abc"},
+                    new Object[]{"abc", "abc"},
+                    new Object[]{"abc", null}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testUnnestOverFilterOnRightTableOfInnerJoin()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT l.dim1, u.v
+                FROM foo l
+                INNER JOIN foo r ON l.m1 = r.m1
+                CROSS JOIN UNNEST(ARRAY[l.dim1, 'x']) AS u(v)
+                WHERE l.dim2 <> r.dim1"""
+        )
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{"", ""},
+                    new Object[]{"", "x"},
+                    new Object[]{"2", "2"},
+                    new Object[]{"2", "x"},
+                    new Object[]{"1", "1"},
+                    new Object[]{"1", "x"},
+                    new Object[]{"def", "def"},
+                    new Object[]{"def", "x"}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testJoinOnRightTableOfInnerJoinBelowUnnest()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT t.dim1, t.v
+                FROM (
+                  SELECT
+                    l.dim1,
+                    r.dim2,
+                    u.v
+                  FROM foo l
+                  INNER JOIN foo r ON l.m1 = r.m1
+                  CROSS JOIN UNNEST(ARRAY[l.dim1, 'x']) AS u(v)
+                ) t
+                INNER JOIN numfoo n ON t.dim2 = n.dim1"""
+        )
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{"2", "2"},
+                    new Object[]{"2", "x"},
+                    new Object[]{"def", "def"},
+                    new Object[]{"def", "x"}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  @Test
   public void testJoinsWithUnnestOverJoin()
   {
     Map<String, Object> context = new HashMap<>(QUERY_CONTEXT_DEFAULT);
