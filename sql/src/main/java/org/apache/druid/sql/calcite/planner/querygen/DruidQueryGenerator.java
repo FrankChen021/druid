@@ -210,7 +210,7 @@ public class DruidQueryGenerator
     DruidQuery buildQuery(boolean isRoot);
 
     /**
-     * Builds the queries for the root of the plan.
+     * Builds the queries for the root of the plan, or for an input of a union at the root.
      */
     NativeQueries buildRootQueries();
 
@@ -348,18 +348,18 @@ public class DruidQueryGenerator
       {
         if (canRunInputsSeparately()) {
           final Sort limit = partialDruidQuery.getSort();
-          return new NativeQueries(
-              inputs.stream().map(input -> input.buildQuery(true)).collect(Collectors.toList()),
+          return new NativeQueries.UnionAll(
+              inputs.stream().map(Vertex::buildRootQueries).collect(Collectors.toList()),
               limit == null ? OffsetLimit.none() : OffsetLimit.fromSort(limit)
           );
         } else {
-          return new NativeQueries(ImmutableList.of(buildQuery(true)), OffsetLimit.none());
+          return new NativeQueries.Single(buildQuery(true));
         }
       }
 
       /**
        * Whether this vertex is a union, possibly with a limit, that can't be a {@link UnionDataSource}.
-       * If it's the root of the plan, then each input can run as a query of its own.
+       * If it's the root of the plan, or an input of such a union, then each input can run as a query of its own.
        * This way, the Broker doesn't have to hold all rows in memory, as it does for a {@link UnionQuery}.
        */
       private boolean canRunInputsSeparately()
