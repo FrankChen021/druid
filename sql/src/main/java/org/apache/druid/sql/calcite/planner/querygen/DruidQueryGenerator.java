@@ -36,7 +36,6 @@ import org.apache.druid.query.JoinDataSource;
 import org.apache.druid.query.ProjectDataSource;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.UnionDataSource;
-import org.apache.druid.query.planning.ExecutionVertex;
 import org.apache.druid.segment.VirtualColumns;
 import org.apache.druid.segment.join.JoinType;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
@@ -392,9 +391,9 @@ public class DruidQueryGenerator
       {
         if (source == null) {
           source = realGetSource();
-          if (partialDruidQuery.getWindow() != null
-              && (source.dataSource.isProcessable() || ExecutionVertex.ofDataSource(source.dataSource).isTableBased())) {
-            // Window functions can only read the rows of a query, because nothing merges the rows that they read from several segments.
+          if (partialDruidQuery.getWindow() != null && !(source.dataSource instanceof QueryDataSource)) {
+            // Window functions can only read the rows of a query. Nothing merges the rows that they read from several segments,
+            // and the MSQ engine doesn't run the joins and filters of other datasources before them.
             final RelNode scan = partialDruidQuery.getScan();
             source = toSubquery(
                 scan instanceof SourceDescProducer

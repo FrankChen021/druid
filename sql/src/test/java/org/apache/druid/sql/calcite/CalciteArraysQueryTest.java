@@ -4616,6 +4616,62 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
+  /**
+   * Because of the filter, the decoupled planner reads the left side of the join from a subquery.
+   * The join condition needs the column of the first UNNEST, which this subquery returns.
+   */
+  @Test
+  public void testUnnestTwiceWithFirstColumnInJoinCondition()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, l.v, u2
+                FROM foo
+                CROSS JOIN UNNEST(MV_TO_ARRAY(dim3)) AS a(u1)
+                LEFT JOIN lookup.lookyloo AS l ON u1 = l.k
+                CROSS JOIN UNNEST(ARRAY[dim1, dim2]) AS b(u2)
+                WHERE u1 = 'a' OR dim1 = '2'"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", "xa", ""},
+                new Object[]{"", "xa", "a"},
+                new Object[]{"2", null, "2"},
+                new Object[]{"2", null, ""}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testUnnestTwiceWithFirstColumnInSubqueryOnlyInFilter()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, u2
+                FROM (
+                  SELECT
+                    dim1,
+                    u1
+                  FROM foo
+                  CROSS JOIN UNNEST(MV_TO_ARRAY(dim3)) AS a(u1)
+                  LIMIT 100
+                )
+                CROSS JOIN UNNEST(STRING_TO_ARRAY(dim1, '0')) AS b(u2)
+                WHERE u1 = 'b'"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", ""},
+                new Object[]{"10.1", "1"},
+                new Object[]{"10.1", ".1"}
+            )
+        )
+        .run();
+  }
+
   @DecoupledTestConfig(ignoreExpectedQueriesReason = IgnoreQueriesReason.UNNEST_EXTRA_SCANQUERY)
   @Test
   public void testUnnestThriceWithFiltersOnDimAndUnnestCol()
@@ -7026,8 +7082,12 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestWithTimeFilterOnlyNested()
   {
     testQuery(
-        "select c from foo CROSS JOIN UNNEST(ARRAY[m1,m2]) as un(d) CROSS JOIN unnest(MV_TO_ARRAY(dim3)) as u(c)"
-        + " where __time >= TIMESTAMP '2000-01-02 00:00:00' and __time <= TIMESTAMP '2000-01-03 00:10:00'",
+        """
+            select c
+            from foo
+            CROSS JOIN UNNEST(ARRAY[m1,m2]) as un(d)
+            CROSS JOIN unnest(MV_TO_ARRAY(dim3)) as u(c)
+            where __time >= TIMESTAMP '2000-01-02 00:00:00' and __time <= TIMESTAMP '2000-01-03 00:10:00'""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
@@ -7065,9 +7125,13 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestWithTimeFilterOnlyNestedAndNestedAgain()
   {
     testQuery(
-        "select c from foo CROSS JOIN UNNEST(ARRAY[m1,m2]) as un(d) CROSS JOIN UNNEST(ARRAY[dim1,dim2]) as ud(a) "
-        + " CROSS JOIN unnest(MV_TO_ARRAY(dim3)) as u(c)"
-        + " where __time >= TIMESTAMP '2000-01-02 00:00:00' and __time <= TIMESTAMP '2000-01-03 00:10:00'",
+        """
+            select c
+            from foo
+            CROSS JOIN UNNEST(ARRAY[m1,m2]) as un(d)
+            CROSS JOIN UNNEST(ARRAY[dim1,dim2]) as ud(a)
+            CROSS JOIN unnest(MV_TO_ARRAY(dim3)) as u(c)
+            where __time >= TIMESTAMP '2000-01-02 00:00:00' and __time <= TIMESTAMP '2000-01-03 00:10:00'""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()

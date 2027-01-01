@@ -109,3 +109,44 @@ WHERE a.m1 > 1;
   "sort" : true
 } ]
 !msqPlan
+
+# Window functions can only read the rows of a query. They ignore a join and its filter if they have to read them directly.
+
+SELECT a.dim2, l.v, SUM(a.c) OVER (ORDER BY a.dim2)
+FROM (
+  SELECT
+    dim2,
+    COUNT(*) AS c
+  FROM foo
+  GROUP BY dim2
+) a
+LEFT JOIN lookup.lookyloo l ON a.dim2 = l.k
+WHERE a.c > 1 OR l.v IS NOT NULL;
++------+------+--------+
+| dim2 | v    | EXPR$2 |
++------+------+--------+
+| a    | xa   |      4 |
+| abc  | xabc |      5 |
+|      |      |      2 |
++------+------+--------+
+(3 rows)
+
+!ok
+
+# The UNNEST runs in the stage of the join. A later stage would read the values of b.dim3 as one string.
+
+SELECT b.dim1, u.y
+FROM foo a
+JOIN foo b ON a.dim1 = b.dim1
+CROSS JOIN UNNEST(MV_TO_ARRAY(b.dim3)) AS u(y)
+WHERE UPPER(a.dim2) = 'A';
++------+---+
+| dim1 | y |
++------+---+
+|      | a |
+|      | b |
+| 1    |   |
++------+---+
+(3 rows)
+
+!ok

@@ -28,6 +28,7 @@ import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.core.JoinRelType;
 import org.apache.calcite.rel.core.RelFactories;
 import org.apache.calcite.rel.hint.RelHint;
+import org.apache.calcite.rel.logical.LogicalFilter;
 import org.apache.calcite.rel.logical.LogicalTableScan;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeFieldImpl;
@@ -38,6 +39,7 @@ import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.calcite.tools.RelBuilder;
 import org.apache.druid.query.JoinAlgorithm;
 import org.apache.druid.query.QueryContext;
+import org.apache.druid.sql.calcite.expression.builtin.MultiValueStringOperatorConversions;
 import org.apache.druid.sql.calcite.planner.DruidTypeSystem;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.run.EngineFeature;
@@ -130,6 +132,56 @@ public class JoinLeftInputPullUpProgramTest
               LogicalJoin(condition=[false], joinType=[inner])
                 LogicalTableScan(table=[[a]])
                 LogicalTableScan(table=[[b]])
+            """
+    );
+  }
+
+  /**
+   * Above the join, the filter would compare the constant with a number. Calcite doesn't allow that.
+   */
+  @Test
+  public void test_filterOnNullConstant()
+  {
+    scan("a").project(builder.field("s"), builder.alias(builder.literal(null), "n"), builder.field("l"));
+    filterWithoutSimplification(builder.and(isPositive("n"), isPositive("l")));
+    scan("b");
+    join(JoinRelType.INNER);
+    assertPlan(
+        """
+            LogicalProject(s=[$0], n=[null:NULL], l=[$1], s0=[$2], l0=[$3])
+              LogicalFilter(condition=[false])
+                LogicalJoin(condition=[=($0, $2)], joinType=[inner])
+                  LogicalTableScan(table=[[a]])
+                  LogicalTableScan(table=[[b]])
+            """
+    );
+  }
+
+  /**
+   * A row with several values can only match if the condition reads a column.
+   */
+  @Test
+  public void test_multiValueFilterInJoinCondition()
+  {
+    scan("a").filter(isPositive("l")).project(filterValues(builder.field("s")));
+    scan("b");
+    join(JoinRelType.INNER);
+    assertUnchanged();
+  }
+
+  @Test
+  public void test_multiValueFilterInOutput()
+  {
+    scan("a").filter(isPositive("l")).project(builder.field("s"), filterValues(builder.field("s")));
+    scan("b");
+    join(JoinRelType.INNER);
+    assertPlan(
+        """
+            LogicalProject(s=[$0], $f1=[MV_FILTER_ONLY($0, ARRAY('a'))], s0=[$2], l=[$3])
+              LogicalFilter(condition=[>($1, 0)])
+                LogicalJoin(condition=[=($0, $2)], joinType=[inner])
+                  LogicalTableScan(table=[[a]])
+                  LogicalTableScan(table=[[b]])
             """
     );
   }
@@ -248,6 +300,23 @@ public class JoinLeftInputPullUpProgramTest
                 LogicalJoin(condition=[=($1, $2)], joinType=[inner])
                   LogicalTableScan(table=[[a]])
                   LogicalTableScan(table=[[b]])
+            """
+    );
+  }
+
+  @Test
+  public void test_filterThatIsAlwaysFalse()
+  {
+    scan("a");
+    filterWithoutSimplification(builder.literal(false));
+    scan("b");
+    join(JoinRelType.INNER);
+    assertPlan(
+        """
+            LogicalFilter(condition=[false])
+              LogicalJoin(condition=[=($0, $2)], joinType=[inner])
+                LogicalTableScan(table=[[a]])
+                LogicalTableScan(table=[[b]])
             """
     );
   }
@@ -398,26 +467,6 @@ public class JoinLeftInputPullUpProgramTest
   }
 
   @Test
-  public void test_sortByTimeOfTableBelowUnnest()
-  {
-    scan("a", TIME_TABLE_TYPE).filter(isPositive("__time"));
-    scan("b");
-    join(JoinRelType.INNER);
-    unnestFirstField();
-    builder.sort(1);
-    assertPlan(
-        """
-            LogicalSort(sort0=[$1], dir0=[ASC])
-              LogicalUnnest(unnestExpr=[$0])
-                LogicalFilter(condition=[>($1, 0)])
-                  LogicalJoin(condition=[=($0, $2)], joinType=[inner])
-                    LogicalTableScan(table=[[a]])
-                    LogicalTableScan(table=[[b]])
-            """
-    );
-  }
-
-  @Test
   public void test_sortByUnnestedColumn()
   {
     scan("a", TIME_TABLE_TYPE).filter(isPositive("__time"));
@@ -426,6 +475,165 @@ public class JoinLeftInputPullUpProgramTest
     unnestFirstField();
     builder.sort(builder.field("u"));
     assertUnchanged();
+  }
+
+  /**
+   * If the GROUP BY could read the column s, it would ignore the cast.
+   */
+  @Test
+  public void test_groupByCast()
+  {
+    scan("a").project(builder.field("s"), number("s"));
+    scan("b");
+    join(JoinRelType.INNER);
+    builder.aggregate(builder.groupKey("n"));
+    assertUnchanged();
+  }
+
+  @Test
+  public void test_aggregationWithFilterOnCast()
+  {
+    scan("a").project(builder.field("s"), number("s"));
+    scan("b");
+    join(JoinRelType.INNER);
+    builder.aggregate(builder.groupKey("s"), builder.count(false, "c").filter(isPositive("n")));
+    assertUnchanged();
+  }
+
+  @Test
+  public void test_filterOnCast()
+  {
+    scan("a").project(builder.field("s"), number("s"));
+    scan("b");
+    join(JoinRelType.LEFT);
+    builder.filter(builder.or(isPositive("n"), isPositive("l")));
+    assertUnchanged();
+  }
+
+  /**
+   * The string of a number isn't equal to '01'. Without the cast, the number 1 is equal to it.
+   */
+  @Test
+  public void test_filterOnCastToString()
+  {
+    scan("a").project(builder.field("s"), builder.alias(builder.cast(builder.field("l"), SqlTypeName.VARCHAR), "t"));
+    scan("b");
+    join(JoinRelType.LEFT);
+    builder.filter(builder.or(builder.equals(builder.field("t"), builder.literal("01")), isPositive("l")));
+    assertUnchanged();
+  }
+
+  /**
+   * Together, the two casts return to the type of the column s. Then a query would read the column s without any cast.
+   */
+  @Test
+  public void test_castOfCast()
+  {
+    scan("a").project(builder.field("s"), number("s"));
+    scan("b");
+    join(JoinRelType.INNER);
+    builder.project(builder.cast(builder.field("n"), SqlTypeName.VARCHAR));
+    assertUnchanged();
+  }
+
+  /**
+   * MV_FILTER_ONLY also reads the column s without any cast.
+   */
+  @Test
+  public void test_multiValueFilterOnCastOfCast()
+  {
+    scan("a").project(builder.field("s"), number("s"));
+    scan("b");
+    join(JoinRelType.INNER);
+    builder.project(
+        builder.call(SqlStdOperatorTable.UPPER, filterValues(builder.cast(builder.field("n"), SqlTypeName.VARCHAR)))
+    );
+    assertUnchanged();
+  }
+
+  @Test
+  public void test_unnestAboveFilterOnCast()
+  {
+    scan("a").project(builder.field("s"), number("s"));
+    scan("b");
+    join(JoinRelType.LEFT);
+    builder.filter(builder.or(isPositive("n"), isPositive("l")));
+    unnestFirstField();
+    assertUnchanged();
+  }
+
+  /**
+   * The GROUP BY reads the cast through both joins.
+   */
+  @Test
+  public void test_groupByCastBelowSeveralJoins()
+  {
+    scan("a").project(builder.field("s"), number("s"));
+    scan("b");
+    join(JoinRelType.LEFT);
+    builder.filter(isPositive("l"));
+    scan("c");
+    join(JoinRelType.LEFT);
+    builder.filter(builder.greaterThan(builder.field(5), builder.literal(0)));
+    builder.project(builder.cast(builder.field("n"), SqlTypeName.VARCHAR));
+    builder.aggregate(builder.groupKey(0));
+    assertPlan(
+        """
+            LogicalAggregate(group=[{0}])
+              LogicalProject(n=[CAST($1):VARCHAR NOT NULL])
+                LogicalFilter(condition=[>($5, 0)])
+                  LogicalJoin(condition=[=($0, $4)], joinType=[left])
+                    LogicalFilter(condition=[>($3, 0)])
+                      LogicalProject(s=[$0], n=[CAST($0):BIGINT NOT NULL], s0=[$2], l=[$3])
+                        LogicalJoin(condition=[=($0, $2)], joinType=[left])
+                          LogicalTableScan(table=[[a]])
+                          LogicalTableScan(table=[[b]])
+                    LogicalTableScan(table=[[c]])
+            """
+    );
+  }
+
+  /**
+   * The join condition and the output don't ignore this cast.
+   */
+  @Test
+  public void test_castInJoinConditionAndOutput()
+  {
+    scan("a").project(number("s"));
+    scan("b").project(builder.field("l"));
+    join(JoinRelType.INNER);
+    builder.project(builder.field("n"));
+    assertPlan(
+        """
+            LogicalProject(n=[$0])
+              LogicalProject(n=[CAST($0):BIGINT NOT NULL], l=[$2])
+                LogicalJoin(condition=[=(CAST($0):BIGINT NOT NULL, $2)], joinType=[inner])
+                  LogicalTableScan(table=[[a]])
+                  LogicalProject(l=[$1])
+                    LogicalTableScan(table=[[b]])
+            """
+    );
+  }
+
+  /**
+   * Both SQL types are LONG in Druid.
+   */
+  @Test
+  public void test_groupByCastToSameType()
+  {
+    scan("a").project(builder.field("s"), builder.alias(builder.cast(builder.field("l"), SqlTypeName.INTEGER), "n"));
+    scan("b");
+    join(JoinRelType.INNER);
+    builder.aggregate(builder.groupKey("n"));
+    assertPlan(
+        """
+            LogicalAggregate(group=[{1}])
+              LogicalProject(s=[$0], n=[CAST($1):INTEGER NOT NULL], s0=[$2], l=[$3])
+                LogicalJoin(condition=[=($0, $2)], joinType=[inner])
+                  LogicalTableScan(table=[[a]])
+                  LogicalTableScan(table=[[b]])
+            """
+    );
   }
 
   @Test
@@ -440,7 +648,7 @@ public class JoinLeftInputPullUpProgramTest
   }
 
   /**
-   * The subquery with the LIMIT has the column of the UNNEST, too.
+   * The join only reads the subquery with the LIMIT, and not the UNNEST itself.
    */
   @Test
   public void test_leftInputIsLimitOverUnnest()
@@ -450,7 +658,16 @@ public class JoinLeftInputPullUpProgramTest
     builder.limit(0, 10).filter(isPositive("l"));
     scan("b");
     join(JoinRelType.INNER);
-    assertUnchanged();
+    assertPlan(
+        """
+            LogicalFilter(condition=[>($1, 0)])
+              LogicalJoin(condition=[=($0, $3)], joinType=[inner])
+                LogicalSort(fetch=[10])
+                  LogicalUnnest(unnestExpr=[$0])
+                    LogicalTableScan(table=[[a]])
+                LogicalTableScan(table=[[b]])
+            """
+    );
   }
 
   @Test
@@ -478,33 +695,21 @@ public class JoinLeftInputPullUpProgramTest
     );
   }
 
-  /**
-   * The lower join was a part of the datasource before, so moving the filter doesn't change which columns the UNNEST gets from it.
-   */
   @Test
-  public void test_unnestAboveInnerJoins()
+  public void test_unnestAboveJoins()
   {
     scan("a").filter(isPositive("l"));
     scan("b");
     join(JoinRelType.INNER);
     scan("c");
-    join(JoinRelType.INNER);
+    join(JoinRelType.LEFT);
+    builder.filter(builder.greaterThan(builder.field(5), builder.literal(0)));
     unnestFirstField();
-    assertPlan(
-        """
-            LogicalUnnest(unnestExpr=[$0])
-              LogicalFilter(condition=[>($1, 0)])
-                LogicalJoin(condition=[=($0, $4)], joinType=[inner])
-                  LogicalJoin(condition=[=($0, $2)], joinType=[inner])
-                    LogicalTableScan(table=[[a]])
-                    LogicalTableScan(table=[[b]])
-                  LogicalTableScan(table=[[c]])
-            """
-    );
+    assertUnchanged();
   }
 
   /**
-   * The UNNEST must not read the INNER join directly, but the subquery with the INNER join can read table a.
+   * The subquery with the INNER join is a query of its own, so its filter can move above this join.
    */
   @Test
   public void test_unnestAboveJoinWithInnerJoinInSubquery()
@@ -530,29 +735,6 @@ public class JoinLeftInputPullUpProgramTest
                         LogicalTableScan(table=[[b]])
                   LogicalTableScan(table=[[c]])
                 LogicalTableScan(table=[[d]])
-            """
-    );
-  }
-
-  @Test
-  public void test_unnestAboveJoinWithLeftJoinInSubquery()
-  {
-    scan("a");
-    scan("b");
-    join(JoinRelType.LEFT);
-    builder.filter(isPositive("l"));
-    scan("c");
-    join(JoinRelType.INNER);
-    unnestFirstField();
-    assertPlan(
-        """
-            LogicalUnnest(unnestExpr=[$0])
-              LogicalFilter(condition=[>($1, 0)])
-                LogicalJoin(condition=[=($0, $4)], joinType=[inner])
-                  LogicalJoin(condition=[=($0, $2)], joinType=[left])
-                    LogicalTableScan(table=[[a]])
-                    LogicalTableScan(table=[[b]])
-                  LogicalTableScan(table=[[c]])
             """
     );
   }
@@ -658,6 +840,14 @@ public class JoinLeftInputPullUpProgramTest
   }
 
   /**
+   * Adds a filter to the rel on the stack that {@link RelBuilder#filter} would replace by an empty table.
+   */
+  private void filterWithoutSimplification(final RexNode condition)
+  {
+    builder.push(LogicalFilter.create(builder.build(), condition));
+  }
+
+  /**
    * Joins the two rels on the stack on their first fields.
    */
   private void join(final JoinRelType joinType)
@@ -687,6 +877,26 @@ public class JoinLeftInputPullUpProgramTest
   private RexNode isPositive(final String field)
   {
     return builder.greaterThan(builder.field(field), builder.literal(0));
+  }
+
+  /**
+   * The cast of a string field to a number. The new field is called "n".
+   */
+  private RexNode number(final String field)
+  {
+    return builder.alias(builder.cast(builder.field(field), SqlTypeName.BIGINT), "n");
+  }
+
+  /**
+   * Keeps only the value 'a' of a multi-value string.
+   */
+  private RexNode filterValues(final RexNode strings)
+  {
+    return builder.call(
+        new MultiValueStringOperatorConversions.FilterOnly().calciteOperator(),
+        strings,
+        builder.call(SqlStdOperatorTable.ARRAY_VALUE_CONSTRUCTOR, builder.literal("a"))
+    );
   }
 
   private RexNode upper(final String field)

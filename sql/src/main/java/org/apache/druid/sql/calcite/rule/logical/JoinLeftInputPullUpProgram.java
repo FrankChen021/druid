@@ -24,6 +24,7 @@ import org.apache.calcite.plan.Contexts;
 import org.apache.calcite.plan.RelOptLattice;
 import org.apache.calcite.plan.RelOptMaterialization;
 import org.apache.calcite.plan.RelOptPlanner;
+import org.apache.calcite.plan.RelOptRule;
 import org.apache.calcite.plan.RelOptUtil;
 import org.apache.calcite.plan.RelTraitSet;
 import org.apache.calcite.rel.RelFieldCollation;
@@ -36,19 +37,28 @@ import org.apache.calcite.rel.core.Project;
 import org.apache.calcite.rel.core.Sort;
 import org.apache.calcite.rel.core.TableScan;
 import org.apache.calcite.rel.core.Union;
+import org.apache.calcite.rel.logical.LogicalFilter;
+import org.apache.calcite.rel.rules.FilterMergeRule;
 import org.apache.calcite.rex.RexBuilder;
+import org.apache.calcite.rex.RexCall;
 import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.rex.RexShuttle;
 import org.apache.calcite.rex.RexSimplify;
 import org.apache.calcite.rex.RexUtil;
+import org.apache.calcite.sql.SqlKind;
+import org.apache.calcite.sql.SqlOperator;
 import org.apache.calcite.tools.Program;
 import org.apache.calcite.tools.RelBuilder;
 import org.apache.calcite.tools.RelBuilderFactory;
+import org.apache.calcite.util.ImmutableBitSet;
 import org.apache.druid.query.JoinDataSource;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.segment.column.ColumnHolder;
 import org.apache.druid.segment.join.filter.JoinFilterAnalyzer;
+import org.apache.druid.sql.calcite.expression.builtin.CastOperatorConversion;
+import org.apache.druid.sql.calcite.expression.builtin.MultiValueStringOperatorConversions;
+import org.apache.druid.sql.calcite.planner.Calcites;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.QueryUtils;
 import org.apache.druid.sql.calcite.planner.querygen.DruidQueryGenerator;
@@ -57,7 +67,7 @@ import org.apache.druid.sql.calcite.run.QueryMaker;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
+import java.util.Objects;
 import java.util.function.UnaryOperator;
 
 /**
@@ -81,31 +91,78 @@ import java.util.function.UnaryOperator;
  * The native engine can sort the rows of a table only by time. Other sorts need the rows of a subquery.
  * </li>
  * <li>
- * If an UNNEST reads the rows of another one, their columns can get the same name.
- * The subquery drops the column of the lower one before the upper one adds its own.
+ * Filters, GROUP BY and most aggregations ignore the cast of a column and read the column itself, see {@link CastOperatorConversion}.
+ * If they read a column that the left input casts to another type, the subquery converts the values before.
+ * It's the same if a query casts such a column again, or reads it with MV_FILTER_ONLY or a similar function.
  * </li>
  * <li>
- * An INNER join drops the columns of its right input if the query itself reads none of them, even if an UNNEST above the join needs them.
- * If there is such an UNNEST, the subquery keeps an INNER join in the left input out of its datasource.
+ * A row with several values can only match if the engine replaces an INNER join by a filter, and it only does this for columns.
+ * So if the left input computes a join key with MV_FILTER_ONLY or a similar function, the subquery keeps this key a column.
+ * </li>
+ * <li>
+ * An INNER join drops the columns of its right input if the query itself reads none of them.
+ * If there is an UNNEST between this join and another one, it even drops columns that the condition of the other join needs.
+ * So if the left input contains an UNNEST, the subquery reads these columns.
+ * </li>
+ * <li>
+ * An UNNEST above the join reads it as a part of its own datasource, which can't have computed columns either.
+ * If a filter or projection between them needed some, the joined rows would become a subquery instead of the left input, and there can be more of them.
  * </li>
  * </ul>
- * The other joins in the datasource of a RIGHT join, a FULL join or a sort stay as they are, too:
+ * The other joins in the datasource of a RIGHT join, a FULL join, a sort or an UNNEST stay as they are, too:
  * moving a filter above them wouldn't save the subquery, it would only make the subquery read all their tables instead of the first one.
  */
 public class JoinLeftInputPullUpProgram implements Program
 {
   /**
-   * Combines filters without simplifying them.
+   * Combines filters without simplifying them, and keeps filters that are always false.
    * If two filters contradict each other, Calcite would replace them by an empty table, and the rules that run after this program can't convert it.
    */
-  public static final RelBuilderFactory REL_BUILDER =
-      RelBuilder.proto(Contexts.of(RelBuilder.Config.DEFAULT.withSimplify(false)));
+  private static final RelBuilderFactory REL_BUILDER =
+      (cluster, schema) -> new RelBuilder(Contexts.of(RelBuilder.Config.DEFAULT.withSimplify(false)), cluster, schema)
+      {
+        @Override
+        public RelBuilder empty()
+        {
+          return push(LogicalFilter.create(build(), getRexBuilder().makeLiteral(false)));
+        }
+      };
+
+  private static final List<SqlOperator> MULTI_VALUE_FILTERS = List.of(
+      new MultiValueStringOperatorConversions.FilterOnly().calciteOperator(),
+      new MultiValueStringOperatorConversions.FilterNone().calciteOperator(),
+      new MultiValueStringOperatorConversions.RegexFilter().calciteOperator(),
+      new MultiValueStringOperatorConversions.PrefixFilter().calciteOperator()
+  );
 
   private final PlannerContext plannerContext;
 
   public JoinLeftInputPullUpProgram(final PlannerContext plannerContext)
   {
     this.plannerContext = plannerContext;
+  }
+
+  /**
+   * Creates the rule that merges the filters that this program moved above a join with the filters that were already there.
+   * <p>
+   * Filters above a RIGHT or FULL join stay in separate queries. The native engine checks filters on left columns before the join,
+   * so the rows without a match skip all such filters of the query that reads the join. Only the next query checks these rows, too.
+   * <p>
+   * A filter above a HAVING also keeps its own query. If a join compares a FLOAT with a DOUBLE, this query can return the value with both types,
+   * but the query with the GROUP BY can't.
+   */
+  public RelOptRule filterMergeRule()
+  {
+    return FilterMergeRule.Config.DEFAULT
+        .withRelBuilderFactory(REL_BUILDER)
+        .withOperandSupplier(
+            upper -> upper.operand(Filter.class).oneInput(
+                lower -> lower.operand(Filter.class).oneInput(
+                    input -> input.operand(Join.class).predicate(join -> !readsRightOrFullJoin(join)).anyInputs()
+                )
+            )
+        )
+        .toRule();
   }
 
   @Override
@@ -129,32 +186,15 @@ public class JoinLeftInputPullUpProgram implements Program
    */
   private RelNode visit(final RelNode rel)
   {
+    if (rel instanceof Unnest || (rel instanceof Sort sort && !canSortTable(sort, plannerContext)) || ignoresCastOfLeftColumn(rel)) {
+      return visitInputs(rel, this::visitFilteredDataSource);
+    }
     if (rel instanceof Join join && isBroadcastJoin(join)) {
       return isInnerOrLeftJoin(join)
              ? pullUp((Join) visitInputs(join, this::visit))
              : visitInputs(join, this::visitDataSource);
-    } else if (rel instanceof Unnest) {
-      return visitInputs(rel, this::visitInputOfUnnest);
-    } else if (rel instanceof Sort sort && !canSortTable(sort, plannerContext)) {
-      return visitInputs(sort, this::visitFilteredDataSource);
     }
     return visitInputs(rel, this::visit);
-  }
-
-  /**
-   * Handles the input of an UNNEST. Its joins keep the subqueries that hide an INNER join.
-   */
-  private RelNode visitInputOfUnnest(final RelNode rel)
-  {
-    if (rel instanceof Join join && isBroadcastJoin(join) && isInnerOrLeftJoin(join)) {
-      final Set<JoinRelType> innerJoin = Set.of(JoinRelType.INNER);
-      final boolean hidesInnerJoin = !readsJoin(join.getLeft(), innerJoin)
-                                     && readsJoin(skipFiltersAndProjections(join.getLeft()), innerJoin);
-      return hidesInnerJoin
-             ? visitInputs(join, this::visit)
-             : pullUp((Join) visitInputs(join, this::visitInputOfUnnest));
-    }
-    return isFilterOrProjection(rel) ? visitInputs(rel, this::visitInputOfUnnest) : visit(rel);
   }
 
   /**
@@ -162,10 +202,7 @@ public class JoinLeftInputPullUpProgram implements Program
    */
   private RelNode visitDataSource(final RelNode rel)
   {
-    if (!isPartOfDataSource(rel)) {
-      return visit(rel);
-    }
-    return visitInputs(rel, rel instanceof Unnest ? this::visitFilteredDataSource : this::visitDataSource);
+    return isPartOfDataSource(rel) && !(rel instanceof Unnest) ? visitInputs(rel, this::visitDataSource) : visit(rel);
   }
 
   /**
@@ -216,7 +253,7 @@ public class JoinLeftInputPullUpProgram implements Program
     }
 
     if (!needsSubquery(source, !filters.isEmpty(), hasComputedFields)
-        || readsJoin(source, Set.of(JoinRelType.RIGHT, JoinRelType.FULL))
+        || readsRightOrFullJoin(source)
         || readsUnnest(source)) {
       return join;
     }
@@ -242,6 +279,9 @@ public class JoinLeftInputPullUpProgram implements Program
                    .map(node -> RexSimplify.simplifyComparisonWithNull(node, rexBuilder))
                    .toList()
     );
+    if (filtersMultiValueString(condition)) {
+      return join;
+    }
 
     relBuilder.push(
         join.copy(
@@ -253,7 +293,8 @@ public class JoinLeftInputPullUpProgram implements Program
             join.isSemiJoinDone()
         )
     );
-    relBuilder.filter(filters);
+    // The builder replaces comparisons with NULL, too, but only if they are filters of their own.
+    relBuilder.filter(RexUtil.flattenAnd(filters));
     relBuilder.project(
         toNewFields.visitList(rexBuilder.identityProjects(join.getRowType())),
         join.getRowType().getFieldNames()
@@ -280,21 +321,20 @@ public class JoinLeftInputPullUpProgram implements Program
   }
 
   /**
-   * Whether a rel can have a column of an UNNEST. A subquery doesn't rename its columns, except for one with a GROUP BY.
+   * Whether the datasource that a rel stands for contains an UNNEST, outside of its subqueries.
    */
-  private static boolean readsUnnest(final RelNode rel)
+  private boolean readsUnnest(final RelNode rel)
   {
-    return rel instanceof Unnest
-           || (!(rel instanceof Aggregate) && !rel.getInputs().isEmpty() && readsUnnest(rel.getInput(0)));
+    return isPartOfDataSource(rel) && (rel instanceof Unnest || readsUnnest(rel.getInput(0).stripped()));
   }
 
   /**
-   * Whether the datasource that a rel stands for contains a join of one of these types, outside of its subqueries.
+   * Whether the datasource that a rel stands for contains a RIGHT or FULL join, outside of its subqueries.
    */
-  private boolean readsJoin(final RelNode rel, final Set<JoinRelType> joinTypes)
+  private boolean readsRightOrFullJoin(final RelNode rel)
   {
     return isPartOfDataSource(rel)
-           && ((rel instanceof Join join && joinTypes.contains(join.getJoinType())) || readsJoin(rel.getInput(0), joinTypes));
+           && ((rel instanceof Join join && !isInnerOrLeftJoin(join)) || readsRightOrFullJoin(rel.getInput(0).stripped()));
   }
 
   /**
@@ -338,6 +378,73 @@ public class JoinLeftInputPullUpProgram implements Program
            && ColumnHolder.TIME_COLUMN_NAME.equals(rel.getRowType().getFieldNames().get(field));
   }
 
+  /**
+   * Whether a rel reads a column that the left input of a join below it casts to another type, and would ignore this cast without a subquery.
+   */
+  private static boolean ignoresCastOfLeftColumn(final RelNode rel)
+  {
+    final ImmutableBitSet fields = switch (rel) {
+      case Filter filter -> RelOptUtil.InputFinder.bits(filter.getCondition());
+      case Aggregate aggregate -> ImmutableBitSet.of(RelOptUtil.getAllFields(aggregate));
+      // Other expressions compute the cast.
+      case Project project -> RelOptUtil.InputFinder.bits(
+          project.getProjects().stream().filter(node -> castsColumn(node) || filtersMultiValueString(node)).toList(),
+          null
+      );
+      default -> ImmutableBitSet.of();
+    };
+    return !fields.isEmpty() && readsCastOfLeftColumn(rel.getInput(0), fields, false);
+  }
+
+  /**
+   * Whether one of these fields, or an expression that reads it, comes from such a cast.
+   *
+   * @param isLeftInput whether the rel is a part of a join's left input
+   */
+  private static boolean readsCastOfLeftColumn(final RelNode rel, final ImmutableBitSet fields, final boolean isLeftInput)
+  {
+    if (rel instanceof Filter) {
+      return readsCastOfLeftColumn(rel.getInput(0), fields, isLeftInput);
+    } else if (rel instanceof Join) {
+      // The fields of the left input come first.
+      return readsCastOfLeftColumn(rel.getInput(0), fields, true);
+    } else if (rel instanceof Project project) {
+      final List<RexNode> expressions = fields.intersect(ImmutableBitSet.range(project.getProjects().size()))
+                                              .toList()
+                                              .stream()
+                                              .map(project.getProjects()::get)
+                                              .toList();
+      return (isLeftInput && expressions.stream().anyMatch(JoinLeftInputPullUpProgram::castsColumn))
+             || readsCastOfLeftColumn(project.getInput(), RelOptUtil.InputFinder.bits(expressions, null), isLeftInput);
+    }
+    return false;
+  }
+
+  /**
+   * Whether an expression is a column that is cast to another type.
+   */
+  private static boolean castsColumn(final RexNode expression)
+  {
+    if (!expression.isA(SqlKind.CAST)) {
+      return false;
+    }
+    final RexNode operand = ((RexCall) expression).getOperands().get(0);
+    return castsColumn(operand)
+           || (RexUtil.removeCast(operand) instanceof RexInputRef
+               && !Objects.equals(
+                   Calcites.getValueTypeForRelDataTypeFull(expression.getType()),
+                   Calcites.getValueTypeForRelDataTypeFull(operand.getType())
+               ));
+  }
+
+  /**
+   * Whether an expression contains MV_FILTER_ONLY or a similar function.
+   */
+  private static boolean filtersMultiValueString(final RexNode expression)
+  {
+    return MULTI_VALUE_FILTERS.stream().anyMatch(operator -> RexUtil.findOperatorCall(operator, expression) != null);
+  }
+
   private boolean isBroadcastJoin(final Join join)
   {
     return !QueryUtils.getJoinAlgorithm(join, plannerContext).requiresSubquery();
@@ -354,10 +461,5 @@ public class JoinLeftInputPullUpProgram implements Program
   private static boolean isFilterOrProjection(final RelNode rel)
   {
     return rel instanceof Filter || (rel instanceof Project project && !project.containsOver());
-  }
-
-  private static RelNode skipFiltersAndProjections(final RelNode rel)
-  {
-    return isFilterOrProjection(rel) ? skipFiltersAndProjections(rel.getInput(0)) : rel;
   }
 }
