@@ -26,7 +26,6 @@ import com.google.common.collect.Iterables;
 import org.apache.calcite.plan.RelOptRuleCall;
 import org.apache.calcite.plan.RelOptUtil;
 import org.apache.calcite.plan.RelRule;
-import org.apache.calcite.plan.Strong;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.core.Filter;
 import org.apache.calcite.rel.core.Join;
@@ -49,14 +48,19 @@ import org.apache.calcite.tools.RelBuilder;
 import org.apache.calcite.util.ImmutableBitSet;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.java.util.common.StringUtils;
+import org.apache.druid.math.expr.InputBindings;
 import org.apache.druid.query.JoinAlgorithm;
 import org.apache.druid.query.LookupDataSource;
+import org.apache.druid.segment.column.RowSignature;
+import org.apache.druid.sql.calcite.expression.DruidExpression;
+import org.apache.druid.sql.calcite.expression.Expressions;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.QueryUtils;
 import org.apache.druid.sql.calcite.rel.DruidJoinQueryRel;
 import org.apache.druid.sql.calcite.rel.DruidQueryRel;
 import org.apache.druid.sql.calcite.rel.DruidRel;
 import org.apache.druid.sql.calcite.rel.PartialDruidQuery;
+import org.apache.druid.sql.calcite.table.RowSignatures;
 import org.immutables.value.Value;
 
 import javax.annotation.Nullable;
@@ -596,7 +600,7 @@ public class DruidJoinRule extends RelRule<DruidJoinRule.Config>
    * @return the expressions to compute above the join, or null if the left project cannot be hoisted.
    */
   @Nullable
-  private static List<RexNode> planLeftHoist(
+  private List<RexNode> planLeftHoist(
       final Join join,
       final Project leftProject,
       final RexBuilder rexBuilder
@@ -606,17 +610,25 @@ public class DruidJoinRule extends RelRule<DruidJoinRule.Config>
       return leftProject.getProjects();
     }
 
-    final List<RelDataTypeField> leftFields = leftProject.getInput().getRowType().getFieldList();
-    final ImmutableBitSet allLeftFields = ImmutableBitSet.range(leftFields.size());
-    final RexNode matchIndicator = leftFields.stream()
-                                             .filter(field -> !field.getType().isNullable())
-                                             .findFirst()
-                                             .map(field -> rexBuilder.makeInputRef(field.getType(), field.getIndex()))
-                                             .orElse(null);
+    final RelNode leftInput = leftProject.getInput();
+    final RowSignature leftSignature = RowSignatures.fromRelDataTypeWithUniqueFields(leftInput.getRowType());
+    final ImmutableBitSet notNullFields =
+        leftInput.getRowType()
+                 .getFieldList()
+                 .stream()
+                 .filter(field -> !field.getType().isNullable())
+                 .map(RelDataTypeField::getIndex)
+                 .collect(ImmutableBitSet.toImmutableBitSet());
+    final RexNode matchIndicator =
+        notNullFields.isEmpty() ? null : rexBuilder.makeInputRef(leftInput, notNullFields.nth(0));
 
     final List<RexNode> retVal = new ArrayList<>();
     for (final RexNode project : leftProject.getProjects()) {
-      if (Strong.isNull(project, allLeftFields)) {
+      // TIME_FLOOR(__time) is typed as never NULL, because __time is never NULL in the table. Above the join, this is wrong:
+      // Calcite would simplify COALESCE(TIME_FLOOR(__time), x) to TIME_FLOOR(__time). So such expressions are null-gated, too.
+      if (project instanceof RexInputRef
+          || (!notNullFields.intersects(RelOptUtil.InputFinder.bits(project))
+              && isNullForNullInputs(project, leftSignature))) {
         // Already NULL if all left-side columns are NULL.
         retVal.add(project);
       } else if (matchIndicator != null) {
@@ -626,6 +638,25 @@ public class DruidJoinRule extends RelRule<DruidJoinRule.Config>
       }
     }
     return retVal;
+  }
+
+  /**
+   * Whether an expression is NULL if all its input refs are NULL. Evaluates it as a Druid expression,
+   * because Calcite only knows this for its own operators, not for functions such as LOWER and JSON_VALUE.
+   */
+  private boolean isNullForNullInputs(final RexNode rexNode, final RowSignature rowSignature)
+  {
+    try {
+      final DruidExpression expression = Expressions.toDruidExpression(plannerContext, rowSignature, rexNode);
+      return expression != null
+             && plannerContext.parseExpression(expression.getExpression())
+                              .eval(InputBindings.nilBindings())
+                              .value() == null;
+    }
+    catch (RuntimeException e) {
+      // We don't know. For example, LOOKUP fails here if the Broker doesn't have the lookup.
+      return false;
+    }
   }
 
   /**
@@ -678,9 +709,10 @@ public class DruidJoinRule extends RelRule<DruidJoinRule.Config>
   }
 
   /**
-   * Wrap an expression from one side of an outer join in a CASE keyed on {@code matchIndicator}, a column of the same
-   * side, so it evaluates to NULL for rows without a match on that side. Expressions that are NULL if all their input
-   * refs are NULL don't need this, because their input refs are already NULL-extended by the join.
+   * Wrap an expression from one side of an outer join in a CASE keyed on {@code matchIndicator}, a column of the same side,
+   * so it evaluates to NULL for rows without a match on that side.
+   * Expressions that are NULL if all their input refs are NULL don't need this,
+   * because their input refs are already NULL-extended by the join.
    */
   private static RexNode nullGateOuterJoin(
       final RexNode rexNode,

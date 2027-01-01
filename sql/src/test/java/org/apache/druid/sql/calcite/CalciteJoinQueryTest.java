@@ -2888,6 +2888,37 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testRightJoinWithTimeExpressionInLeftSubquery()
+  {
+    assumeFalse(isRunningMSQ() && !isSortBasedJoin(), "MSQ refuses to do RIGHT join with broadcast.");
+
+    // The table has a value for __time in each row, but rows without a match don't, so they need the COALESCE.
+    testBuilder()
+        .sql(
+            """
+                SELECT COALESCE(l.next_day, TIMESTAMP '1999-01-01'), r.m1
+                FROM (SELECT dim1, TIMESTAMPADD(DAY, 1, __time) AS next_day FROM foo) l
+                RIGHT JOIN foo r ON l.dim1 = r.dim2"""
+        )
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{timestamp("1999-01-01"), 1.0f},
+                    new Object[]{timestamp("1999-01-01"), 2.0f},
+                    new Object[]{timestamp("2000-01-02"), 3.0f},
+                    new Object[]{timestamp("1999-01-01"), 4.0f},
+                    new Object[]{timestamp("2001-01-04"), 5.0f},
+                    new Object[]{timestamp("1999-01-01"), 6.0f}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  @Test
   public void testRightJoinWithExpressionInLeftSubqueryOnLookup()
   {
     assumeFalse(isRunningMSQ() && !isSortBasedJoin(), "MSQ refuses to do RIGHT join with broadcast.");
@@ -2910,6 +2941,38 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
                     new Object[]{"xa", "1"},
                     new Object[]{"xabc", "def"},
                     new Object[]{null, "abc"}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testRightJoinAfterRightJoinWithExpressionsInLeftSubquery()
+  {
+    assumeFalse(isRunningMSQ() && !isSortBasedJoin(), "MSQ refuses to do RIGHT join with broadcast.");
+
+    // The first join returns rows without a match, so none of its columns tells the second join which rows have no match.
+    testBuilder()
+        .sql(
+            """
+                SELECT l.__time, l.x, l.y, c.m1
+                FROM (SELECT __time, dim1, 'k' AS x, UPPER(dim2) AS y FROM foo) l
+                RIGHT JOIN foo r ON l.dim1 = r.dim2
+                RIGHT JOIN foo c ON r.dim1 = c.dim1"""
+        )
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{null, null, null, 1.0f},
+                    new Object[]{null, null, null, 2.0f},
+                    new Object[]{timestamp("2000-01-01"), "k", "A", 3.0f},
+                    new Object[]{null, null, null, 4.0f},
+                    new Object[]{timestamp("2001-01-03"), "k", null, 5.0f},
+                    new Object[]{null, null, null, 6.0f}
                 ),
                 ResultMatchMode.EQUALS,
                 null
