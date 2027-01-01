@@ -144,7 +144,8 @@ public enum EngineFeature
   /**
    * Whether window functions return the rows in the order in which their operators process them,
    * see {@link org.apache.druid.sql.calcite.rel.Windowing#computeOutputCollation}.
-   * MSQ shuffles the rows before it computes window functions, so they lose their order.
+   * Also whether filters and projections below them keep the order of a subquery.
+   * MSQ can process the rows on several workers and shuffles them, so they lose their order.
    */
   WINDOW_KEEPS_ORDER
 }

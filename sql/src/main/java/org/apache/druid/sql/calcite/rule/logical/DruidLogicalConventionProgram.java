@@ -160,20 +160,22 @@ public class DruidLogicalConventionProgram implements Program
      */
     private static RelNode withInputOrder(final SingleRel rel, final UnaryOperator<RelCollation> toOutputOrder)
     {
-      final List<RelCollation> collations = rel.getInput()
-                                               .getTraitSet()
-                                               .getCollations()
-                                               .stream()
-                                               .map(toOutputOrder)
-                                               .filter(collation -> !collation.getFieldCollations().isEmpty())
-                                               .distinct()
-                                               .sorted()
-                                               .toList();
+      final RelTraitSet inputTraits = rel.getInput().getTraitSet();
+      // A VALUES list can be in several orders at the same time. Then simplify() returns none of them.
+      final List<RelCollation> collations = (rel instanceof Project ? inputTraits.simplify() : inputTraits)
+          .getCollations()
+          .stream()
+          .map(toOutputOrder)
+          .filter(collation -> !collation.getFieldCollations().isEmpty())
+          .distinct()
+          .sorted()
+          .toList();
       return rel.copy(rel.getTraitSet().replace(RelCollationTraitDef.INSTANCE, collations), rel.getInputs());
     }
 
     /**
      * Rows stay sorted by the first keys, up to one that isn't returned as it is.
+     * They are also sorted by increasing functions of that one, but not by the keys after it.
      */
     private static RelCollation project(final RelCollation inputCollation, final List<RexNode> projects)
     {
@@ -182,6 +184,11 @@ public class DruidLogicalConventionProgram implements Program
         final int field =
             Iterables.indexOf(projects, e -> e instanceof RexInputRef ref && ref.getIndex() == inputKey.getFieldIndex());
         if (field < 0) {
+          for (int i = 0; i < projects.size(); i++) {
+            if (DruidSortProjectTransposeRule.isIncreasing(projects.get(i), inputKey.getFieldIndex())) {
+              keys.add(inputKey.withFieldIndex(i));
+            }
+          }
           break;
         }
         keys.add(inputKey.withFieldIndex(field));
