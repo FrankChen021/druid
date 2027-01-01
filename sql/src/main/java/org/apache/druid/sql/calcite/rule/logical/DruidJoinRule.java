@@ -25,6 +25,7 @@ import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.convert.ConverterRule;
 import org.apache.calcite.rel.core.Join;
 import org.apache.calcite.rel.core.JoinRelType;
+import org.apache.calcite.rel.rules.FilterJoinRule;
 import org.apache.calcite.rex.RexNode;
 import org.apache.druid.error.InvalidSqlInput;
 import org.apache.druid.sql.calcite.rel.logical.DruidJoin;
@@ -74,8 +75,15 @@ public class DruidJoinRule extends ConverterRule
     );
   }
 
+  /**
+   * Whether {@link FilterJoinRule} may keep a condition in the join. It moves all others above the join.
+   * That is only right for inner joins: an outer join also returns rows without a match, and a filter above it would remove them.
+   */
   public static boolean isSupportedPredicate(Join join, JoinRelType joinType, RexNode exp)
   {
+    if (joinType.isOuterJoin()) {
+      return true;
+    }
     ConditionAnalysis analysis = org.apache.druid.sql.calcite.rule.DruidJoinRule.analyzeCondition(
         exp,
         join.getLeft().getRowType(),
