@@ -59,3 +59,31 @@ select dim1,BIG_SUM(dbl1)  from numfoo group by 1;
 (6 rows)
 
 !ok
+
+!set plannerStrategy DECOUPLED
+!use druidtest://?componentSupplier=DartComponentSupplier
+!set outputformat mysql
+
+# Dart reads each lookup in a stage of its own, so the join can also compare the values of both lookups.
+select t.dim1, l.v
+from foo t
+join lookup.lookyloo l on t.dim1 = l.k
+join lookup.lookyloo121 m on t.dim1 = m.k
+where m.v = l.v;
++------+------+
+| dim1 | v    |
++------+------+
+| abc  | xabc |
++------+------+
+(1 row)
+
+!ok
+DruidProject(dim1=[$0], v=[$2], druid=[logical])
+  DruidJoin(condition=[AND(=($0, $3), =($2, $4))], joinType=[inner])
+    DruidJoin(condition=[=($0, $1)], joinType=[inner])
+      DruidProject(dim1=[$1], druid=[logical])
+        DruidTableScan(table=[[druid, foo]], druid=[logical])
+      DruidTableScan(table=[[lookup, lookyloo]], druid=[logical])
+    DruidTableScan(table=[[lookup, lookyloo121]], druid=[logical])
+
+!druidPlan

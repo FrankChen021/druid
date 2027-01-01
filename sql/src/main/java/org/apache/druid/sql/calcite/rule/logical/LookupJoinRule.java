@@ -35,6 +35,8 @@ import org.apache.druid.query.LookupDataSource;
 import org.apache.druid.segment.join.lookup.LookupColumnSelectorFactory;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.QueryUtils;
+import org.apache.druid.sql.calcite.run.NativeSqlEngine;
+import org.apache.druid.sql.calcite.run.QueryMaker;
 import org.apache.druid.sql.calcite.table.DruidTable;
 import org.immutables.value.Value;
 
@@ -52,6 +54,9 @@ import java.util.Set;
  * <p>
  * Without a condition on the key, nothing changes.
  * The join would combine each row with all entries of the lookup, and that's too slow for a large lookup.
+ * <p>
+ * Joins that don't read the lookup directly don't change either.
+ * They get its rows from a subquery or from another stage, and can use both columns.
  */
 @Value.Enclosing
 public class LookupJoinRule extends RelRule<LookupJoinRule.Config>
@@ -72,10 +77,15 @@ public class LookupJoinRule extends RelRule<LookupJoinRule.Config>
   @Override
   public boolean matches(final RelOptRuleCall call)
   {
-    // Sort-merge joins read the lookup in a subquery. They can use both columns.
+    if (plannerContext.getQueryMaker() instanceof QueryMaker.FromDruidLogical) {
+      // Dart runs the logical plan itself, with a stage that reads the lookup.
+      return false;
+    }
+    // Sort-merge joins read the lookup in a subquery. Native queries don't have them, and ignore a hint that asks for one.
     final Join join = call.rel(0);
     return join.getJoinType() == JoinRelType.INNER
-           && !QueryUtils.getJoinAlgorithm(join, plannerContext).requiresSubquery();
+           && (NativeSqlEngine.NAME.equals(plannerContext.getEngine().name())
+               || !QueryUtils.getJoinAlgorithm(join, plannerContext).requiresSubquery());
   }
 
   @Override
@@ -118,15 +128,16 @@ public class LookupJoinRule extends RelRule<LookupJoinRule.Config>
 
   /**
    * Returns the name of the column of the lookup that a column of the input comes from,
-   * or null if the input isn't a lookup or changes the column.
+   * or null if the join doesn't read a lookup directly.
    */
   @Nullable
   private static String getLookupColumn(final RelNode input, final int column)
   {
     final RelNode rel = input.stripped();
     if (rel instanceof Project project) {
-      return project.getProjects().get(column) instanceof RexInputRef inputRef
-             ? getLookupColumn(project.getInput(), inputRef.getIndex())
+      // A subquery reads the lookup if one of the columns is computed.
+      return project.isMapping()
+             ? getLookupColumn(project.getInput(), ((RexInputRef) project.getProjects().get(column)).getIndex())
              : null;
     } else if (rel instanceof TableScan scan) {
       final DruidTable table = scan.getTable().unwrap(DruidTable.class);
