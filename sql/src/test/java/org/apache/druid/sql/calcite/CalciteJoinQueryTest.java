@@ -3200,6 +3200,48 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
+  @Test
+  public void testLeftJoinOnTwoLeftColumnsAndConstant()
+  {
+    assumeTrue(testBuilder().isDecoupledMode(), "Only the decoupled planner supports this condition.");
+    assumeFalse(isSortBasedJoin(), "Sort-merge joins can't check a condition on one table.");
+    // With the filter, Calcite turns l.y = r.x into l.x = l.y, so l.y is no longer compared with the other table directly.
+    testJoinOfPairs(
+        """
+            SELECT l.id, r.id
+            FROM pairs l
+            LEFT JOIN pairs r ON l.x = r.x AND l.y = r.x AND l.y = 'abc'
+            WHERE l.id > 1""",
+        new Object[]{2, null},
+        new Object[]{3, 3},
+        new Object[]{3, 4},
+        new Object[]{4, null},
+        new Object[]{5, null},
+        new Object[]{6, null}
+    );
+  }
+
+  @Test
+  public void testLeftJoinOnColumnAndExpression()
+  {
+    assumeTrue(testBuilder().isDecoupledMode(), "Only the decoupled planner supports this condition.");
+    assumeFalse(isSortBasedJoin(), "Sort-merge joins can't check a condition on one table.");
+    testJoinOfPairs(
+        """
+            SELECT l.id, r.id
+            FROM pairs l
+            LEFT JOIN pairs r ON l.x = r.x AND l.x = LOWER(l.y)
+            WHERE l.id < 6""",
+        new Object[]{1, 1},
+        new Object[]{1, 2},
+        new Object[]{2, null},
+        new Object[]{3, 3},
+        new Object[]{3, 4},
+        new Object[]{4, null},
+        new Object[]{5, null}
+    );
+  }
+
   private void assumePlannerSupportsLeftJoinOnSameColumnTwice()
   {
     assumeFalse(
