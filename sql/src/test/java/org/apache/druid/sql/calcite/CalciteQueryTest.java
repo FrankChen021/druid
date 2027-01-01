@@ -15787,6 +15787,8 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   public void testGroupByLengthOfDistinctStringAggInSortedSubquery()
   {
     cannotVectorize();
+    // The subquery has to sort the texts "10.1|abc", "2", "def" and "|1".
+    // As lists, they would have another order, because ["", "1"] comes first.
     testBuilder()
         .sql(
             """
@@ -15794,7 +15796,7 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
                 FROM (
                   SELECT
                     dim2,
-                    STRING_AGG(DISTINCT dim1, ',') AS dim1Values
+                    STRING_AGG(DISTINCT dim1, '|') AS dim1Values
                   FROM foo
                   GROUP BY dim2
                   ORDER BY dim1Values DESC
@@ -15804,7 +15806,7 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
         )
         .expectedResults(
             ImmutableList.of(
-                new Object[]{1, 1L},
+                new Object[]{2, 1L},
                 new Object[]{3, 1L}
             )
         )
