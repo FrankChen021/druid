@@ -22,7 +22,6 @@ package org.apache.druid.sql.calcite;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import org.apache.druid.error.DruidException;
-import org.apache.druid.java.util.common.UOE;
 import org.apache.druid.java.util.common.granularity.Granularities;
 import org.apache.druid.query.Druids;
 import org.apache.druid.query.FilteredDataSource;
@@ -899,16 +898,17 @@ public class CalciteScanTimeOrderQueryTest extends BaseCalciteQueryTest
           )
           .run();
     } else {
-      // Native can't time-order a scan of a join whose left side is a subquery. Failing beats ignoring the order.
-      testQueryThrows(
-          sql,
-          context,
-          UOE.class,
-          e -> Assertions.assertTrue(
-              e.getMessage().startsWith("Time-ordering on scan queries is only supported"),
-              e.getMessage()
+      // Native sorts the rows after the scan if the left side of the join is a subquery.
+      testBuilder()
+          .sql(sql)
+          .queryContext(context)
+          .expectedResults(
+              ImmutableList.of(
+                  new Object[]{"abc"},
+                  new Object[]{"def"}
+              )
           )
-      );
+          .run();
     }
   }
 
@@ -1048,16 +1048,17 @@ public class CalciteScanTimeOrderQueryTest extends BaseCalciteQueryTest
           )
           .run();
     } else {
-      // Native can't time-order a scan of a join whose left side is a subquery.
-      testQueryThrows(
-          sql,
-          context,
-          UOE.class,
-          e -> Assertions.assertTrue(
-              e.getMessage().startsWith("Time-ordering on scan queries is only supported"),
-              e.getMessage()
+      // Native sorts the rows after the scan if the left side of the join is a subquery.
+      testBuilder()
+          .sql(sql)
+          .queryContext(context)
+          .expectedResults(
+              ImmutableList.of(
+                  new Object[]{"abc"},
+                  new Object[]{"def"}
+              )
           )
-      );
+          .run();
     }
   }
 

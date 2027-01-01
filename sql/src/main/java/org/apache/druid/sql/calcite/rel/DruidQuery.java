@@ -1743,6 +1743,12 @@ public class DruidQuery
         return null;
 
       }
+
+      if (ExecutionVertex.ofDataSource(dataSource).getBaseDataSource() instanceof QueryDataSource) {
+        // A scan can only return rows in time order while it reads segments, but the rows of a subquery aren't in segments.
+        // toScanAndSortQuery sorts them, as it does for other columns.
+        return null;
+      }
     }
 
     // Deduplicate column list

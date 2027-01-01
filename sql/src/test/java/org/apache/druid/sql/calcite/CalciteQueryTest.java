@@ -17466,6 +17466,55 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
+  /**
+   * A subquery can be sorted by time too, not only by other columns.
+   * A scan can only return rows in time order while it reads segments, so a window query sorts the rows here as well.
+   */
+  @Test
+  public void testScanAndSortByTime()
+  {
+    // The latest rows, in ascending order.
+    testBuilder()
+        .sql(
+            """
+                SELECT *
+                FROM (SELECT __time, dim1 FROM foo ORDER BY __time DESC LIMIT 3)
+                ORDER BY __time"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{timestamp("2001-01-01"), "1"},
+                new Object[]{timestamp("2001-01-02"), "def"},
+                new Object[]{timestamp("2001-01-03"), "abc"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The left side of the join is a subquery, so the scan of the join doesn't read segments either.
+   */
+  @Test
+  public void testScanAndSortJoinByTime()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT t.dim1, l.v
+                FROM (SELECT __time, dim1, dim2 FROM foo ORDER BY __time DESC LIMIT 4) AS t
+                LEFT JOIN lookup.lookyloo AS l ON t.dim2 = l.k
+                ORDER BY t.__time
+                LIMIT 2 OFFSET 1"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"1", "xa"},
+                new Object[]{"def", "xabc"}
+            )
+        )
+        .run();
+  }
+
   @Test
   public void testScanAndSortCanGetSchemaFromScanQuery()
   {
