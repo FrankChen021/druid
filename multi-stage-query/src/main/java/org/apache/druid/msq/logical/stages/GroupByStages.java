@@ -125,7 +125,9 @@ public class GroupByStages
         keyColumns.isEmpty()
         ? ShuffleSpecFactories.singlePartition()
         : ShuffleSpecFactories.globalSortWithTargetPartitions();
-    return shuffleSpecFactory.build(new ClusterBy(keyColumns, 0), true);
+    // Not aggregating: the partitions get a similar number of rows, which is also the work of the next stage.
+    // For a similar number of groups, all distinct keys would have to be collected first, which is slow if there are many.
+    return shuffleSpecFactory.build(new ClusterBy(keyColumns, 0), false);
   }
 
   private static List<KeyColumn> getKeyColumns(List<DimensionExpression> dimensions)
