@@ -139,6 +139,9 @@ public class JoinLeftInputPullUpProgram implements Program
    * <p>
    * Filters above a RIGHT or FULL join stay in separate queries. The native engine checks filters on left columns before the join,
    * so the rows without a match skip all such filters of the query that reads the join. Only the next query checks these rows, too.
+   * <p>
+   * A filter above a HAVING also keeps its own query. If a join compares a FLOAT with a DOUBLE, this query can return the value with both types,
+   * but the query with the GROUP BY can't.
    */
   public RelOptRule filterMergeRule()
   {
@@ -146,9 +149,9 @@ public class JoinLeftInputPullUpProgram implements Program
         .withRelBuilderFactory(REL_BUILDER)
         .withOperandSupplier(
             upper -> upper.operand(Filter.class).oneInput(
-                lower -> lower.operand(Filter.class)
-                              .predicate(filter -> !readsRightOrFullJoin(filter.getInput().stripped()))
-                              .anyInputs()
+                lower -> lower.operand(Filter.class).oneInput(
+                    input -> input.operand(Join.class).predicate(join -> !readsRightOrFullJoin(join)).anyInputs()
+                )
             )
         )
         .toRule();

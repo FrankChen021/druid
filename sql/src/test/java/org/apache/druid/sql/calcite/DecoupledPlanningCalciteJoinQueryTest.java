@@ -566,6 +566,31 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
         .run();
   }
 
+  /**
+   * The output has the FLOAT a.x, and the join needs it as a DOUBLE. The query with the GROUP BY can't return both, but the one with the outer filter can.
+   */
+  @Test
+  public void testJoinOnFloatOfFilteredGroups()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT a.x, b.dim1
+                FROM (
+                  SELECT
+                    dim2,
+                    MAX(m1) AS x
+                  FROM foo
+                  GROUP BY dim2
+                  HAVING COUNT(*) > 1
+                ) a
+                JOIN numfoo b ON a.x = b.m2
+                WHERE a.x > 5"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{6.0F, "abc"}))
+        .run();
+  }
+
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   @DecoupledTestConfig
