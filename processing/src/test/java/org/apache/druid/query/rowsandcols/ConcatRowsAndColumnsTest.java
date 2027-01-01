@@ -20,12 +20,15 @@
 package org.apache.druid.query.rowsandcols;
 
 import com.google.common.collect.ImmutableMap;
+import org.apache.druid.query.operator.window.RowsAndColumnsHelper;
 import org.apache.druid.query.rowsandcols.column.IntArrayColumn;
+import org.apache.druid.segment.column.ColumnType;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.function.Function;
 
 public class ConcatRowsAndColumnsTest extends RowsAndColumnsTestBase
@@ -71,6 +74,26 @@ public class ConcatRowsAndColumnsTest extends RowsAndColumnsTestBase
     ConcatRowsAndColumns apply = MAKER.apply(rac);
     Assertions.assertEquals(1, apply.findColumn("column1").toAccessor().getInt(0));
     Assertions.assertEquals(6, apply.findColumn("column2").toAccessor().getInt(0));
+  }
+
+  @Test
+  public void testPartsWithDifferentColumns()
+  {
+    final ConcatRowsAndColumns rac = new ConcatRowsAndColumns(
+        new ArrayList<>(
+            List.of(
+                MapOfColumnsRowsAndColumns.of("column1", new IntArrayColumn(new int[]{1, 2})),
+                MapOfColumnsRowsAndColumns.of("column2", new IntArrayColumn(new int[]{3}))
+            )
+        )
+    );
+
+    new RowsAndColumnsHelper()
+        .expectColumn("column1", ColumnType.LONG, 1, 2, null)
+        .expectColumn("column2", ColumnType.LONG, null, null, 3)
+        .allColumnsRegistered()
+        .validate(rac);
+    Assertions.assertNull(rac.findColumn("column3"));
   }
 
   @Test

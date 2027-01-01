@@ -223,6 +223,45 @@ public class CalciteSubqueryTest extends BaseCalciteQueryTest
     );
   }
 
+  /**
+   * The first segment doesn't have "col3", and the second one doesn't have "col2".
+   */
+  @EnumSource(PlannerStrategy.class)
+  @ParameterizedTest(name = "{0}")
+  public void testWindowOnDataSourceWithMissingColumnsInSegments(final PlannerStrategy plannerStrategy)
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  col1,
+                  col2,
+                  col3,
+                  COUNT(*) OVER (),
+                  ROW_NUMBER() OVER (ORDER BY col3 DESC)
+                FROM (
+                  SELECT *
+                  FROM dsMissingCol
+                  LIMIT 10
+                )"""
+        )
+        .queryContext(
+            QueryContext.ofMap(
+                QueryContextParameters.PLANNER_STRATEGY,
+                plannerStrategy,
+                QueryContextParameters.MAX_SUBQUERY_BYTES,
+                "100000000"
+            )
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"abc", null, "def", 2L, 1L},
+                new Object[]{"foo", "bar", null, 2L, 2L}
+            )
+        )
+        .run();
+  }
+
   @MethodSource("constructorFeeder")
   @ParameterizedTest(name = "{0}")
   public void testExactCountDistinctOfSemiJoinResult(String testName, Map<String, Object> queryContext)
@@ -811,6 +850,122 @@ public class CalciteSubqueryTest extends BaseCalciteQueryTest
             new Object[]{2L, 1L}
         )
     );
+  }
+
+  /**
+   * The result of the subquery has about 15 MB, which is more than fits into one frame.
+   */
+  @EnumSource(PlannerStrategy.class)
+  @ParameterizedTest(name = "{0}")
+  public void testWindowOverSubqueryResultWithSeveralFrames(final PlannerStrategy plannerStrategy)
+  {
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT COUNT(*), MIN(total), MAX(total), MAX(CHAR_LENGTH(s))
+                FROM (
+                  SELECT
+                    s,
+                    COUNT(*) OVER () AS total
+                  FROM (
+                    SELECT
+                      a.m1,
+                      b.m1,
+                      c.m1,
+                      d.m1,
+                      REPEAT(a.dim1 || 'x', 4000) AS s
+                    FROM foo a, foo b, foo c, foo d
+                    GROUP BY 1, 2, 3, 4, 5
+                  )
+                )"""
+        )
+        .queryContext(
+            QueryContext.ofMap(
+                QueryContextParameters.PLANNER_STRATEGY,
+                plannerStrategy,
+                QueryContextParameters.MAX_SUBQUERY_BYTES,
+                "100000000"
+            )
+        )
+        .expectedResults(ImmutableList.of(new Object[]{1296L, 1296L, 1296L, 20000}))
+        .run();
+  }
+
+  /**
+   * The inner window returns a frame for each partition.
+   */
+  @EnumSource(PlannerStrategy.class)
+  @ParameterizedTest(name = "{0}")
+  public void testTwoNestedWindows(final PlannerStrategy plannerStrategy)
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT m1, total, COUNT(*) OVER ()
+                FROM (
+                  SELECT
+                    m1,
+                    SUM(cnt + 1) OVER (PARTITION BY m1) AS total
+                  FROM foo
+                )"""
+        )
+        .queryContext(
+            QueryContext.ofMap(
+                QueryContextParameters.PLANNER_STRATEGY,
+                plannerStrategy,
+                QueryContextParameters.MAX_SUBQUERY_BYTES,
+                "100000000"
+            )
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{1.0f, 2L, 6L},
+                new Object[]{2.0f, 2L, 6L},
+                new Object[]{3.0f, 2L, 6L},
+                new Object[]{4.0f, 2L, 6L},
+                new Object[]{5.0f, 2L, 6L},
+                new Object[]{6.0f, 2L, 6L}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The outer window's column has the same name as the one of the innermost window, which isn't in the result of "b".
+   */
+  @EnumSource(PlannerStrategy.class)
+  @ParameterizedTest(name = "{0}")
+  public void testThreeNestedWindows(final PlannerStrategy plannerStrategy)
+  {
+    testBuilder()
+        .sql(
+            """
+                WITH
+                  a AS (SELECT m1, SUM(cnt + 1) OVER (PARTITION BY m1) AS total FROM foo),
+                  b AS (SELECT m1, MIN(total) OVER () AS smallest FROM a)
+                SELECT m1, COUNT(*) OVER (PARTITION BY smallest)
+                FROM b"""
+        )
+        .queryContext(
+            QueryContext.ofMap(
+                QueryContextParameters.PLANNER_STRATEGY,
+                plannerStrategy,
+                QueryContextParameters.MAX_SUBQUERY_BYTES,
+                "100000000"
+            )
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{1.0f, 6L},
+                new Object[]{2.0f, 6L},
+                new Object[]{3.0f, 6L},
+                new Object[]{4.0f, 6L},
+                new Object[]{5.0f, 6L},
+                new Object[]{6.0f, 6L}
+            )
+        )
+        .run();
   }
 
   @MethodSource("constructorFeeder")
@@ -1600,83 +1755,6 @@ public class CalciteSubqueryTest extends BaseCalciteQueryTest
             new Object[]{"Republic of Korea"}
         )
     );
-  }
-
-  /**
-   * The result of the subquery has about 15 MB, which is more than fits into one frame.
-   */
-  @EnumSource(PlannerStrategy.class)
-  @ParameterizedTest(name = "{0}")
-  public void testWindowOverSubqueryResultWithSeveralFrames(final PlannerStrategy plannerStrategy)
-  {
-    cannotVectorize();
-    testBuilder()
-        .sql(
-            """
-                SELECT COUNT(*), MIN(total), MAX(total), MAX(CHAR_LENGTH(s))
-                FROM (
-                  SELECT
-                    s,
-                    COUNT(*) OVER () AS total
-                  FROM (
-                    SELECT
-                      a.m1,
-                      b.m1,
-                      c.m1,
-                      d.m1,
-                      REPEAT(a.dim1 || 'x', 4000) AS s
-                    FROM foo a, foo b, foo c, foo d
-                    GROUP BY 1, 2, 3, 4, 5
-                  )
-                )"""
-        )
-        .queryContext(
-            QueryContext.ofMap(
-                QueryContextParameters.PLANNER_STRATEGY,
-                plannerStrategy,
-                QueryContextParameters.MAX_SUBQUERY_BYTES,
-                "100000000"
-            )
-        )
-        .expectedResults(ImmutableList.of(new Object[]{1296L, 1296L, 1296L, 20000}))
-        .run();
-  }
-
-  /**
-   * The outer window's column has the same name as the one of the innermost window, which isn't in the result of "b".
-   */
-  @EnumSource(PlannerStrategy.class)
-  @ParameterizedTest(name = "{0}")
-  public void testThreeNestedWindows(final PlannerStrategy plannerStrategy)
-  {
-    testBuilder()
-        .sql(
-            """
-                WITH
-                  a AS (SELECT m1, SUM(cnt + 1) OVER (PARTITION BY m1) AS total FROM foo),
-                  b AS (SELECT m1, MIN(total) OVER () AS smallest FROM a)
-                SELECT m1, COUNT(*) OVER (PARTITION BY smallest)
-                FROM b"""
-        )
-        .queryContext(
-            QueryContext.ofMap(
-                QueryContextParameters.PLANNER_STRATEGY,
-                plannerStrategy,
-                QueryContextParameters.MAX_SUBQUERY_BYTES,
-                "100000000"
-            )
-        )
-        .expectedResults(
-            ImmutableList.of(
-                new Object[]{1.0f, 6L},
-                new Object[]{2.0f, 6L},
-                new Object[]{3.0f, 6L},
-                new Object[]{4.0f, 6L},
-                new Object[]{5.0f, 6L},
-                new Object[]{6.0f, 6L}
-            )
-        )
-        .run();
   }
 
   public static class SubqueryComponentSupplier extends SqlTestFramework.StandardComponentSupplier
