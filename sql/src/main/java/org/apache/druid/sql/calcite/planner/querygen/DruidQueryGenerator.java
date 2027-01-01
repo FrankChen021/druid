@@ -34,7 +34,6 @@ import org.apache.druid.query.DataSource;
 import org.apache.druid.query.FilteredDataSource;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.UnionDataSource;
-import org.apache.druid.sql.calcite.filtration.Filtration;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.querygen.DruidQueryGenerator.PDQVertexFactory.PDQVertex;
 import org.apache.druid.sql.calcite.planner.querygen.SourceDescProducer.SourceDesc;
@@ -504,11 +503,7 @@ public class DruidQueryGenerator
           if (q.getFilter() == null) {
             dataSource = origInput.dataSource;
           } else {
-            // The query that reads this datasource has to derive its intervals from the filter, so ranges of __time stay ranges.
-            dataSource = FilteredDataSource.create(
-                origInput.dataSource,
-                Filtration.create(q.getFilter()).optimizeFilterOnly(origInput.rowSignature, true).getDimFilter()
-            );
+            dataSource = DruidQuery.makeFilteredDataSource(origInput.dataSource, origInput.rowSignature, q.getFilter());
           }
           return new SourceDesc(dataSource, q.getOutputRowSignature());
         }

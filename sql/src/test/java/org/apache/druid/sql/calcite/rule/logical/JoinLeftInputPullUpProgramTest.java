@@ -43,9 +43,7 @@ import org.apache.druid.sql.calcite.expression.builtin.MultiValueStringOperatorC
 import org.apache.druid.sql.calcite.planner.DruidTypeSystem;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.run.EngineFeature;
-import org.apache.druid.sql.calcite.run.NativeSqlEngine;
 import org.apache.druid.sql.calcite.run.QueryMaker;
-import org.apache.druid.sql.calcite.run.SqlEngine;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -77,9 +75,6 @@ public class JoinLeftInputPullUpProgramTest
     plannerContext = Mockito.mock(PlannerContext.class);
     Mockito.when(plannerContext.queryContext()).thenReturn(QueryContext.empty());
     Mockito.when(plannerContext.getJoinAlgorithm()).thenReturn(JoinAlgorithm.BROADCAST);
-    final SqlEngine engine = Mockito.mock(SqlEngine.class);
-    Mockito.when(engine.name()).thenReturn(NativeSqlEngine.NAME);
-    Mockito.when(plannerContext.getEngine()).thenReturn(engine);
     cluster = RelOptCluster.create(new HepPlanner(HepProgram.builder().build()), new RexBuilder(DruidTypeSystem.TYPE_FACTORY));
     builder = RelFactories.LOGICAL_BUILDER.create(cluster, null);
   }
@@ -472,26 +467,6 @@ public class JoinLeftInputPullUpProgramTest
   }
 
   @Test
-  public void test_sortByTimeOfTableBelowUnnest()
-  {
-    scan("a", TIME_TABLE_TYPE).filter(isPositive("__time"));
-    scan("b");
-    join(JoinRelType.INNER);
-    unnestFirstField();
-    builder.sort(1);
-    assertPlan(
-        """
-            LogicalSort(sort0=[$1], dir0=[ASC])
-              LogicalUnnest(unnestExpr=[$0])
-                LogicalFilter(condition=[>($1, 0)])
-                  LogicalJoin(condition=[=($0, $2)], joinType=[inner])
-                    LogicalTableScan(table=[[a]])
-                    LogicalTableScan(table=[[b]])
-            """
-    );
-  }
-
-  @Test
   public void test_sortByUnnestedColumn()
   {
     scan("a", TIME_TABLE_TYPE).filter(isPositive("__time"));
@@ -588,7 +563,7 @@ public class JoinLeftInputPullUpProgramTest
   }
 
   /**
-   * The GROUP BY reads the cast through the UNNEST and both joins.
+   * The GROUP BY reads the cast through both joins.
    */
   @Test
   public void test_groupByCastBelowSeveralJoins()
@@ -599,22 +574,21 @@ public class JoinLeftInputPullUpProgramTest
     builder.filter(isPositive("l"));
     scan("c");
     join(JoinRelType.LEFT);
-    unnestFirstField();
-    builder.filter(isPositive("l0")).project(builder.cast(builder.field("n"), SqlTypeName.VARCHAR));
+    builder.filter(builder.greaterThan(builder.field(5), builder.literal(0)));
+    builder.project(builder.cast(builder.field("n"), SqlTypeName.VARCHAR));
     builder.aggregate(builder.groupKey(0));
     assertPlan(
         """
             LogicalAggregate(group=[{0}])
               LogicalProject(n=[CAST($1):VARCHAR NOT NULL])
                 LogicalFilter(condition=[>($5, 0)])
-                  LogicalUnnest(unnestExpr=[$0])
-                    LogicalJoin(condition=[=($0, $4)], joinType=[left])
-                      LogicalFilter(condition=[>($3, 0)])
-                        LogicalProject(s=[$0], n=[CAST($0):BIGINT NOT NULL], s0=[$2], l=[$3])
-                          LogicalJoin(condition=[=($0, $2)], joinType=[left])
-                            LogicalTableScan(table=[[a]])
-                            LogicalTableScan(table=[[b]])
-                      LogicalTableScan(table=[[c]])
+                  LogicalJoin(condition=[=($0, $4)], joinType=[left])
+                    LogicalFilter(condition=[>($3, 0)])
+                      LogicalProject(s=[$0], n=[CAST($0):BIGINT NOT NULL], s0=[$2], l=[$3])
+                        LogicalJoin(condition=[=($0, $2)], joinType=[left])
+                          LogicalTableScan(table=[[a]])
+                          LogicalTableScan(table=[[b]])
+                    LogicalTableScan(table=[[c]])
             """
     );
   }
@@ -712,33 +686,21 @@ public class JoinLeftInputPullUpProgramTest
     );
   }
 
-  /**
-   * The lower join was a part of the datasource before, so moving the filter doesn't change which columns the UNNEST gets from it.
-   */
   @Test
-  public void test_unnestAboveInnerJoins()
+  public void test_unnestAboveJoins()
   {
     scan("a").filter(isPositive("l"));
     scan("b");
     join(JoinRelType.INNER);
     scan("c");
-    join(JoinRelType.INNER);
+    join(JoinRelType.LEFT);
+    builder.filter(builder.greaterThan(builder.field(5), builder.literal(0)));
     unnestFirstField();
-    assertPlan(
-        """
-            LogicalUnnest(unnestExpr=[$0])
-              LogicalFilter(condition=[>($1, 0)])
-                LogicalJoin(condition=[=($0, $4)], joinType=[inner])
-                  LogicalJoin(condition=[=($0, $2)], joinType=[inner])
-                    LogicalTableScan(table=[[a]])
-                    LogicalTableScan(table=[[b]])
-                  LogicalTableScan(table=[[c]])
-            """
-    );
+    assertUnchanged();
   }
 
   /**
-   * The UNNEST must not read the INNER join directly, but the subquery with the INNER join can read table a.
+   * The subquery with the INNER join is a query of its own, so its filter can move above this join.
    */
   @Test
   public void test_unnestAboveJoinWithInnerJoinInSubquery()
@@ -764,58 +726,6 @@ public class JoinLeftInputPullUpProgramTest
                         LogicalTableScan(table=[[b]])
                   LogicalTableScan(table=[[c]])
                 LogicalTableScan(table=[[d]])
-            """
-    );
-  }
-
-  @Test
-  public void test_unnestAboveJoinWithLeftJoinInSubquery()
-  {
-    scan("a");
-    scan("b");
-    join(JoinRelType.LEFT);
-    builder.filter(isPositive("l"));
-    scan("c");
-    join(JoinRelType.INNER);
-    unnestFirstField();
-    assertPlan(
-        """
-            LogicalUnnest(unnestExpr=[$0])
-              LogicalFilter(condition=[>($1, 0)])
-                LogicalJoin(condition=[=($0, $4)], joinType=[inner])
-                  LogicalJoin(condition=[=($0, $2)], joinType=[left])
-                    LogicalTableScan(table=[[a]])
-                    LogicalTableScan(table=[[b]])
-                  LogicalTableScan(table=[[c]])
-            """
-    );
-  }
-
-  /**
-   * An MSQ task runs the UNNEST in the stage of the join that it reads, so this join stays as it is.
-   * The subquery has a stage of its own, so its filter can move above its join.
-   */
-  @Test
-  public void test_unnestAboveJoinInMSQTask()
-  {
-    Mockito.when(plannerContext.getEngine().name()).thenReturn("msq-task");
-    scan("a").filter(isPositive("l"));
-    scan("b");
-    join(JoinRelType.LEFT);
-    builder.project(upper("s"));
-    scan("c");
-    join(JoinRelType.LEFT);
-    unnestFirstField();
-    assertPlan(
-        """
-            LogicalUnnest(unnestExpr=[$0])
-              LogicalJoin(condition=[=($0, $1)], joinType=[left])
-                LogicalProject($f0=[UPPER($0)])
-                  LogicalFilter(condition=[>($1, 0)])
-                    LogicalJoin(condition=[=($0, $2)], joinType=[left])
-                      LogicalTableScan(table=[[a]])
-                      LogicalTableScan(table=[[b]])
-                LogicalTableScan(table=[[c]])
             """
     );
   }

@@ -112,7 +112,7 @@ public class Filtration
         ImmutableList.of(
             CombineAndSimplifyBounds.instance(),
             MoveTimeFiltersToIntervals.instance(),
-            ConvertBoundsToSelectors.create(rowSignature, false),
+            ConvertBoundsToSelectors.create(rowSignature),
             ConvertSelectorsToIns.create(rowSignature),
             RemoveRedundantIsTrue.instance(),
             MoveMarkerFiltersToIntervals.instance(),
@@ -128,17 +128,6 @@ public class Filtration
    */
   public Filtration optimizeFilterOnly(final RowSignature rowSignature)
   {
-    return optimizeFilterOnly(rowSignature, false);
-  }
-
-  /**
-   * Like {@link #optimizeFilterOnly(RowSignature)}, for a filter that becomes part of a datasource.
-   *
-   * @param keepTimeRanges whether a range of __time stays a range, even if it only contains a single instant.
-   *                       A query can only derive its intervals from the ranges of its datasource, not from equalities.
-   */
-  public Filtration optimizeFilterOnly(final RowSignature rowSignature, final boolean keepTimeRanges)
-  {
     if (!intervals.equals(ImmutableList.of(eternity()))) {
       throw new ISE("Cannot optimizeFilterOnly when intervals are set");
     }
@@ -147,7 +136,7 @@ public class Filtration
         this,
         ImmutableList.of(
             CombineAndSimplifyBounds.instance(),
-            ConvertBoundsToSelectors.create(rowSignature, keepTimeRanges),
+            ConvertBoundsToSelectors.create(rowSignature),
             ConvertSelectorsToIns.create(rowSignature),
             RemoveRedundantIsTrue.instance()
         )

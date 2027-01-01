@@ -63,13 +63,11 @@ import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.QueryUtils;
 import org.apache.druid.sql.calcite.planner.querygen.DruidQueryGenerator;
 import org.apache.druid.sql.calcite.run.EngineFeature;
-import org.apache.druid.sql.calcite.run.NativeSqlEngine;
 import org.apache.druid.sql.calcite.run.QueryMaker;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 import java.util.function.UnaryOperator;
 
 /**
@@ -106,15 +104,11 @@ import java.util.function.UnaryOperator;
  * The subquery drops the column of the lower one before the upper one adds its own.
  * </li>
  * <li>
- * An INNER join drops the columns of its right input if the query itself reads none of them, even if an UNNEST above the join needs them.
- * If there is such an UNNEST, the subquery keeps an INNER join in the left input out of its datasource.
- * </li>
- * <li>
- * An MSQ task runs a join and the UNNEST above it in one stage. With a filter between them, the UNNEST needs a stage of its own.
- * This saves no stage, and later stages read a multi-value column of the right input as one string.
+ * An UNNEST above the join reads it as a part of its own datasource, which can't have computed columns either.
+ * If a filter or projection between them needed some, the joined rows would become a subquery instead of the left input, and there can be more of them.
  * </li>
  * </ul>
- * The other joins in the datasource of a RIGHT join, a FULL join or a sort stay as they are, too:
+ * The other joins in the datasource of a RIGHT join, a FULL join, a sort or an UNNEST stay as they are, too:
  * moving a filter above them wouldn't save the subquery, it would only make the subquery read all their tables instead of the first one.
  */
 public class JoinLeftInputPullUpProgram implements Program
@@ -191,38 +185,15 @@ public class JoinLeftInputPullUpProgram implements Program
    */
   private RelNode visit(final RelNode rel)
   {
-    if (ignoresCastOfLeftColumn(rel)) {
+    if (rel instanceof Unnest || (rel instanceof Sort sort && !canSortTable(sort)) || ignoresCastOfLeftColumn(rel)) {
       return visitInputs(rel, this::visitFilteredDataSource);
     }
     if (rel instanceof Join join && isBroadcastJoin(join)) {
       return isInnerOrLeftJoin(join)
              ? pullUp((Join) visitInputs(join, this::visit))
              : visitInputs(join, this::visitDataSource);
-    } else if (rel instanceof Unnest) {
-      return visitInputs(rel, this::visitInputOfUnnest);
-    } else if (rel instanceof Sort sort && !canSortTable(sort)) {
-      return visitInputs(sort, this::visitFilteredDataSource);
     }
     return visitInputs(rel, this::visit);
-  }
-
-  /**
-   * Handles the input of an UNNEST. Its joins keep the subqueries that hide an INNER join, and all subqueries in MSQ tasks.
-   */
-  private RelNode visitInputOfUnnest(final RelNode rel)
-  {
-    if (!NativeSqlEngine.NAME.equals(plannerContext.getEngine().name()) || ignoresCastOfLeftColumn(rel)) {
-      return visitFilteredDataSource(rel);
-    }
-    if (rel instanceof Join join && isBroadcastJoin(join) && isInnerOrLeftJoin(join)) {
-      final Set<JoinRelType> innerJoin = Set.of(JoinRelType.INNER);
-      final boolean hidesInnerJoin = !readsJoin(join.getLeft(), innerJoin)
-                                     && readsJoin(skipFiltersAndProjections(join.getLeft()), innerJoin);
-      return hidesInnerJoin
-             ? visitInputs(join, this::visit)
-             : pullUp((Join) visitInputs(join, this::visitInputOfUnnest));
-    }
-    return isFilterOrProjection(rel) ? visitInputs(rel, this::visitInputOfUnnest) : visit(rel);
   }
 
   /**
@@ -230,10 +201,7 @@ public class JoinLeftInputPullUpProgram implements Program
    */
   private RelNode visitDataSource(final RelNode rel)
   {
-    if (!isPartOfDataSource(rel)) {
-      return visit(rel);
-    }
-    return visitInputs(rel, rel instanceof Unnest ? this::visitFilteredDataSource : this::visitDataSource);
+    return isPartOfDataSource(rel) && !(rel instanceof Unnest) ? visitInputs(rel, this::visitDataSource) : visit(rel);
   }
 
   /**
@@ -360,19 +328,13 @@ public class JoinLeftInputPullUpProgram implements Program
            || (!(rel instanceof Aggregate) && !rel.getInputs().isEmpty() && readsUnnest(rel.getInput(0)));
   }
 
+  /**
+   * Whether the datasource that a rel stands for contains a RIGHT or FULL join, outside of its subqueries.
+   */
   private boolean readsRightOrFullJoin(final RelNode rel)
   {
-    return readsJoin(rel, Set.of(JoinRelType.RIGHT, JoinRelType.FULL));
-  }
-
-  /**
-   * Whether the datasource that a rel stands for contains a join of one of these types, outside of its subqueries.
-   */
-  private boolean readsJoin(final RelNode rel, final Set<JoinRelType> joinTypes)
-  {
     return isPartOfDataSource(rel)
-           && ((rel instanceof Join join && joinTypes.contains(join.getJoinType()))
-               || readsJoin(rel.getInput(0).stripped(), joinTypes));
+           && ((rel instanceof Join join && !isInnerOrLeftJoin(join)) || readsRightOrFullJoin(rel.getInput(0).stripped()));
   }
 
   /**
@@ -443,9 +405,9 @@ public class JoinLeftInputPullUpProgram implements Program
   {
     if (rel instanceof Filter) {
       return readsCastOfLeftColumn(rel.getInput(0), fields, isLeftInput);
-    } else if (rel instanceof Join || rel instanceof Unnest) {
-      // The fields of the first input come first.
-      return readsCastOfLeftColumn(rel.getInput(0), fields, isLeftInput || rel instanceof Join);
+    } else if (rel instanceof Join) {
+      // The fields of the left input come first.
+      return readsCastOfLeftColumn(rel.getInput(0), fields, true);
     } else if (rel instanceof Project project) {
       final List<RexNode> expressions = fields.intersect(ImmutableBitSet.range(project.getProjects().size()))
                                               .toList()
@@ -499,10 +461,5 @@ public class JoinLeftInputPullUpProgram implements Program
   private static boolean isFilterOrProjection(final RelNode rel)
   {
     return rel instanceof Filter || (rel instanceof Project project && !project.containsOver());
-  }
-
-  private static RelNode skipFiltersAndProjections(final RelNode rel)
-  {
-    return isFilterOrProjection(rel) ? skipFiltersAndProjections(rel.getInput(0)) : rel;
   }
 }

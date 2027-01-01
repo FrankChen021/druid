@@ -20,17 +20,9 @@
 package org.apache.druid.sql.calcite;
 
 import com.google.common.collect.ImmutableList;
-import org.apache.druid.java.util.common.Intervals;
-import org.apache.druid.query.FilteredDataSource;
-import org.apache.druid.query.LookupDataSource;
 import org.apache.druid.query.QueryContext;
-import org.apache.druid.query.TableDataSource;
-import org.apache.druid.query.UnnestDataSource;
 import org.apache.druid.query.context.QueryContextParameters;
-import org.apache.druid.segment.column.ColumnType;
-import org.apache.druid.segment.join.JoinType;
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
-import org.apache.druid.sql.calcite.util.CalciteTests;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -523,53 +515,6 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
                 new Object[]{null, null},
                 new Object[]{"1", "xa"},
                 new Object[]{null, "xabc"}
-            )
-        )
-        .run();
-  }
-
-  /**
-   * The filter moves above the join, but the query still has to read only the segments with this time.
-   */
-  @Test
-  public void testUnnestOverJoinWithTimeOfLeftTable()
-  {
-    testBuilder()
-        .sql(
-            """
-                SELECT a.dim1, u.x
-                FROM foo a
-                LEFT JOIN lookup.lookyloo l ON a.dim2 = l.k
-                CROSS JOIN UNNEST(ARRAY[a.dim2, l.v]) AS u(x)
-                WHERE a.__time = TIMESTAMP '2000-01-01'"""
-        )
-        .expectedQuery(
-            newScanQueryBuilder()
-                .dataSource(
-                    UnnestDataSource.create(
-                        FilteredDataSource.create(
-                            join(
-                                new TableDataSource(CalciteTests.DATASOURCE1),
-                                new LookupDataSource("lookyloo"),
-                                "j0.",
-                                "(\"dim2\" == \"j0.k\")",
-                                JoinType.LEFT
-                            ),
-                            range("__time", ColumnType.LONG, timestamp("2000-01-01"), timestamp("2000-01-01"), false, false)
-                        ),
-                        expressionVirtualColumn("_j0.unnest", "array(\"dim2\",\"j0.v\")", ColumnType.STRING_ARRAY),
-                        null
-                    )
-                )
-                .intervals(querySegmentSpec(Intervals.of("2000-01-01T00:00:00.000Z/2000-01-01T00:00:00.001Z")))
-                .columns("dim1", "_j0.unnest")
-                .columnTypes(ColumnType.STRING, ColumnType.STRING)
-                .build()
-        )
-        .expectedResults(
-            ImmutableList.of(
-                new Object[]{"", "a"},
-                new Object[]{"", "xa"}
             )
         )
         .run();
