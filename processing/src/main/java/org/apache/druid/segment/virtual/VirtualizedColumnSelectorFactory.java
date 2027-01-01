@@ -52,7 +52,8 @@ public class VirtualizedColumnSelectorFactory extends VirtualizedColumnInspector
   @Override
   public ColumnCapabilities getColumnCapabilities(String columnName)
   {
-    if (FrameReaderUtils.ROW_MEMORY_COLUMNS.contains(columnName) && hidesBaseColumn()) {
+    // Dimensions of native queries don't need to have a name, so columnName can be null.
+    if (columnName != null && FrameReaderUtils.ROW_MEMORY_COLUMNS.contains(columnName) && hidesBaseColumn()) {
       // The rows of the base have other values than the rows of this factory, so nobody may copy them as they are.
       return null;
     }
