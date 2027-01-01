@@ -146,8 +146,8 @@ public class UnionQueryLogic implements QueryLogic
 
       List<Sequence<Object>> seqs = new ArrayList<>();
       for (int i = 0; i < runners.size(); i++) {
-        QueryPlus q = queryPlus.withQuery(unionQuery.queries.get(i));
-        QueryRunner runner = runners.get(i);
+        final QueryPlus q = queryPlus.withQuery(unionQuery.queries.get(i));
+        final QueryRunner runner = runners.get(i);
         // Each query starts when its rows are needed. Otherwise, they would all hold their merge buffers at the same time.
         seqs.add(new LazySequence<>(() -> runner.run(q, makeResponseContext())));
       }
@@ -157,7 +157,8 @@ public class UnionQueryLogic implements QueryLogic
 
     /**
      * Creates the response context for one of the queries.
-     * They can't share one, because it contains the number of servers that still have to respond, and the segments that these servers didn't find.
+     * They can't share one, because it counts the servers that still have to respond, and the rows that scans have read already:
+     * a scan with a limit would stop too early.
      */
     private static ResponseContext makeResponseContext()
     {

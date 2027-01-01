@@ -204,37 +204,77 @@ public class UnionQueryTest extends EmbeddedClusterTestBase
 
   private void verifyUnionAllSqlQueries(List<String> datasourceNames)
   {
-    cluster.callApi().verifySqlQuery(
-        "SELECT page, COUNT(*), SUM(ingested_events), SUM(added), SUM(deleted), SUM(delta) FROM (%s)"
-        + " WHERE __time >= '2013-08-31' AND __time < '2013-09-01'"
-        + " GROUP BY 1 ORDER BY 4 DESC LIMIT 3",
-        unionAll("SELECT * FROM %s", datasourceNames),
-        "Crimson Typhoon,3,3,2715.0,15.0,2700.0\n"
-        + "Striker Eureka,3,3,1377.0,387.0,990.0\n"
-        + "Cherno Alpha,3,3,369.0,36.0,333.0"
+    final String allRows = unionAll(
+        """
+            SELECT *
+            FROM %s""",
+        datasourceNames
     );
     cluster.callApi().verifySqlQuery(
-        "SELECT MIN(__time), MAX(__time) FROM (%s)",
-        unionAll("SELECT * FROM %s", datasourceNames),
+        """
+            SELECT
+              page,
+              COUNT(*),
+              SUM(ingested_events),
+              SUM(added),
+              SUM(deleted),
+              SUM(delta)
+            FROM (%s)
+            WHERE __time >= '2013-08-31'
+            AND __time < '2013-09-01'
+            GROUP BY 1
+            ORDER BY 4 DESC
+            LIMIT 3""",
+        allRows,
+        """
+            Crimson Typhoon,3,3,2715.0,15.0,2700.0
+            Striker Eureka,3,3,1377.0,387.0,990.0
+            Cherno Alpha,3,3,369.0,36.0,333.0"""
+    );
+    cluster.callApi().verifySqlQuery(
+        """
+            SELECT
+              MIN(__time),
+              MAX(__time)
+            FROM (%s)""",
+        allRows,
         "2013-08-31T01:02:33.000Z,2013-09-01T12:41:27.000Z"
     );
     cluster.callApi().verifySqlQuery(
-        "SELECT COUNT(*), SUM(ingested_events), SUM(added), SUM(deleted), SUM(delta) FROM (%s)"
-        + " WHERE \"language\" = 'en' AND __time >= '2013-08-31' AND __time < '2013-09-01'",
-        unionAll("SELECT * FROM %s", datasourceNames),
+        """
+            SELECT
+              COUNT(*),
+              SUM(ingested_events),
+              SUM(added),
+              SUM(deleted),
+              SUM(delta)
+            FROM (%s)
+            WHERE "language" = 'en'
+            AND __time >= '2013-08-31'
+            AND __time < '2013-09-01'""",
+        allRows,
         "6,6,1548.0,987.0,561.0"
     );
     cluster.callApi().verifySqlQuery(
         unionAll(
-            "SELECT COUNT(*), SUM(ingested_events), SUM(added), SUM(deleted), SUM(delta)"
-            + " FROM %s"
-            + " WHERE \"language\" = 'en' AND __time >= '2013-08-31' AND __time < '2013-09-01'",
+            """
+                SELECT
+                  COUNT(*),
+                  SUM(ingested_events),
+                  SUM(added),
+                  SUM(deleted),
+                  SUM(delta)
+                FROM %s
+                WHERE "language" = 'en'
+                AND __time >= '2013-08-31'
+                AND __time < '2013-09-01'""",
             datasourceNames
         ),
         null,
-        "2,2,516.0,329.0,187.0\n"
-        + "2,2,516.0,329.0,187.0\n"
-        + "2,2,516.0,329.0,187.0"
+        """
+            2,2,516.0,329.0,187.0
+            2,2,516.0,329.0,187.0
+            2,2,516.0,329.0,187.0"""
     );
     // The Broker combines the results of the inputs, because the data servers can't run a GROUP BY as part of a union.
     cluster.callApi().verifySqlQuery(
@@ -255,10 +295,11 @@ public class UnionQueryTest extends EmbeddedClusterTestBase
                 GROUP BY 1""",
             datasourceNames
         ),
-        "en,12\n"
-        + "ja,6\n"
-        + "ru,6\n"
-        + "zh,6"
+        """
+            en,12
+            ja,6
+            ru,6
+            zh,6"""
     );
   }
 

@@ -210,6 +210,32 @@ public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTes
   }
 
   /**
+   * The same if the Broker reads the union as a subquery, and reads the rows of its inputs itself.
+   */
+  @Test
+  public void testCountOverUnionAllWithLimitedInput()
+  {
+    skipVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT COUNT(*)
+                FROM (
+                  SELECT k
+                  FROM lookup.lookyloo
+                  UNION ALL
+                  (
+                    SELECT v
+                    FROM lookup.lookyloo
+                    LIMIT 1
+                  )
+                )"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{5L}))
+        .run();
+  }
+
+  /**
    * The Broker doesn't hold the rows of the inputs in memory, so they don't count as rows of subqueries.
    */
   @Test
