@@ -20,6 +20,7 @@
 package org.apache.druid.msq.logical.stages;
 
 import com.google.common.collect.Lists;
+import org.apache.calcite.rel.RelNode;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.frame.key.ClusterBy;
 import org.apache.druid.frame.key.KeyColumn;
@@ -31,9 +32,12 @@ import org.apache.druid.msq.logical.StageMaker;
 import org.apache.druid.msq.querykit.QueryKitUtils;
 import org.apache.druid.msq.querykit.common.SortMergeJoinStageProcessor;
 import org.apache.druid.query.JoinAlgorithm;
+import org.apache.druid.query.JoinDataSource;
+import org.apache.druid.query.LookupDataSource;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.segment.join.JoinConditionAnalysis;
 import org.apache.druid.segment.join.JoinType;
+import org.apache.druid.segment.join.lookup.LookupColumnSelectorFactory;
 import org.apache.druid.sql.calcite.expression.DruidExpression;
 import org.apache.druid.sql.calcite.expression.Expressions;
 import org.apache.druid.sql.calcite.planner.Calcites;
@@ -43,7 +47,11 @@ import org.apache.druid.sql.calcite.planner.querygen.SourceDescProducer.SourceDe
 import org.apache.druid.sql.calcite.rel.DruidJoinQueryRel;
 import org.apache.druid.sql.calcite.rel.VirtualColumnRegistry;
 import org.apache.druid.sql.calcite.rel.logical.DruidJoin;
+import org.apache.druid.sql.calcite.rel.logical.DruidProject;
+import org.apache.druid.sql.calcite.rel.logical.DruidTableScan;
+import org.apache.druid.sql.calcite.table.DruidTable;
 
+import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -133,6 +141,11 @@ public class JoinStage
 
   private static LogicalStage buildBroadcastJoin(List<LogicalStage> inputStages, DruidNodeStack stack, DruidJoin join)
   {
+    final LogicalStage lookupJoin = buildLookupJoin(inputStages, stack, join);
+    if (lookupJoin != null) {
+      return lookupJoin;
+    }
+
     PlannerContext plannerContext = stack.getPlannerContext();
     List<LogicalInputSpec> inputDescs = new ArrayList<>();
     inputDescs.add(LogicalInputSpec.of(inputStages.get(0)));
@@ -141,6 +154,56 @@ public class JoinStage
     }
     SourceDesc unnestSD = join.getSourceDesc(plannerContext, Lists.transform(inputDescs, LogicalInputSpec::getSourceDesc));
     return new SegmentMapStage(unnestSD, inputDescs);
+  }
+
+  /**
+   * Builds a join that uses the lookup which each worker already has in memory.
+   * Otherwise a stage would have to read all its entries, and each worker would keep a copy of them for the join.
+   * That needs too much memory for a large lookup, and some lookups can't return all their entries.
+   * <p>
+   * Returns null if the right input isn't a plain lookup, or if the condition reads its value column.
+   * A lookup can only find entries by their key.
+   */
+  @Nullable
+  private static LogicalStage buildLookupJoin(
+      final List<LogicalStage> inputStages,
+      final DruidNodeStack stack,
+      final DruidJoin join
+  )
+  {
+    final LookupDataSource lookup = getLookup(join.getRight());
+    if (lookup == null) {
+      return null;
+    }
+
+    final LogicalInputSpec leftInput = LogicalInputSpec.of(inputStages.get(0));
+    final SourceDesc sourceDesc = join.getSourceDesc(
+        stack.getPlannerContext(),
+        List.of(leftInput.getSourceDesc(), new SourceDesc(lookup, inputStages.get(1).getLogicalRowSignature()))
+    );
+    final JoinConditionAnalysis condition = ((JoinDataSource) sourceDesc.dataSource).getConditionAnalysis();
+    final boolean readsOnlyKey =
+        condition.getNonEquiConditions().isEmpty()
+        && condition.getRightEquiConditionKeys().stream().allMatch(LookupColumnSelectorFactory.KEY_COLUMN::equals);
+    return readsOnlyKey || condition.isAlwaysTrue() || condition.isAlwaysFalse()
+           ? new SegmentMapStage(sourceDesc, List.of(leftInput))
+           : null;
+  }
+
+  /**
+   * Returns the lookup that a node reads, or null if the node reads something else or has a filter or computed columns.
+   */
+  @Nullable
+  private static LookupDataSource getLookup(final RelNode node)
+  {
+    if (node instanceof DruidProject project && project.isMapping()) {
+      return getLookup(project.getInput());
+    } else if (node instanceof DruidTableScan scan) {
+      final DruidTable table = scan.getTable().unwrap(DruidTable.class);
+      return table != null && table.getDataSource() instanceof LookupDataSource lookup ? lookup : null;
+    } else {
+      return null;
+    }
   }
 
   private static LogicalStage buildMergeJoin(List<LogicalStage> inputStages, DruidNodeStack stack, DruidJoin join)
