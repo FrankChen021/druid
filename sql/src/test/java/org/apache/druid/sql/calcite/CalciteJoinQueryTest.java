@@ -6469,11 +6469,14 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   {
     Map<String, Object> context = new HashMap<>(QUERY_CONTEXT_DEFAULT);
     testQuery(
-        "with t1 as (\n"
-        + "select * from foo, unnest(MV_TO_ARRAY(\"dim3\")) as u(d3)\n"
-        + ")\n"
-        + "select t1.dim3, t1.d3, t2.dim2 from t1 JOIN numfoo as t2\n"
-        + "ON t1.d3 = t2.\"dim2\"",
+        """
+            with t1 as (
+              select *
+              from foo, unnest(MV_TO_ARRAY("dim3")) as u(d3)
+            )
+            select t1.dim3, t1.d3, t2.dim2
+            from t1
+            JOIN numfoo as t2 ON t1.d3 = t2."dim2\"""",
         context,
         ImmutableList.of(
             newScanQueryBuilder()
@@ -6574,12 +6577,22 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   {
     Map<String, Object> context = new HashMap<>(QUERY_CONTEXT_DEFAULT);
     testQuery(
-        "with t1 as (\n"
-        + "select * from (SELECT * from foo JOIN (select dim2 as t from foo where dim2 IN ('a','b','ab','abc')) ON dim2=t), "
-        + " unnest(MV_TO_ARRAY(\"dim3\")) as u(d3) \n"
-        + ")\n"
-        + "select t1.dim3, t1.d3, t2.dim2 from t1 JOIN numfoo as t2\n"
-        + "ON t1.d3 = t2.\"dim2\"",
+        """
+            with t1 as (
+              select *
+              from (
+                SELECT *
+                from foo
+                JOIN (
+                  select dim2 as t
+                  from foo
+                  where dim2 IN ('a','b','ab','abc')
+                ) ON dim2=t
+              ), unnest(MV_TO_ARRAY("dim3")) as u(d3)
+            )
+            select t1.dim3, t1.d3, t2.dim2
+            from t1
+            JOIN numfoo as t2 ON t1.d3 = t2."dim2\"""",
         context,
         ImmutableList.of(
             newScanQueryBuilder()
@@ -6642,11 +6655,15 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   public void testSelfJoinsWithUnnestOnLeftAndRight()
   {
     Map<String, Object> context = new HashMap<>(QUERY_CONTEXT_DEFAULT);
-    String sql = "with t1 as (\n"
-        + "select * from foo, unnest(MV_TO_ARRAY(\"dim3\")) as u(d3)\n"
-        + ")\n"
-        + "select t1.dim3, t1.d3, t2.dim2 from t1 JOIN t1 as t2\n"
-        + "ON t1.d3 = t2.d3";
+    final String sql =
+        """
+            with t1 as (
+              select *
+              from foo, unnest(MV_TO_ARRAY("dim3")) as u(d3)
+            )
+            select t1.dim3, t1.d3, t2.dim2
+            from t1
+            JOIN t1 as t2 ON t1.d3 = t2.d3""";
     ImmutableList<Query<?>> expectedQueries =
         ImmutableList.of(
             newScanQueryBuilder()
