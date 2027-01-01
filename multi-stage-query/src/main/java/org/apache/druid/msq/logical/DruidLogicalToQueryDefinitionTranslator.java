@@ -32,6 +32,7 @@ import org.apache.druid.msq.logical.stages.UnnestStage;
 import org.apache.druid.query.groupby.orderby.OrderByColumnSpec;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.querygen.DruidQueryGenerator.DruidNodeStack;
+import org.apache.druid.sql.calcite.planner.querygen.PostAggregatorRewriter;
 import org.apache.druid.sql.calcite.rel.DruidQuery;
 import org.apache.druid.sql.calcite.rel.logical.DruidJoin;
 import org.apache.druid.sql.calcite.rel.logical.DruidLogicalNode;
@@ -66,7 +67,7 @@ public class DruidLogicalToQueryDefinitionTranslator
   public LogicalStage translate(DruidLogicalNode relRoot)
   {
     DruidNodeStack stack = new DruidNodeStack(plannerContext);
-    stack.push(relRoot);
+    stack.push(PostAggregatorRewriter.rewriteForStages(plannerContext, relRoot));
     LogicalStage logicalStage = buildStageFor(stack);
     return logicalStage;
   }

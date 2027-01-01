@@ -152,7 +152,7 @@ public class DruidQueryGenerator
   public DruidQuery buildQuery()
   {
     DruidNodeStack stack = new DruidNodeStack(vertexFactory.plannerContext);
-    stack.push(relRoot);
+    stack.push(PostAggregatorRewriter.rewriteForQueries(vertexFactory.plannerContext, relRoot));
     Vertex vertex = buildVertexFor(stack);
     return vertex.buildQuery(true);
   }
