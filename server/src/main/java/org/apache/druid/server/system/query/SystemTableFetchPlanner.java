@@ -20,6 +20,7 @@
 package org.apache.druid.server.system.query;
 
 import com.google.common.annotations.VisibleForTesting;
+import org.apache.druid.discovery.NodeRole;
 import org.apache.druid.query.DataSource;
 import org.apache.druid.query.Druids;
 import org.apache.druid.query.Query;
@@ -69,16 +70,13 @@ public class SystemTableFetchPlanner
   /**
    * Returns the query with each system table that is fetched from other services replaced by the Scan that fetches it,
    * as a subquery. This is for {@code EXPLAIN PLAN FOR}: to run the query, {@link SystemTableQueryClient} replaces the
-   * tables with the fetched rows instead.
+   * tables with the fetched rows instead. The table in each Scan says which services the Scan is sent to.
    *
    * <p>Tables that the Broker reads by itself are left as they are, and so are tables without a descriptor, which can't
    * be queried.</p>
    */
   public Query<?> withFetchScans(final Query<?> query)
   {
-    if (!SystemTableDataSource.readsSystemTable(query.getDataSource())) {
-      return query;
-    }
     // SQL gives the tables this scope only when it runs the query.
     final Query<?> clusterQuery = query.withDataSource(
         SystemTableDataSource.withScope(query.getDataSource(), SystemTableDataSource.Scope.CLUSTER)
@@ -89,12 +87,24 @@ public class SystemTableFetchPlanner
             (innerQuery, outerQuery) -> innerQuery,
             (systemTable, owningQuery) -> {
               final SystemTableDescriptor descriptor = tableDescriptors.get(systemTable.getTable());
-              return descriptor == null
-                     ? systemTable
-                     : new QueryDataSource(makeFetchScan(systemTable, descriptor, owningQuery));
+              if (descriptor == null) {
+                return systemTable;
+              }
+              final ScanQuery fetchScan = makeFetchScan(systemTable, descriptor, owningQuery);
+              return new QueryDataSource(fetchScan.withDataSource(withFetchTarget(systemTable, descriptor)));
             }
         )
     );
+  }
+
+  private static SystemTableDataSource withFetchTarget(
+      final SystemTableDataSource dataSource,
+      final SystemTableDescriptor descriptor
+  )
+  {
+    // Sort the roles, since the order of the set can differ each time.
+    final List<String> nodeRoles = descriptor.getNodeRoles().stream().map(NodeRole::getJsonName).sorted().toList();
+    return dataSource.withFetchTarget(nodeRoles, descriptor.getTargetNodes().name());
   }
 
   /**

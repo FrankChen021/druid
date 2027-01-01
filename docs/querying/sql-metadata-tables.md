@@ -197,7 +197,12 @@ The plan shows each fetch as a Scan subquery on a `systemTable` datasource, in t
   "type": "query",
   "query": {
     "queryType": "scan",
-    "dataSource": {"type": "systemTable", "table": "server_properties"},
+    "dataSource": {
+      "type": "systemTable",
+      "table": "server_properties",
+      "nodeRoles": ["broker", "coordinator", "historical", "indexer", "middleManager", "overlord", "peon", "router"],
+      "targetNodes": "ALL_NODES"
+    },
     "filter": {"type": "equals", "column": "property", "matchValueType": "STRING", "matchValue": "druid.host"},
     "columns": ["service_name", "property"],
     ...
@@ -205,7 +210,13 @@ The plan shows each fetch as a Scan subquery on a `systemTable` datasource, in t
 }
 ```
 
-The Broker sends this Scan to each service, and runs the rest of the plan itself.
+The Broker sends this Scan to the services that `nodeRoles` and `targetNodes` describe, and runs the rest of the plan itself:
+
+- `nodeRoles`: The roles of the services that serve the table.
+- `targetNodes`: `ALL_NODES` if the Broker sends the Scan to every service with one of these roles, or `LEADER_ONLY` if it sends the Scan only to the current leader.
+
+These two fields only appear in the plan. Druid ignores them in a native query.
+
 If the Scan has no `filter`, each service returns all its rows, and the Broker applies the filters of the query.
 
 ### SEGMENTS table

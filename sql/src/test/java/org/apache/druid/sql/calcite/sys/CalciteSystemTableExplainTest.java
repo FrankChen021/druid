@@ -62,7 +62,12 @@ public class CalciteSystemTableExplainTest extends BaseCalciteQueryTest
             "type": "query",
             "query": {
               "queryType": "scan",
-              "dataSource": {"type": "systemTable", "table": "server_properties"},
+              "dataSource": {
+                "type": "systemTable",
+                "table": "server_properties",
+                "nodeRoles": ["broker", "coordinator", "historical", "indexer", "middleManager", "overlord", "peon", "router"],
+                "targetNodes": "ALL_NODES"
+              },
               "filter": {"type": "equals", "column": "property", "matchValueType": "STRING", "matchValue": "druid.host"},
               "columns": ["service_name", "property"]
             }
@@ -96,7 +101,12 @@ public class CalciteSystemTableExplainTest extends BaseCalciteQueryTest
               "type": "query",
               "query": {
                 "queryType": "scan",
-                "dataSource": {"type": "systemTable", "table": "server_properties"},
+                "dataSource": {
+                  "type": "systemTable",
+                  "table": "server_properties",
+                  "nodeRoles": ["broker", "coordinator", "historical", "indexer", "middleManager", "overlord", "peon", "router"],
+                  "targetNodes": "ALL_NODES"
+                },
                 "columns": ["server", "service_name", "node_roles", "property", "value", "error_message"]
               }
             },
@@ -108,7 +118,12 @@ public class CalciteSystemTableExplainTest extends BaseCalciteQueryTest
                   "type": "query",
                   "query": {
                     "queryType": "scan",
-                    "dataSource": {"type": "systemTable", "table": "server_properties"},
+                    "dataSource": {
+                      "type": "systemTable",
+                      "table": "server_properties",
+                      "nodeRoles": ["broker", "coordinator", "historical", "indexer", "middleManager", "overlord", "peon", "router"],
+                      "targetNodes": "ALL_NODES"
+                    },
                     "columns": ["server", "property", "value"]
                   }
                 },
@@ -146,7 +161,12 @@ public class CalciteSystemTableExplainTest extends BaseCalciteQueryTest
             "type": "query",
             "query": {
               "queryType": "scan",
-              "dataSource": {"type": "systemTable", "table": "server_properties"},
+              "dataSource": {
+                "type": "systemTable",
+                "table": "server_properties",
+                "nodeRoles": ["broker", "coordinator", "historical", "indexer", "middleManager", "overlord", "peon", "router"],
+                "targetNodes": "ALL_NODES"
+              },
               "columns": ["server", "service_name", "node_roles", "property", "value", "error_message"]
             }
           },

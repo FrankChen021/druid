@@ -23,10 +23,10 @@ import org.apache.druid.query.Druids;
 import org.apache.druid.query.Query;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.SystemTableDataSource;
-import org.apache.druid.query.TableDataSource;
 import org.apache.druid.query.scan.ScanQuery;
 import org.apache.druid.server.system.table.QueryContextParametersTableDescriptor;
 import org.apache.druid.server.system.table.ServerPropertiesTableDescriptor;
+import org.apache.druid.server.system.table.SupervisorTableDescriptor;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -44,7 +44,9 @@ public class SystemTableFetchPlannerTest
           ServerPropertiesTableDescriptor.TABLE_NAME,
           new ServerPropertiesTableDescriptor(),
           QueryContextParametersTableDescriptor.TABLE_NAME,
-          new QueryContextParametersTableDescriptor()
+          new QueryContextParametersTableDescriptor(),
+          SupervisorTableDescriptor.TABLE_NAME,
+          new SupervisorTableDescriptor()
       )
   );
 
@@ -59,6 +61,11 @@ public class SystemTableFetchPlannerTest
     final SystemTableDataSource table =
         Assertions.assertInstanceOf(SystemTableDataSource.class, fetchScan.getDataSource());
     Assertions.assertEquals(ServerPropertiesTableDescriptor.TABLE_NAME, table.getTable());
+    Assertions.assertEquals(
+        List.of("broker", "coordinator", "historical", "indexer", "middleManager", "overlord", "peon", "router"),
+        table.getNodeRoles()
+    );
+    Assertions.assertEquals("ALL_NODES", table.getTargetNodes());
     Assertions.assertEquals(List.of("property"), fetchScan.getColumns());
     // No deadline is added, since it would be different each time.
     Assertions.assertEquals(query.getContext(), fetchScan.getContext());
@@ -79,11 +86,15 @@ public class SystemTableFetchPlannerTest
   }
 
   @Test
-  public void testQueryOnRegularTableIsUnchanged()
+  public void testTableServedByLeaderShowsLeaderAsTarget()
   {
-    final Query<?> query = scan(ServerPropertiesTableDescriptor.TABLE_NAME, "property")
-        .withDataSource(new TableDataSource("foo"));
-    Assertions.assertSame(query, planner.withFetchScans(query));
+    final Query<?> explained = planner.withFetchScans(scan(SupervisorTableDescriptor.TABLE_NAME, "supervisor_id"));
+
+    final QueryDataSource dataSource = Assertions.assertInstanceOf(QueryDataSource.class, explained.getDataSource());
+    final SystemTableDataSource table =
+        Assertions.assertInstanceOf(SystemTableDataSource.class, dataSource.getQuery().getDataSource());
+    Assertions.assertEquals(List.of("overlord"), table.getNodeRoles());
+    Assertions.assertEquals("LEADER_ONLY", table.getTargetNodes());
   }
 
   private static ScanQuery scan(final String table, final String column)

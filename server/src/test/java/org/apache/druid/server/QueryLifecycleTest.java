@@ -212,6 +212,14 @@ public class QueryLifecycleTest
   }
 
   @Test
+  public void testExplainQueryReturnsQueryOnRegularTableUnchanged()
+  {
+    replayAll();
+    injector.injectMembers(this);
+    Assertions.assertSame(query, queryLifecycleFactory.explainQuery(query));
+  }
+
+  @Test
   public void testRunSimple_preauthorizedAsSuperuser()
   {
     EasyMock.expect(queryConfig.getContext()).andReturn(QueryContext.empty()).anyTimes();

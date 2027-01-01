@@ -21,6 +21,7 @@ package org.apache.druid.query;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.google.common.base.Preconditions;
 import org.apache.druid.error.DruidException;
@@ -47,6 +48,9 @@ import java.util.Set;
  *
  * <p>Neither the access nor the scope is serialized, so a client can't supply them, and a query that is sent to another
  * service reads only that service's rows, under the access that service attaches.</p>
+ *
+ * <p>In the output of {@code EXPLAIN PLAN FOR}, the table also says which services its rows are fetched from, see
+ * {@link #withFetchTarget}. This is never read from JSON, so a client can't choose the services.</p>
  */
 public class SystemTableDataSource extends LeafDataSource
 {
@@ -81,24 +85,70 @@ public class SystemTableDataSource extends LeafDataSource
 
   private final Scope scope;
 
+  @Nullable
+  private final List<String> nodeRoles;
+
+  @Nullable
+  private final String targetNodes;
+
   @JsonCreator
   public SystemTableDataSource(@JsonProperty("table") final String table)
   {
-    this(table, null, Scope.LOCAL);
+    this(table, null, Scope.LOCAL, null, null);
   }
 
-  private SystemTableDataSource(final String table, @Nullable final SystemTableAccess access, final Scope scope)
+  private SystemTableDataSource(
+      final String table,
+      @Nullable final SystemTableAccess access,
+      final Scope scope,
+      @Nullable final List<String> nodeRoles,
+      @Nullable final String targetNodes
+  )
   {
     this.table = Preconditions.checkNotNull(table, "table");
     this.qualifiedTableName = "sys." + table;
     this.access = access;
     this.scope = Preconditions.checkNotNull(scope, "scope");
+    this.nodeRoles = nodeRoles;
+    this.targetNodes = targetNodes;
   }
 
   @JsonProperty
   public String getTable()
   {
     return table;
+  }
+
+  /**
+   * Returns the roles of the services that the table is fetched from, or null outside {@code EXPLAIN PLAN FOR}.
+   */
+  @JsonProperty
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  @Nullable
+  public List<String> getNodeRoles()
+  {
+    return nodeRoles;
+  }
+
+  /**
+   * Returns which of the services with {@link #getNodeRoles()} the table is fetched from, such as all of them or only
+   * the leader, or null outside {@code EXPLAIN PLAN FOR}.
+   */
+  @JsonProperty
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  @Nullable
+  public String getTargetNodes()
+  {
+    return targetNodes;
+  }
+
+  /**
+   * Returns a copy of this datasource that says which services the table is fetched from.
+   * This is only for showing the table in {@code EXPLAIN PLAN FOR}: it doesn't change which services are queried.
+   */
+  public SystemTableDataSource withFetchTarget(final List<String> nodeRoles, final String targetNodes)
+  {
+    return new SystemTableDataSource(table, access, scope, List.copyOf(nodeRoles), targetNodes);
   }
 
   /**
@@ -151,7 +201,7 @@ public class SystemTableDataSource extends LeafDataSource
    */
   public SystemTableDataSource withAccess(final SystemTableAccess access)
   {
-    return new SystemTableDataSource(table, Preconditions.checkNotNull(access, "access"), scope);
+    return new SystemTableDataSource(table, Preconditions.checkNotNull(access, "access"), scope, nodeRoles, targetNodes);
   }
 
   /**
@@ -169,7 +219,7 @@ public class SystemTableDataSource extends LeafDataSource
    */
   public SystemTableDataSource withScope(final Scope scope)
   {
-    return new SystemTableDataSource(table, access, scope);
+    return new SystemTableDataSource(table, access, scope, nodeRoles, targetNodes);
   }
 
   @Override
@@ -233,13 +283,15 @@ public class SystemTableDataSource extends LeafDataSource
     final SystemTableDataSource that = (SystemTableDataSource) o;
     return scope == that.scope
            && Objects.equals(table, that.table)
-           && Objects.equals(access, that.access);
+           && Objects.equals(access, that.access)
+           && Objects.equals(nodeRoles, that.nodeRoles)
+           && Objects.equals(targetNodes, that.targetNodes);
   }
 
   @Override
   public int hashCode()
   {
-    return Objects.hash(table, access, scope);
+    return Objects.hash(table, access, scope, nodeRoles, targetNodes);
   }
 
   @Override

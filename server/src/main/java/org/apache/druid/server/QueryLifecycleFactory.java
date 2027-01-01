@@ -29,6 +29,7 @@ import org.apache.druid.query.Query;
 import org.apache.druid.query.QueryConfigProvider;
 import org.apache.druid.query.QueryRunnerFactoryConglomerate;
 import org.apache.druid.query.QuerySegmentWalker;
+import org.apache.druid.query.SystemTableDataSource;
 import org.apache.druid.query.policy.PolicyEnforcer;
 import org.apache.druid.server.broker.QueryConfigSnapshot;
 import org.apache.druid.server.log.RequestLogger;
@@ -146,10 +147,14 @@ public class QueryLifecycleFactory
   }
 
   /**
-   * Returns the query with the Scans that the Broker sends to other services to fetch the system tables in it.
+   * Returns the query that {@code EXPLAIN PLAN FOR} shows.
+   * If the query reads system tables, it has the Scans that the Broker sends to other services to fetch them.
    */
   public Query<?> explainQuery(final Query<?> query)
   {
+    if (!SystemTableDataSource.readsSystemTable(query.getDataSource())) {
+      return query;
+    }
     return new SystemTableFetchPlanner(systemTableDescriptors).withFetchScans(query);
   }
 }
