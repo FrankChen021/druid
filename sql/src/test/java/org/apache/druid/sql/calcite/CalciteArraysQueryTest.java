@@ -7243,6 +7243,74 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testUnnestArrayComputedInSubquery()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim4, u
+                FROM (
+                  SELECT
+                    ARRAY[dim1, dim2] AS a,
+                    dim4
+                  FROM numfoo
+                )
+                CROSS JOIN UNNEST(a) AS t(u)"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"a", ""},
+                new Object[]{"a", "a"},
+                new Object[]{"a", "10.1"},
+                new Object[]{"a", null},
+                new Object[]{"a", "2"},
+                new Object[]{"a", ""},
+                new Object[]{"b", "1"},
+                new Object[]{"b", "a"},
+                new Object[]{"b", "def"},
+                new Object[]{"b", "abc"},
+                new Object[]{"b", "abc"},
+                new Object[]{"b", null}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testUnnestArrayComputedInSubqueryWithColumnOfOtherType()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT m1, u
+                FROM (
+                  SELECT
+                    ARRAY[dim1, dim2] AS a,
+                    m1
+                  FROM numfoo
+                )
+                CROSS JOIN UNNEST(a) AS t(u)"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{1.0f, ""},
+                new Object[]{1.0f, "a"},
+                new Object[]{2.0f, "10.1"},
+                new Object[]{2.0f, null},
+                new Object[]{3.0f, "2"},
+                new Object[]{3.0f, ""},
+                new Object[]{4.0f, "1"},
+                new Object[]{4.0f, "a"},
+                new Object[]{5.0f, "def"},
+                new Object[]{5.0f, "abc"},
+                new Object[]{6.0f, "abc"},
+                new Object[]{6.0f, null}
+            )
+        )
+        .run();
+  }
+
+  @Test
   public void testBooleanConstExprArray()
   {
     ExprEval exprEval = ExprEval.ofArray(ExpressionType.LONG_ARRAY, new Long[]{1L, 0L, null});
