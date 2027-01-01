@@ -344,8 +344,11 @@ public class EqualityFilter extends AbstractOptimizableDimFilter implements Filt
       if (matchValueType.isPrimitive()) {
         final StringValueSetIndexes stringValueSetIndexes = indexSupplier.as(StringValueSetIndexes.class);
         if (stringValueSetIndexes != null) {
-
-          return stringValueSetIndexes.forValue(matchValueEval.asString());
+          // A JSON field can have LONG and DOUBLE values. The text "10" finds 10 and 10.0, but "10.0" only finds 10.0.
+          final ExprEval<?> wholeNumber = matchValueType.isNumeric()
+                                          ? ExprEval.castForEqualityComparison(matchValueEval, ExpressionType.LONG)
+                                          : null;
+          return stringValueSetIndexes.forValue((wholeNumber == null ? matchValueEval : wholeNumber).asString());
         }
       }
     }

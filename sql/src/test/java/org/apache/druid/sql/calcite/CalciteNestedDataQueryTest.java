@@ -759,6 +759,63 @@ public abstract class CalciteNestedDataQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testGroupByWithInFilterOnFieldWithArrays()
+  {
+    // obj.c is an array in some rows
+    testQuery(
+        """
+            SELECT str, COUNT(*)
+            FROM druid.all_auto
+            WHERE JSON_VALUE(obj, '$.c') IN ('hello', '12.3')
+            GROUP BY str""",
+        ImmutableList.of(
+            GroupByQuery.builder()
+                        .setDataSource(DATA_SOURCE_ALL)
+                        .setInterval(querySegmentSpec(Filtration.eternity()))
+                        .setGranularity(Granularities.ALL)
+                        .setVirtualColumns(new NestedFieldVirtualColumn("obj", "$.c", "v0", ColumnType.STRING))
+                        .setDimFilter(in("v0", ImmutableList.of("12.3", "hello")))
+                        .setDimensions(dimensions(new DefaultDimensionSpec("str", "d0")))
+                        .setAggregatorSpecs(aggregators(new CountAggregatorFactory("a0")))
+                        .setContext(QUERY_CONTEXT_DEFAULT)
+                        .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"c", 1L},
+            new Object[]{"d", 1L}
+        )
+    );
+  }
+
+  @Test
+  public void testGroupByWithFilterOnFieldWithLongsAndDoubles()
+  {
+    // complexObj.x is 11 in the row that matches, and 4.4 in another one
+    testQuery(
+        """
+            SELECT str, COUNT(*)
+            FROM druid.all_auto
+            WHERE JSON_VALUE(complexObj, '$.x' RETURNING DOUBLE) = 11
+            GROUP BY str""",
+        ImmutableList.of(
+            GroupByQuery.builder()
+                        .setDataSource(DATA_SOURCE_ALL)
+                        .setInterval(querySegmentSpec(Filtration.eternity()))
+                        .setGranularity(Granularities.ALL)
+                        .setVirtualColumns(new NestedFieldVirtualColumn("complexObj", "$.x", "v0", ColumnType.DOUBLE))
+                        .setDimFilter(equality("v0", 11.0, ColumnType.DOUBLE))
+                        .setDimensions(dimensions(new DefaultDimensionSpec("str", "d0")))
+                        .setAggregatorSpecs(aggregators(new CountAggregatorFactory("a0")))
+                        .setContext(QUERY_CONTEXT_DEFAULT)
+                        .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"c", 1L}
+        )
+    );
+  }
+
+  @Test
   public void testGroupByRootPath()
   {
     testQuery(

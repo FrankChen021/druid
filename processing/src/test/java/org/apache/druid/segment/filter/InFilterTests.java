@@ -40,6 +40,8 @@ import org.apache.druid.query.extraction.ExtractionFn;
 import org.apache.druid.query.extraction.JavaScriptExtractionFn;
 import org.apache.druid.query.extraction.MapLookupExtractor;
 import org.apache.druid.query.filter.DimFilter;
+import org.apache.druid.query.filter.DruidObjectPredicate;
+import org.apache.druid.query.filter.DruidPredicateMatch;
 import org.apache.druid.query.filter.Filter;
 import org.apache.druid.query.filter.InDimFilter;
 import org.apache.druid.query.filter.NotDimFilter;
@@ -797,6 +799,22 @@ public class InFilterTests
           "Invalid IN filter on column [dim0], exactly one of values or sortedValues must be non-null",
           t.getMessage()
       );
+    }
+
+    @Test
+    public void testArrayPredicate()
+    {
+      final DruidObjectPredicate<Object[]> withoutNull =
+          new TypedInFilter.PredicateFactory(Arrays.asList("a", "b"), ColumnType.STRING).makeArrayPredicate(null);
+      Assertions.assertEquals(DruidPredicateMatch.FALSE, withoutNull.apply(new Object[]{"a"}));
+      Assertions.assertEquals(DruidPredicateMatch.FALSE, withoutNull.apply(new Object[]{"a", "b"}));
+      Assertions.assertEquals(DruidPredicateMatch.UNKNOWN, withoutNull.apply(null));
+
+      final DruidObjectPredicate<Object[]> withNull =
+          new TypedInFilter.PredicateFactory(Arrays.asList(null, 1L), ColumnType.LONG).makeArrayPredicate(null);
+      Assertions.assertEquals(DruidPredicateMatch.FALSE, withNull.apply(new Object[]{1L}));
+      Assertions.assertEquals(DruidPredicateMatch.FALSE, withNull.apply(new Object[]{null}));
+      Assertions.assertEquals(DruidPredicateMatch.TRUE, withNull.apply(null));
     }
 
     @Test

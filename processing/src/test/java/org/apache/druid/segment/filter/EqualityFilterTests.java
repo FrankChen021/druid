@@ -1347,6 +1347,40 @@ public class EqualityFilterTests
     }
 
     @Test
+    public void testNestedColumnWithLongsAndDoubles()
+    {
+      /*
+        dim0 .. nested.number
+        "0"  .. 0L
+        "1"  .. 10.1
+        "2"  .. null
+        "3"  .. 120L
+        "4"  .. 60.0
+        "5"  .. 12345L
+       */
+      Assumptions.assumeTrue(canTestArrayColumns());
+
+      // whole numbers match both types
+      assertFilterMatches(new EqualityFilter("nested.number", ColumnType.LONG, 120L, null), ImmutableList.of("3"));
+      assertFilterMatches(new EqualityFilter("nested.number", ColumnType.DOUBLE, 120.0, null), ImmutableList.of("3"));
+      assertFilterMatches(new EqualityFilter("nested.number", ColumnType.FLOAT, 120.0f, null), ImmutableList.of("3"));
+      assertFilterMatches(new EqualityFilter("nested.number", ColumnType.LONG, 60L, null), ImmutableList.of("4"));
+      assertFilterMatches(new EqualityFilter("nested.number", ColumnType.DOUBLE, 60.0, null), ImmutableList.of("4"));
+      assertFilterMatches(
+          NotDimFilter.of(new EqualityFilter("nested.number", ColumnType.DOUBLE, 120.0, null)),
+          ImmutableList.of("0", "1", "4", "5")
+      );
+
+      // numbers with a fraction only match doubles
+      assertFilterMatches(new EqualityFilter("nested.number", ColumnType.DOUBLE, 10.1, null), ImmutableList.of("1"));
+      assertFilterMatches(new EqualityFilter("nested.number", ColumnType.DOUBLE, 120.5, null), ImmutableList.of());
+      assertFilterMatches(
+          NotDimFilter.of(new EqualityFilter("nested.number", ColumnType.DOUBLE, 10.1, null)),
+          ImmutableList.of("0", "3", "4", "5")
+      );
+    }
+
+    @Test
     public void testArraysAsMvds()
     {
       Assumptions.assumeTrue(canTestArrayColumns());

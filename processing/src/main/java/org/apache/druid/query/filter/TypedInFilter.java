@@ -60,6 +60,7 @@ import org.apache.druid.segment.DimensionHandlerUtils;
 import org.apache.druid.segment.column.ColumnIndexSupplier;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.NullableTypeStrategy;
+import org.apache.druid.segment.column.TypeSignature;
 import org.apache.druid.segment.column.ValueType;
 import org.apache.druid.segment.filter.Filters;
 import org.apache.druid.segment.index.BitmapColumnIndex;
@@ -788,6 +789,14 @@ public class TypedInFilter extends AbstractOptimizableDimFilter implements Filte
     public DruidDoublePredicate makeDoublePredicate()
     {
       return doublePredicateSupplier.get();
+    }
+
+    @Override
+    public DruidObjectPredicate<Object[]> makeArrayPredicate(@Nullable TypeSignature<ValueType> inputType)
+    {
+      // None of the values is an array, so arrays never match. JSON fields can have arrays next to other values.
+      final boolean containsNull = !sortedValues.isEmpty() && sortedValues.get(0) == null;
+      return containsNull ? DruidObjectPredicate.isNull() : DruidObjectPredicate.alwaysFalseWithNullUnknown();
     }
 
     @Override
