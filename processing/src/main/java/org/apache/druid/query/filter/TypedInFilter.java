@@ -794,9 +794,14 @@ public class TypedInFilter extends AbstractOptimizableDimFilter implements Filte
     @Override
     public DruidObjectPredicate<Object[]> makeArrayPredicate(@Nullable TypeSignature<ValueType> inputType)
     {
-      // None of the values is an array, so arrays never match. JSON fields can have arrays next to other values.
-      final boolean containsNull = !sortedValues.isEmpty() && sortedValues.get(0) == null;
-      return containsNull ? DruidObjectPredicate.isNull() : DruidObjectPredicate.alwaysFalseWithNullUnknown();
+      if (inputType != null) {
+        // ARRAY columns are not supported.
+        return DruidPredicateFactory.super.makeArrayPredicate(inputType);
+      }
+      // The type is unknown if a JSON field has values of several types.
+      // Read as a single value, an array is its only element, or NULL.
+      final DruidObjectPredicate<String> stringPredicate = makeStringPredicate();
+      return array -> stringPredicate.apply(array != null && array.length == 1 ? Evals.asString(array[0]) : null);
     }
 
     @Override

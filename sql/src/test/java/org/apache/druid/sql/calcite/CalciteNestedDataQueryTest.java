@@ -788,6 +788,34 @@ public abstract class CalciteNestedDataQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testGroupByWithNotInFilterOnFieldWithArrays()
+  {
+    // obj.c is [100] in row a, read as 100, and ["a", "123"] in the row with the empty string, read as NULL
+    testQuery(
+        """
+            SELECT str, COUNT(*)
+            FROM druid.all_auto
+            WHERE JSON_VALUE(obj, '$.c') NOT IN ('hello', '12.3')
+            GROUP BY str""",
+        ImmutableList.of(
+            GroupByQuery.builder()
+                        .setDataSource(DATA_SOURCE_ALL)
+                        .setInterval(querySegmentSpec(Filtration.eternity()))
+                        .setGranularity(Granularities.ALL)
+                        .setVirtualColumns(new NestedFieldVirtualColumn("obj", "$.c", "v0", ColumnType.STRING))
+                        .setDimFilter(not(in("v0", ImmutableList.of("12.3", "hello"))))
+                        .setDimensions(dimensions(new DefaultDimensionSpec("str", "d0")))
+                        .setAggregatorSpecs(aggregators(new CountAggregatorFactory("a0")))
+                        .setContext(QUERY_CONTEXT_DEFAULT)
+                        .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"a", 1L}
+        )
+    );
+  }
+
+  @Test
   public void testGroupByWithFilterOnFieldWithLongsAndDoubles()
   {
     // complexObj.x is 11 in the row that matches, and 4.4 in another one

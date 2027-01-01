@@ -35,6 +35,7 @@ import org.apache.druid.error.DruidException;
 import org.apache.druid.jackson.DefaultObjectMapper;
 import org.apache.druid.java.util.common.IAE;
 import org.apache.druid.java.util.common.Pair;
+import org.apache.druid.java.util.common.UOE;
 import org.apache.druid.js.JavaScriptConfig;
 import org.apache.druid.query.extraction.ExtractionFn;
 import org.apache.druid.query.extraction.JavaScriptExtractionFn;
@@ -804,17 +805,29 @@ public class InFilterTests
     @Test
     public void testArrayPredicate()
     {
+      // JSON_VALUE returns the only element of an array, and NULL for other arrays
       final DruidObjectPredicate<Object[]> withoutNull =
-          new TypedInFilter.PredicateFactory(Arrays.asList("a", "b"), ColumnType.STRING).makeArrayPredicate(null);
-      Assertions.assertEquals(DruidPredicateMatch.FALSE, withoutNull.apply(new Object[]{"a"}));
-      Assertions.assertEquals(DruidPredicateMatch.FALSE, withoutNull.apply(new Object[]{"a", "b"}));
+          new TypedInFilter.PredicateFactory(Arrays.asList("1", "a"), ColumnType.STRING).makeArrayPredicate(null);
+      Assertions.assertEquals(DruidPredicateMatch.TRUE, withoutNull.apply(new Object[]{"a"}));
+      Assertions.assertEquals(DruidPredicateMatch.TRUE, withoutNull.apply(new Object[]{1L}));
+      Assertions.assertEquals(DruidPredicateMatch.FALSE, withoutNull.apply(new Object[]{"b"}));
+      Assertions.assertEquals(DruidPredicateMatch.UNKNOWN, withoutNull.apply(new Object[]{null}));
+      Assertions.assertEquals(DruidPredicateMatch.UNKNOWN, withoutNull.apply(new Object[]{"a", "b"}));
+      Assertions.assertEquals(DruidPredicateMatch.UNKNOWN, withoutNull.apply(new Object[]{}));
       Assertions.assertEquals(DruidPredicateMatch.UNKNOWN, withoutNull.apply(null));
 
       final DruidObjectPredicate<Object[]> withNull =
-          new TypedInFilter.PredicateFactory(Arrays.asList(null, 1L), ColumnType.LONG).makeArrayPredicate(null);
-      Assertions.assertEquals(DruidPredicateMatch.FALSE, withNull.apply(new Object[]{1L}));
-      Assertions.assertEquals(DruidPredicateMatch.FALSE, withNull.apply(new Object[]{null}));
-      Assertions.assertEquals(DruidPredicateMatch.TRUE, withNull.apply(null));
+          new TypedInFilter.PredicateFactory(Arrays.asList(null, "a"), ColumnType.STRING).makeArrayPredicate(null);
+      Assertions.assertEquals(DruidPredicateMatch.TRUE, withNull.apply(new Object[]{"a"}));
+      Assertions.assertEquals(DruidPredicateMatch.FALSE, withNull.apply(new Object[]{"b"}));
+      Assertions.assertEquals(DruidPredicateMatch.TRUE, withNull.apply(new Object[]{"a", "b"}));
+
+      // ARRAY columns always have a type, and are not supported
+      Assertions.assertThrows(
+          UOE.class,
+          () -> new TypedInFilter.PredicateFactory(Arrays.asList("a", "b"), ColumnType.STRING)
+              .makeArrayPredicate(ColumnType.STRING_ARRAY)
+      );
     }
 
     @Test
