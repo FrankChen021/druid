@@ -346,7 +346,7 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   public void testSortMergeJoinsWithExpressionInDerivedCondition()
   {
     // Both conditions on "c" together mean that LOWER(a.dim2) = b.dim2.
-    // The first join can use this as well, but a sort-merge join can only compare columns.
+    // This filter must stay above the first join, because a sort-merge join can only compare columns.
     testBuilder()
         .queryContext(QueryContext.ofMap(QueryContextParameters.SQL_JOIN_ALGORITHM, JoinAlgorithm.SORT_MERGE))
         .sql(
@@ -361,6 +361,28 @@ public class CalciteDartTest extends BaseCalciteQueryTest
             ImmutableList.of(
                 new Object[]{"", ""},
                 new Object[]{"abc", "abc"}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testSortMergeHintWithExpressionInFilterOfCommaJoins()
+  {
+    // The filter on "a" and "b" becomes the condition of the first join, but a sort-merge join can only compare columns.
+    testBuilder()
+        .sql(
+            """
+                SELECT /*+ sort_merge */ a.dim2, c.m1
+                FROM foo a, foo b, foo c
+                WHERE LOWER(a.dim2) = b.dim1
+                  AND a.m1 = c.m1
+                ORDER BY 1"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", 3f},
+                new Object[]{"abc", 5f}
             )
         )
         .run();

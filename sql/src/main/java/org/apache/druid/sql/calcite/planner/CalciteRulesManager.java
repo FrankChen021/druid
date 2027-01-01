@@ -61,6 +61,7 @@ import org.apache.druid.java.util.common.logger.Logger;
 import org.apache.druid.query.JoinAlgorithm;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.sql.calcite.external.ExternalTableScanRule;
+import org.apache.druid.sql.calcite.rel.logical.DruidJoin;
 import org.apache.druid.sql.calcite.rule.AggregateMergeRule;
 import org.apache.druid.sql.calcite.rule.AggregatePullUpLookupRule;
 import org.apache.druid.sql.calcite.rule.CaseToCoalesceRule;
@@ -304,12 +305,13 @@ public class CalciteRulesManager
     builder.addRuleInstance(FilterCorrelateRule.Config.DEFAULT.toRule());
     builder.addRuleInstance(filterProjectTransposeRule(plannerContext));
     builder.addRuleInstance(JoinExtractFilterRule.Config.DEFAULT.toRule());
-    // Run these rules together, because a filter may have to pass several joins with projections between them.
+    builder.addRuleInstance(FilterIntoJoinRuleConfig.DEFAULT.withPredicate(DruidJoinRule::isSupportedPredicate).toRule());
+    builder.addRuleInstance(sortMergeJoinPushExpressionsRule(plannerContext));
+    // The remaining filters may have to pass several joins with projections between them, so these rules run together.
     builder.addRuleCollection(
         ImmutableList.of(
-            FilterIntoJoinRuleConfig.DEFAULT.withPredicate(DruidJoinRule::isSupportedPredicate).toRule(),
             filterProjectTransposeRule(plannerContext),
-            sortMergeJoinPushExpressionsRule(plannerContext)
+            FilterIntoJoinRuleConfig.DEFAULT.withPredicate(DruidJoinRule::isSupportedJoinCondition).toRule()
         )
     );
     builder.addRuleInstance(new LogicalUnnestRule());
@@ -533,7 +535,7 @@ public class CalciteRulesManager
     return JoinPushExpressionsRule.Config.DEFAULT
         .withOperandSupplier(
             b -> b.operand(Join.class)
-                  .predicate(join -> QueryUtils.getJoinAlgorithm(join, plannerContext) == JoinAlgorithm.SORT_MERGE)
+                  .predicate(join -> DruidJoin.getJoinAlgorithm(join, plannerContext) == JoinAlgorithm.SORT_MERGE)
                   .anyInputs()
         )
         .withDescription("JoinPushExpressionsRule:sort-merge")

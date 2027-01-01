@@ -82,10 +82,18 @@ public class DruidJoin extends Join implements DruidLogicalNode, SourceDescProdu
 
   public JoinAlgorithm getJoinAlgorithm(PlannerContext plannerContext)
   {
+    return getJoinAlgorithm(this, plannerContext);
+  }
+
+  /**
+   * Returns the algorithm that runs a join, also for a join that is not a {@link DruidJoin} yet.
+   */
+  public static JoinAlgorithm getJoinAlgorithm(final Join join, final PlannerContext plannerContext)
+  {
     if (NativeSqlEngine.NAME.equals(plannerContext.getEngine().name())) {
       // Native queries only have broadcast joins, so they ignore a join hint that asks for another algorithm.
       return JoinAlgorithm.BROADCAST;
     }
-    return QueryUtils.getJoinAlgorithm(this, plannerContext);
+    return QueryUtils.getJoinAlgorithm(join, plannerContext);
   }
 }

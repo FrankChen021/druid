@@ -168,4 +168,16 @@ public class DruidJoinRule extends ConverterRule
     );
     return analysis.errorStr == null;
   }
+
+  /**
+   * Like {@link #isSupportedPredicate}, but only for conditions that the join already has.
+   * <p>
+   * An equality above a join doesn't have to become one of its conditions.
+   * The join may not even be able to check it, and the planner doesn't always know that:
+   * joins can't compare a column that has several values in a row, and broadcast joins find the rows of a lookup only by their key.
+   */
+  public static boolean isSupportedJoinCondition(final Join join, final JoinRelType joinType, final RexNode exp)
+  {
+    return RelOptUtil.conjunctions(join.getCondition()).contains(exp) && isSupportedPredicate(join, joinType, exp);
+  }
 }

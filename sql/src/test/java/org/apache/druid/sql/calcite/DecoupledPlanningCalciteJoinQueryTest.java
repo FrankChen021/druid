@@ -20,6 +20,8 @@
 package org.apache.druid.sql.calcite;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
+import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -66,6 +68,47 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
                 new Object[]{6.0f, 6.0f, null}
             )
         )
+        .run();
+  }
+
+  @Test
+  public void testSortMergeHintWithExpressionInFilter()
+  {
+    // Native queries only have broadcast joins, so the hint has no effect.
+    // If the expression was computed below the join, the whole table would be a subquery with six rows.
+    testBuilder()
+        .sql(
+            """
+                SELECT /*+ sort_merge */ a.dim1, b.v, c.v
+                FROM foo a, lookup.lookyloo b, lookup.lookyloo c
+                WHERE LOWER(a.dim2) = b.k
+                  AND b.k = c.k"""
+        )
+        .queryContext(ImmutableMap.of(QueryContextParameters.MAX_SUBQUERY_ROWS.getName(), 3))
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", "xa", "xa"},
+                new Object[]{"1", "xa", "xa"},
+                new Object[]{"def", "xabc", "xabc"}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testCommaJoinsWithFilterOnMultiValueColumn()
+  {
+    // The filter on "dim3" must stay above the first join, because joins can't compare a column with several values in a row.
+    testBuilder()
+        .sql(
+            """
+                SELECT a.dim1, b.dim2, c.v
+                FROM foo a, foo b, lookup.lookyloo c
+                WHERE a.dim1 = b.dim1
+                  AND a.dim3 = b.dim2
+                  AND LOWER(b.dim2) = c.k"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{"", "a", "xa"}))
         .run();
   }
 
