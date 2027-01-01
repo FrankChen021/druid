@@ -549,6 +549,34 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
   }
 
   /**
+   * If the LEFT join reads the UNNEST without a subquery, the INNER join drops the column l.v, because only the condition of the LEFT join reads it.
+   */
+  @Test
+  public void testJoinOnColumnOfInnerJoinBelowUnnest()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT f.dim1, u.x, m.v
+                FROM foo f
+                JOIN lookup.lookyloo l ON f.dim2 = l.k
+                CROSS JOIN UNNEST(ARRAY[f.dim1, f.dim2]) AS u(x)
+                LEFT JOIN lookup.lookyloo m ON SUBSTRING(l.v, 2) = m.k"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", "", "xa"},
+                new Object[]{"", "a", "xa"},
+                new Object[]{"1", "1", "xa"},
+                new Object[]{"1", "a", "xa"},
+                new Object[]{"def", "def", "xabc"},
+                new Object[]{"def", "abc", "xabc"}
+            )
+        )
+        .run();
+  }
+
+  /**
    * Without the subquery for foo and numfoo, the RIGHT join returns its unmatched rows once for each of the two tables.
    */
   @Test

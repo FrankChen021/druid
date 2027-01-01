@@ -100,8 +100,9 @@ import java.util.function.UnaryOperator;
  * So if the left input computes a join key with MV_FILTER_ONLY or a similar function, the subquery keeps this key a column.
  * </li>
  * <li>
- * If an UNNEST reads the rows of another one, their columns can get the same name.
- * The subquery drops the column of the lower one before the upper one adds its own.
+ * An INNER join drops the columns of its right input if the query itself reads none of them.
+ * If there is an UNNEST between this join and another one, it even drops columns that the condition of the other join needs.
+ * So if the left input contains an UNNEST, the subquery reads these columns.
  * </li>
  * <li>
  * An UNNEST above the join reads it as a part of its own datasource, which can't have computed columns either.
@@ -320,12 +321,11 @@ public class JoinLeftInputPullUpProgram implements Program
   }
 
   /**
-   * Whether a rel can have a column of an UNNEST. A subquery doesn't rename its columns, except for one with a GROUP BY.
+   * Whether the datasource that a rel stands for contains an UNNEST, outside of its subqueries.
    */
-  private static boolean readsUnnest(final RelNode rel)
+  private boolean readsUnnest(final RelNode rel)
   {
-    return rel instanceof Unnest
-           || (!(rel instanceof Aggregate) && !rel.getInputs().isEmpty() && readsUnnest(rel.getInput(0)));
+    return isPartOfDataSource(rel) && (rel instanceof Unnest || readsUnnest(rel.getInput(0).stripped()));
   }
 
   /**

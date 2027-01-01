@@ -648,7 +648,7 @@ public class JoinLeftInputPullUpProgramTest
   }
 
   /**
-   * The subquery with the LIMIT has the column of the UNNEST, too.
+   * The join only reads the subquery with the LIMIT, and not the UNNEST itself.
    */
   @Test
   public void test_leftInputIsLimitOverUnnest()
@@ -658,7 +658,16 @@ public class JoinLeftInputPullUpProgramTest
     builder.limit(0, 10).filter(isPositive("l"));
     scan("b");
     join(JoinRelType.INNER);
-    assertUnchanged();
+    assertPlan(
+        """
+            LogicalFilter(condition=[>($1, 0)])
+              LogicalJoin(condition=[=($0, $3)], joinType=[inner])
+                LogicalSort(fetch=[10])
+                  LogicalUnnest(unnestExpr=[$0])
+                    LogicalTableScan(table=[[a]])
+                LogicalTableScan(table=[[b]])
+            """
+    );
   }
 
   @Test
