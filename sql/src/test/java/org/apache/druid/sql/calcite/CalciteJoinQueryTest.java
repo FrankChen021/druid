@@ -4140,6 +4140,28 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
+  /**
+   * There are 2 rows in a subquery of the filtered left table, but 12 rows in one of the joined rows.
+   * The other 6 rows come from the subquery of the right table.
+   */
+  @Test
+  public void testUnnestOverJoinWithSeveralMatches()
+  {
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT COUNT(*), COUNT(u.x)
+                FROM foo a
+                JOIN numfoo b ON a.cnt = b.cnt
+                CROSS JOIN UNNEST(ARRAY[a.dim1, b.dim1]) AS u(x)
+                WHERE LOWER(a.dim2) = 'a'"""
+        )
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 8))
+        .expectedResults(ImmutableList.of(new Object[]{24L, 24L}))
+        .run();
+  }
+
   @Test
   public void testSortedJoinOfFilteredLookupAndLookup()
   {
@@ -5942,7 +5964,7 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.SLIGHTLY_WORSE_PLAN)
+  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.SLIGHTLY_WORSE_FILTER_PUSHED_TO_JOIN_OPERAND)
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testVirtualColumnOnMVFilterJoinExpression(Map<String, Object> queryContext)
@@ -6004,7 +6026,7 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.SLIGHTLY_WORSE_PLAN)
+  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.DEFINETLY_WORSE_PLAN)
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testVirtualColumnOnMVFilterMultiJoinExpression(Map<String, Object> queryContext)
