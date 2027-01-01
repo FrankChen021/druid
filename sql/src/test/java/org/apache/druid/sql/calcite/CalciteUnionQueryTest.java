@@ -1393,7 +1393,7 @@ public class CalciteUnionQueryTest extends BaseCalciteQueryTest
   public void testUnionAllTopLevelSameLiteral()
   {
     msqIncompatible();
-    final QueryTestBuilder builder = testBuilder()
+    testBuilder()
         .sql(
             """
             SELECT 'x' AS k, COUNT(*) AS n FROM foo WHERE dim1 = 'abc'
@@ -1401,40 +1401,35 @@ public class CalciteUnionQueryTest extends BaseCalciteQueryTest
             SELECT 'x' AS k, COUNT(*) AS n FROM foo WHERE dim1 = 'def'
             """
         )
+        .expectedQueries(
+            ImmutableList.of(
+                Druids.newTimeseriesQueryBuilder()
+                      .dataSource(CalciteTests.DATASOURCE1)
+                      .intervals(querySegmentSpec(Filtration.eternity()))
+                      .granularity(Granularities.ALL)
+                      .filters(equality("dim1", "abc", ColumnType.STRING))
+                      .aggregators(aggregators(new CountAggregatorFactory("a0")))
+                      .postAggregators(expressionPostAgg("p0", "'x'", ColumnType.STRING))
+                      .context(QUERY_CONTEXT_DEFAULT)
+                      .build(),
+                Druids.newTimeseriesQueryBuilder()
+                      .dataSource(CalciteTests.DATASOURCE1)
+                      .intervals(querySegmentSpec(Filtration.eternity()))
+                      .granularity(Granularities.ALL)
+                      .filters(equality("dim1", "def", ColumnType.STRING))
+                      .aggregators(aggregators(new CountAggregatorFactory("a0")))
+                      .postAggregators(expressionPostAgg("p0", "'x'", ColumnType.STRING))
+                      .context(QUERY_CONTEXT_DEFAULT)
+                      .build()
+            )
+        )
         .expectedResults(
             ImmutableList.of(
                 new Object[]{"x", 1L},
                 new Object[]{"x", 1L}
             )
-        );
-
-    // Decoupled mode wraps top-level UNION ALL in a single UnionQuery instead of running separate native queries.
-    if (!builder.isDecoupledMode()) {
-      builder.expectedQueries(
-          ImmutableList.of(
-              Druids.newTimeseriesQueryBuilder()
-                    .dataSource(CalciteTests.DATASOURCE1)
-                    .intervals(querySegmentSpec(Filtration.eternity()))
-                    .granularity(Granularities.ALL)
-                    .filters(equality("dim1", "abc", ColumnType.STRING))
-                    .aggregators(aggregators(new CountAggregatorFactory("a0")))
-                    .postAggregators(expressionPostAgg("p0", "'x'", ColumnType.STRING))
-                    .context(QUERY_CONTEXT_DEFAULT)
-                    .build(),
-              Druids.newTimeseriesQueryBuilder()
-                    .dataSource(CalciteTests.DATASOURCE1)
-                    .intervals(querySegmentSpec(Filtration.eternity()))
-                    .granularity(Granularities.ALL)
-                    .filters(equality("dim1", "def", ColumnType.STRING))
-                    .aggregators(aggregators(new CountAggregatorFactory("a0")))
-                    .postAggregators(expressionPostAgg("p0", "'x'", ColumnType.STRING))
-                    .context(QUERY_CONTEXT_DEFAULT)
-                    .build()
-          )
-      );
-    }
-
-    builder.run();
+        )
+        .run();
   }
 
   /**
