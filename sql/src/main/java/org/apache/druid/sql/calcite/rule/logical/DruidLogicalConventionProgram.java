@@ -28,7 +28,6 @@ import org.apache.calcite.plan.RelOptRule;
 import org.apache.calcite.plan.RelTraitSet;
 import org.apache.calcite.plan.volcano.VolcanoPlanner;
 import org.apache.calcite.rel.RelCollation;
-import org.apache.calcite.rel.RelCollationTraitDef;
 import org.apache.calcite.rel.RelCollations;
 import org.apache.calcite.rel.RelFieldCollation;
 import org.apache.calcite.rel.RelHomogeneousShuttle;
@@ -37,6 +36,7 @@ import org.apache.calcite.rel.core.Filter;
 import org.apache.calcite.rel.core.Project;
 import org.apache.calcite.rel.core.Sort;
 import org.apache.calcite.rel.core.Values;
+import org.apache.calcite.rel.core.Window;
 import org.apache.calcite.rel.rules.CoreRules;
 import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.rex.RexNode;
@@ -125,27 +125,31 @@ public class DruidLogicalConventionProgram implements Program
     public RelNode visit(final RelNode other)
     {
       final RelNode rel = super.visit(other);
-      final List<RelCollation> collations;
-      if (rel instanceof Project project) {
-        collations = project.getInput()
-                            .getTraitSet()
-                            .getCollations()
-                            .stream()
-                            .map(collation -> project(collation, project.getProjects()))
-                            .filter(collation -> !collation.getFieldCollations().isEmpty())
-                            .distinct()
-                            .sorted()
-                            .toList();
+      final RelCollation collation;
+      if (rel instanceof Project project && isAboveWindow(project)) {
+        // Window functions claim the order of their input, although they may sort the rows in another way.
+        collation = RelCollations.EMPTY;
+      } else if (rel instanceof Project project) {
+        // A VALUES list can be in several orders at the same time, but Windowing fails if its input claims more than one.
+        // In this case, simplify() returns no order at all.
+        collation = project(project.getInput().getTraitSet().simplify().getCollation(), project.getProjects());
       } else if (rel instanceof Filter filter && filter.getInput() instanceof Project project) {
-        collations = project.getTraitSet().getCollations();
+        collation = project.getTraitSet().getCollation();
       } else {
         return rel;
       }
-      return rel.copy(rel.getTraitSet().replace(RelCollationTraitDef.INSTANCE, collations), rel.getInputs());
+      return rel.copy(rel.getTraitSet().replace(collation), rel.getInputs());
+    }
+
+    private static boolean isAboveWindow(final Project project)
+    {
+      final RelNode input = project.getInput();
+      return (input instanceof Filter filter ? filter.getInput() : input) instanceof Window;
     }
 
     /**
      * Rows stay sorted by the first keys, up to one that isn't returned as it is.
+     * They are also sorted by increasing functions of that one, but not by the keys after it.
      */
     private static RelCollation project(final RelCollation inputCollation, final List<RexNode> projects)
     {
@@ -154,6 +158,11 @@ public class DruidLogicalConventionProgram implements Program
         final int field =
             Iterables.indexOf(projects, e -> e instanceof RexInputRef ref && ref.getIndex() == inputKey.getFieldIndex());
         if (field < 0) {
+          for (int i = 0; i < projects.size(); i++) {
+            if (DruidSortProjectTransposeRule.isIncreasing(projects.get(i), inputKey.getFieldIndex())) {
+              keys.add(inputKey.withFieldIndex(i));
+            }
+          }
           break;
         }
         keys.add(inputKey.withFieldIndex(field));
