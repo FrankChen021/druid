@@ -186,13 +186,16 @@ public class ByteBufferUtils
       return 1;
     }
 
+    // Only the first byte that differs decides.
+    // If the strings have a long common prefix, such as URLs, mismatch finds this byte much faster than a loop.
+    final int mismatch = buf1.mismatch(buf2);
+    if (mismatch < 0 || mismatch == Math.min(buf1.remaining(), buf2.remaining())) {
+      return Integer.compare(buf1.remaining(), buf2.remaining());
+    }
+
     return StringUtils.compareUtf8UsingJavaStringOrdering(
-        buf1,
-        buf1.position(),
-        buf1.remaining(),
-        buf2,
-        buf2.position(),
-        buf2.remaining()
+        buf1.get(buf1.position() + mismatch),
+        buf2.get(buf2.position() + mismatch)
     );
   }
 

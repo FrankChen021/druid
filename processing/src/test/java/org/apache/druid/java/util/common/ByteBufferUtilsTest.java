@@ -54,7 +54,11 @@ public class ByteBufferUtilsTest
       "\uD83E\uDD20",
       "quick",
       "brown",
-      "fox"
+      "fox",
+      "long common prefix",
+      "long common prefix z",
+      "long common prefix \uFF41",
+      "long common prefix \uD83D\uDE42"
   );
 
   @RegisterExtension
