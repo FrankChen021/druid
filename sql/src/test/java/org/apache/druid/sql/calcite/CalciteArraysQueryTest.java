@@ -6553,6 +6553,26 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testUnnestWithWhereAndHavingOnUnnestedColumn()
+  {
+    cannotVectorize();
+
+    // Only the WHERE removes other values than '1' and '10.1', only the HAVING removes '1'.
+    testBuilder()
+        .sql(
+            """
+                SELECT u.x, COUNT(*)
+                FROM foo
+                CROSS JOIN UNNEST(ARRAY[dim1, dim2]) AS u(x)
+                WHERE u.x LIKE '1%'
+                GROUP BY u.x
+                HAVING u.x <> '1'"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{"10.1", 1L}))
+        .run();
+  }
+
+  @Test
   public void testUnnestVirtualWithColumnsAndNullIf()
   {
     testQuery(
