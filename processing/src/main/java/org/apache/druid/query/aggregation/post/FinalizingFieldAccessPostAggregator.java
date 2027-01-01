@@ -121,13 +121,17 @@ public class FinalizingFieldAccessPostAggregator implements PostAggregator
     final ColumnType finalizedType;
 
     if (aggregators != null && aggregators.containsKey(fieldName)) {
-      theFinalizer = aggregators.get(fieldName)::finalizeComputation;
-      finalizedType = aggregators.get(fieldName).getResultType();
-      if (finalizedType == null || finalizedType.is(ValueType.COMPLEX)) {
+      final AggregatorFactory aggregator = aggregators.get(fieldName);
+      theFinalizer = aggregator::finalizeComputation;
+      finalizedType = aggregator.getResultType();
+      if (finalizedType == null
+          || finalizedType.is(ValueType.COMPLEX)
+          || finalizedType.equals(aggregator.getIntermediateType())) {
+        // An aggregator can have an order of its own, like the "compare" expression of an expression aggregator.
         //noinspection unchecked
-        theComparator = aggregators.get(fieldName).getComparator();
+        theComparator = aggregator.getComparator();
       } else {
-        // The comparator of the aggregator is for values that aren't finalized, which can have another type.
+        // The comparator of the aggregator is for values that aren't finalized, which have another type.
         theComparator = finalizedType.getNullableStrategy();
       }
     } else {

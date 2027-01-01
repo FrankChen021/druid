@@ -37,11 +37,13 @@ import org.apache.druid.query.aggregation.Aggregator;
 import org.apache.druid.query.aggregation.AggregatorFactory;
 import org.apache.druid.query.aggregation.CountAggregator;
 import org.apache.druid.query.aggregation.CountAggregatorFactory;
+import org.apache.druid.query.aggregation.ExpressionLambdaAggregatorFactory;
 import org.apache.druid.query.aggregation.PostAggregator;
 import org.apache.druid.query.aggregation.SerializablePairLongString;
 import org.apache.druid.query.aggregation.firstlast.first.StringFirstAggregatorFactory;
 import org.apache.druid.query.aggregation.firstlast.last.StringLastAggregatorFactory;
 import org.apache.druid.query.aggregation.hyperloglog.HyperUniquesAggregatorFactory;
+import org.apache.druid.query.expression.TestExprMacroTable;
 import org.apache.druid.query.groupby.GroupByQuery;
 import org.apache.druid.query.groupby.GroupByQueryRunnerTest;
 import org.apache.druid.query.groupby.ResultRow;
@@ -94,6 +96,7 @@ public class FinalizingFieldAccessPostAggregatorTest extends InitializedNullHand
     String aggName = "biily";
     AggregatorFactory aggFactory = EasyMock.createMock(AggregatorFactory.class);
     EasyMock.expect(aggFactory.finalizeComputation("test")).andReturn(3L).once();
+    EasyMock.expect(aggFactory.getIntermediateType()).andReturn(ColumnType.STRING).once();
     EasyMock.expect(aggFactory.getResultType()).andReturn(ColumnType.LONG).once();
     EasyMock.replay(aggFactory);
 
@@ -117,6 +120,7 @@ public class FinalizingFieldAccessPostAggregatorTest extends InitializedNullHand
     String aggName = "billy";
     AggregatorFactory aggFactory = EasyMock.createMock(AggregatorFactory.class);
     EasyMock.expect(aggFactory.finalizeComputation("test")).andReturn(3L).once();
+    EasyMock.expect(aggFactory.getIntermediateType()).andReturn(ColumnType.STRING).once();
     EasyMock.expect(aggFactory.getResultType()).andReturn(ColumnType.LONG).once();
     EasyMock.replay(aggFactory);
 
@@ -153,6 +157,7 @@ public class FinalizingFieldAccessPostAggregatorTest extends InitializedNullHand
     EasyMock.expect(aggFactory.finalizeComputation("test_val4"))
             .andReturn(null)
             .times(1);
+    EasyMock.expect(aggFactory.getIntermediateType()).andReturn(ColumnType.STRING).once();
     EasyMock.expect(aggFactory.getResultType()).andReturn(ColumnType.LONG).once();
     EasyMock.replay(aggFactory);
 
@@ -206,6 +211,40 @@ public class FinalizingFieldAccessPostAggregatorTest extends InitializedNullHand
 
     Assertions.assertSame(comparator, postAgg.getComparator());
     EasyMock.verify(aggFactory);
+  }
+
+  @Test
+  public void testComparatorOfAggregatorWithOwnOrder()
+  {
+    final String aggName = "billy";
+    final AggregatorFactory aggFactory = new ExpressionLambdaAggregatorFactory(
+        aggName,
+        Collections.singleton("dim"),
+        null,
+        "ARRAY<STRING>[]",
+        null,
+        null,
+        null,
+        null,
+        "array_set_add(__acc, dim)",
+        "array_set_add_all(__acc, billy)",
+        "array_length(o1) - array_length(o2)",
+        null,
+        null,
+        TestExprMacroTable.INSTANCE
+    );
+    final FinalizingFieldAccessPostAggregator postAgg = buildDecorated(
+        "final_billy", aggName, ImmutableMap.of(aggName, aggFactory)
+    );
+
+    final Object[] twoElements = new Object[]{"a", "b"};
+    final Object[] oneElement = new Object[]{"c"};
+    final List<Object> computedValues = new ArrayList<>();
+    computedValues.add(postAgg.compute(ImmutableMap.of(aggName, twoElements)));
+    computedValues.add(postAgg.compute(ImmutableMap.of(aggName, oneElement)));
+
+    Collections.sort(computedValues, postAgg.getComparator());
+    Assertions.assertArrayEquals(new Object[]{oneElement, twoElements}, computedValues.toArray(new Object[0]));
   }
 
   @Test
