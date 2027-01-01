@@ -52,7 +52,6 @@ import org.apache.druid.server.security.AuthenticationResult;
 import org.apache.druid.server.security.AuthorizationResult;
 import org.apache.druid.server.security.AuthorizerMapper;
 import org.apache.druid.server.security.NoopEscalator;
-import org.apache.druid.server.system.query.SystemTableFetchPlanner;
 import org.apache.druid.sql.calcite.parser.DruidSqlParser;
 import org.apache.druid.sql.calcite.parser.StatementAndSetContext;
 import org.apache.druid.sql.calcite.planner.convertlet.DruidConvertletTable;
@@ -72,8 +71,7 @@ import java.util.Set;
 public class PlannerFactory extends PlannerToolbox
 {
   /**
-   * Convenience for callers that never execute catalog DDL or explain queries on system tables, such as tests
-   * and benchmarks.
+   * Convenience for callers that never execute catalog DDL, such as tests and benchmarks.
    */
   public PlannerFactory(
       final DruidSchemaCatalogProvider rootSchemaProvider,
@@ -105,8 +103,7 @@ public class PlannerFactory extends PlannerToolbox
         CatalogTableWriter.NOT_AVAILABLE,
         authConfig,
         policyEnforcer,
-        hookDispatcher,
-        new SystemTableFetchPlanner(Map.of())
+        hookDispatcher
     );
   }
 
@@ -125,8 +122,7 @@ public class PlannerFactory extends PlannerToolbox
       final CatalogTableWriter catalogTableWriter,
       final AuthConfig authConfig,
       final PolicyEnforcer policyEnforcer,
-      final DruidHookDispatcher hookDispatcher,
-      final SystemTableFetchPlanner systemTableFetchPlanner
+      final DruidHookDispatcher hookDispatcher
   )
   {
     super(
@@ -143,8 +139,7 @@ public class PlannerFactory extends PlannerToolbox
         authorizerMapper,
         authConfig,
         policyEnforcer,
-        hookDispatcher,
-        systemTableFetchPlanner
+        hookDispatcher
     );
   }
 

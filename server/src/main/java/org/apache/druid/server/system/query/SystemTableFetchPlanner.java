@@ -20,7 +20,6 @@
 package org.apache.druid.server.system.query;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.google.inject.Inject;
 import org.apache.druid.query.DataSource;
 import org.apache.druid.query.Druids;
 import org.apache.druid.query.Query;
@@ -62,7 +61,6 @@ public class SystemTableFetchPlanner
 {
   private final Map<String, SystemTableDescriptor> tableDescriptors;
 
-  @Inject
   public SystemTableFetchPlanner(final Map<String, SystemTableDescriptor> tableDescriptors)
   {
     this.tableDescriptors = tableDescriptors;

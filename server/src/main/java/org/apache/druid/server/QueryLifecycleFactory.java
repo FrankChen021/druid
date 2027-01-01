@@ -25,6 +25,7 @@ import org.apache.druid.client.BrokerViewOfBrokerConfig;
 import org.apache.druid.guice.LazySingleton;
 import org.apache.druid.java.util.emitter.service.ServiceEmitter;
 import org.apache.druid.query.GenericQueryMetricsFactory;
+import org.apache.druid.query.Query;
 import org.apache.druid.query.QueryConfigProvider;
 import org.apache.druid.query.QueryRunnerFactoryConglomerate;
 import org.apache.druid.query.QuerySegmentWalker;
@@ -33,6 +34,7 @@ import org.apache.druid.server.broker.QueryConfigSnapshot;
 import org.apache.druid.server.log.RequestLogger;
 import org.apache.druid.server.security.AuthConfig;
 import org.apache.druid.server.security.AuthorizerMapper;
+import org.apache.druid.server.system.query.SystemTableFetchPlanner;
 import org.apache.druid.server.system.table.SystemTableDescriptor;
 
 import javax.annotation.Nullable;
@@ -141,5 +143,13 @@ public class QueryLifecycleFactory
         System.currentTimeMillis(),
         System.nanoTime()
     );
+  }
+
+  /**
+   * Returns the query with the Scans that the Broker sends to other services to fetch the system tables in it.
+   */
+  public Query<?> explainQuery(final Query<?> query)
+  {
+    return new SystemTableFetchPlanner(systemTableDescriptors).withFetchScans(query);
   }
 }

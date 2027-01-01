@@ -41,7 +41,6 @@ import org.apache.calcite.avatica.NoSuchStatementException;
 import org.apache.calcite.avatica.SqlType;
 import org.apache.druid.common.exception.AllowedRegexErrorResponseTransformStrategy;
 import org.apache.druid.common.exception.ErrorResponseTransformStrategy;
-import org.apache.druid.guice.DruidBinders;
 import org.apache.druid.guice.LazySingleton;
 import org.apache.druid.guice.LifecycleModule;
 import org.apache.druid.guice.StartupInjectorBuilder;
@@ -340,7 +339,6 @@ public class DruidAvaticaHandlerTest extends CalciteTestBase
               binder.bind(JoinableFactoryWrapper.class).toInstance(CalciteTests.createJoinableFactoryWrapper());
               binder.bind(CatalogResolver.class).toInstance(CatalogResolver.NULL_RESOLVER);
               binder.bind(CatalogTableWriter.class).toInstance(CatalogTableWriter.NOT_AVAILABLE);
-              DruidBinders.systemTableDescriptorBinder(binder);
               if (testInfo.getTags().contains(EMPTY_ERROR_ALLOWLIST)) {
                 binder.bind(ServerConfig.class).toInstance(
                     new ServerConfig()

@@ -22,7 +22,6 @@ package org.apache.druid.sql.calcite.planner;
 import com.google.inject.Binder;
 import com.google.inject.Module;
 import com.google.inject.multibindings.Multibinder;
-import org.apache.druid.guice.DruidBinders;
 import org.apache.druid.guice.JsonConfigProvider;
 import org.apache.druid.guice.LazySingleton;
 import org.apache.druid.sql.calcite.rule.ExtensionCalciteRuleProvider;
@@ -47,7 +46,5 @@ public class CalcitePlannerModule implements Module
     binder.bind(PlannerFactory.class).in(LazySingleton.class);
     binder.bind(DruidOperatorTable.class).in(LazySingleton.class);
     Multibinder.newSetBinder(binder, ExtensionCalciteRuleProvider.class);
-    // PlannerFactory needs the descriptors, which are bound only when the Druid engine is enabled for system tables.
-    DruidBinders.systemTableDescriptorBinder(binder);
   }
 }

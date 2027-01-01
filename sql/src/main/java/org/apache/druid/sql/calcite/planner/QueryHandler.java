@@ -476,9 +476,7 @@ public abstract class QueryHandler extends SqlStatementHandler.BaseStatementHand
       plannerContext.dispatchHook(DruidHook.NATIVE_PLAN, nativeQuery);
 
       ObjectNode objectNode = jsonMapper.createObjectNode();
-      // The Broker replaces system tables with Scans on other services when it runs the query, so show those Scans.
-      final Query<?> explainedQuery =
-          plannerContext.getPlannerToolbox().systemTableFetchPlanner().withFetchScans(nativeQuery);
+      final Query<?> explainedQuery = plannerContext.getEngine().explainQuery(nativeQuery);
       objectNode.set("query", jsonMapper.convertValue(explainedQuery, ObjectNode.class));
       objectNode.set("signature", jsonMapper.convertValue(druidQuery.getOutputRowSignature(), ArrayNode.class));
       objectNode.set(
