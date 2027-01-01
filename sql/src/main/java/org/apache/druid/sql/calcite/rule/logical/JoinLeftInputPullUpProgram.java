@@ -47,6 +47,7 @@ import org.apache.calcite.rex.RexShuttle;
 import org.apache.calcite.rex.RexSimplify;
 import org.apache.calcite.rex.RexUtil;
 import org.apache.calcite.sql.SqlKind;
+import org.apache.calcite.sql.SqlOperator;
 import org.apache.calcite.tools.Program;
 import org.apache.calcite.tools.RelBuilder;
 import org.apache.calcite.tools.RelBuilderFactory;
@@ -56,6 +57,7 @@ import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.segment.column.ColumnHolder;
 import org.apache.druid.segment.join.filter.JoinFilterAnalyzer;
 import org.apache.druid.sql.calcite.expression.builtin.CastOperatorConversion;
+import org.apache.druid.sql.calcite.expression.builtin.MultiValueStringOperatorConversions;
 import org.apache.druid.sql.calcite.planner.Calcites;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.QueryUtils;
@@ -93,7 +95,11 @@ import java.util.function.UnaryOperator;
  * <li>
  * Filters, GROUP BY and most aggregations ignore the cast of a column and read the column itself, see {@link CastOperatorConversion}.
  * If they read a column that the left input casts to another type, the subquery converts the values before.
- * It's the same if a query casts such a column again.
+ * It's the same if a query casts such a column again, or reads it with MV_FILTER_ONLY or a similar function.
+ * </li>
+ * <li>
+ * A row with several values can only match if the engine replaces an INNER join by a filter, and it only does this for columns.
+ * So if the left input computes a join key with MV_FILTER_ONLY or a similar function, the subquery keeps this key a column.
  * </li>
  * <li>
  * If an UNNEST reads the rows of another one, their columns can get the same name.
@@ -126,6 +132,13 @@ public class JoinLeftInputPullUpProgram implements Program
           return push(LogicalFilter.create(build(), getRexBuilder().makeLiteral(false)));
         }
       };
+
+  private static final List<SqlOperator> MULTI_VALUE_FILTERS = List.of(
+      new MultiValueStringOperatorConversions.FilterOnly().calciteOperator(),
+      new MultiValueStringOperatorConversions.FilterNone().calciteOperator(),
+      new MultiValueStringOperatorConversions.RegexFilter().calciteOperator(),
+      new MultiValueStringOperatorConversions.PrefixFilter().calciteOperator()
+  );
 
   private final PlannerContext plannerContext;
 
@@ -297,6 +310,9 @@ public class JoinLeftInputPullUpProgram implements Program
                    .map(node -> RexSimplify.simplifyComparisonWithNull(node, rexBuilder))
                    .toList()
     );
+    if (filtersMultiValueString(condition)) {
+      return join;
+    }
 
     relBuilder.push(
         join.copy(
@@ -410,7 +426,7 @@ public class JoinLeftInputPullUpProgram implements Program
       case Aggregate aggregate -> ImmutableBitSet.of(RelOptUtil.getAllFields(aggregate));
       // Other expressions compute the cast.
       case Project project -> RelOptUtil.InputFinder.bits(
-          project.getProjects().stream().filter(JoinLeftInputPullUpProgram::castsColumn).toList(),
+          project.getProjects().stream().filter(node -> castsColumn(node) || filtersMultiValueString(node)).toList(),
           null
       );
       default -> ImmutableBitSet.of();
@@ -457,6 +473,14 @@ public class JoinLeftInputPullUpProgram implements Program
                    Calcites.getValueTypeForRelDataTypeFull(expression.getType()),
                    Calcites.getValueTypeForRelDataTypeFull(operand.getType())
                ));
+  }
+
+  /**
+   * Whether an expression contains MV_FILTER_ONLY or a similar function.
+   */
+  private static boolean filtersMultiValueString(final RexNode expression)
+  {
+    return MULTI_VALUE_FILTERS.stream().anyMatch(operator -> RexUtil.findOperatorCall(operator, expression) != null);
   }
 
   private boolean isBroadcastJoin(final Join join)

@@ -39,6 +39,7 @@ import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.calcite.tools.RelBuilder;
 import org.apache.druid.query.JoinAlgorithm;
 import org.apache.druid.query.QueryContext;
+import org.apache.druid.sql.calcite.expression.builtin.MultiValueStringOperatorConversions;
 import org.apache.druid.sql.calcite.planner.DruidTypeSystem;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.run.EngineFeature;
@@ -154,6 +155,35 @@ public class JoinLeftInputPullUpProgramTest
         """
             LogicalProject(s=[$0], n=[null:NULL], l=[$1], s0=[$2], l0=[$3])
               LogicalFilter(condition=[false])
+                LogicalJoin(condition=[=($0, $2)], joinType=[inner])
+                  LogicalTableScan(table=[[a]])
+                  LogicalTableScan(table=[[b]])
+            """
+    );
+  }
+
+  /**
+   * A row with several values can only match if the condition reads a column.
+   */
+  @Test
+  public void test_multiValueFilterInJoinCondition()
+  {
+    scan("a").filter(isPositive("l")).project(filterValues(builder.field("s")));
+    scan("b");
+    join(JoinRelType.INNER);
+    assertUnchanged();
+  }
+
+  @Test
+  public void test_multiValueFilterInOutput()
+  {
+    scan("a").filter(isPositive("l")).project(builder.field("s"), filterValues(builder.field("s")));
+    scan("b");
+    join(JoinRelType.INNER);
+    assertPlan(
+        """
+            LogicalProject(s=[$0], $f1=[MV_FILTER_ONLY($0, ARRAY('a'))], s0=[$2], l=[$3])
+              LogicalFilter(condition=[>($1, 0)])
                 LogicalJoin(condition=[=($0, $2)], joinType=[inner])
                   LogicalTableScan(table=[[a]])
                   LogicalTableScan(table=[[b]])
@@ -528,6 +558,21 @@ public class JoinLeftInputPullUpProgramTest
     scan("b");
     join(JoinRelType.INNER);
     builder.project(builder.cast(builder.field("n"), SqlTypeName.VARCHAR));
+    assertUnchanged();
+  }
+
+  /**
+   * MV_FILTER_ONLY also reads the column s without any cast.
+   */
+  @Test
+  public void test_multiValueFilterOnCastOfCast()
+  {
+    scan("a").project(builder.field("s"), number("s"));
+    scan("b");
+    join(JoinRelType.INNER);
+    builder.project(
+        builder.call(SqlStdOperatorTable.UPPER, filterValues(builder.cast(builder.field("n"), SqlTypeName.VARCHAR)))
+    );
     assertUnchanged();
   }
 
@@ -921,6 +966,18 @@ public class JoinLeftInputPullUpProgramTest
   private RexNode number(final String field)
   {
     return builder.alias(builder.cast(builder.field(field), SqlTypeName.BIGINT), "n");
+  }
+
+  /**
+   * Keeps only the value 'a' of a multi-value string.
+   */
+  private RexNode filterValues(final RexNode strings)
+  {
+    return builder.call(
+        new MultiValueStringOperatorConversions.FilterOnly().calciteOperator(),
+        strings,
+        builder.call(SqlStdOperatorTable.ARRAY_VALUE_CONSTRUCTOR, builder.literal("a"))
+    );
   }
 
   private RexNode upper(final String field)

@@ -47,7 +47,25 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
   }
 
   /**
-   * The condition of the lower join can't use a virtual column, because the upper join reads the lower one without a query that defines it.
+   * The only row that matches has the values 'a' and 'b'. The engine can't join it, but it can replace the join by a filter on a column of the subquery.
+   */
+  @Test
+  public void testJoinOnFilteredMultiValueColumn()
+  {
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT COUNT(*)
+                FROM foo a
+                JOIN lookup.lookyloo l ON MV_FILTER_ONLY(a.dim3, ARRAY['a', 'b']) = l.k"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{1L}))
+        .run();
+  }
+
+  /**
+   * The condition of the lower join needs the column of its subquery. The upper join reads the lower one without a query that could define a virtual column.
    */
   @Test
   public void testLowerJoinOnFilteredMultiValueColumn()
@@ -60,7 +78,6 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
                 LEFT JOIN lookup.lookyloo l ON MV_FILTER_ONLY(a.dim3, ARRAY['a']) = l.k
                 LEFT JOIN lookup.lookyloo m ON a.dim2 = m.k"""
         )
-        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 3))
         .expectedResults(
             ImmutableList.of(
                 new Object[]{"", "xa", "xa"},
@@ -466,6 +483,36 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
             ImmutableList.of(
                 new Object[]{"10", null},
                 new Object[]{"2", null},
+                new Object[]{"1", "xa"},
+                new Object[]{null, "xabc"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * MV_FILTER_NONE ignores both casts, too, if it can read the column dim1 itself.
+   */
+  @Test
+  public void testMultiValueFilterOnCastOfLeftTable()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT MV_FILTER_NONE(CAST(a.x AS VARCHAR), ARRAY['2']), l.v
+                FROM (
+                  SELECT
+                    dim2,
+                    CAST(dim1 AS BIGINT) AS x
+                  FROM foo
+                  WHERE m1 > 1 AND m1 < 6
+                ) a
+                LEFT JOIN lookup.lookyloo l ON a.dim2 = l.k"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"10", null},
+                new Object[]{null, null},
                 new Object[]{"1", "xa"},
                 new Object[]{null, "xabc"}
             )
