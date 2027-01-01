@@ -20,6 +20,7 @@
 package org.apache.druid.segment.join.lookup;
 
 import com.google.common.base.Preconditions;
+import com.google.common.base.Suppliers;
 import com.google.common.collect.Iterators;
 import org.apache.druid.common.guava.SettableSupplier;
 import org.apache.druid.java.util.common.IAE;
@@ -124,6 +125,8 @@ public class LookupJoinMatcher implements JoinMatcher
   private final SettableSupplier<Pair<String, String>> currentEntry = new SettableSupplier<>();
 
   private final LookupExtractor extractor;
+  // All entries of the lookup. We ask for them only once, because some lookups load them from a database each time.
+  private final Supplier<Map<String, String>> entries;
   private final JoinConditionAnalysis condition;
   private final List<Supplier<String>> keySuppliers;
   private final ColumnSelectorFactory selectorFactory = new LookupColumnSelectorFactory(currentEntry::get);
@@ -141,6 +144,7 @@ public class LookupJoinMatcher implements JoinMatcher
   )
   {
     this.extractor = extractor;
+    this.entries = Suppliers.memoize(extractor::asMap);
     this.matchedKeys = remainderNeeded && !condition.isAlwaysTrue() && !condition.isAlwaysFalse()
                        ? new HashSet<>()
                        : null;
@@ -218,7 +222,7 @@ public class LookupJoinMatcher implements JoinMatcher
     if (condition.isAlwaysFalse()) {
       currentEntry.set(null);
     } else if (condition.isAlwaysTrue()) {
-      currentIterator = extractor.asMap().entrySet().iterator();
+      currentIterator = entries.get().entrySet().iterator();
       nextMatch();
     } else {
       // Not always true, not always false, it's a normal condition.
@@ -272,13 +276,13 @@ public class LookupJoinMatcher implements JoinMatcher
     matchingRemainder = true;
 
     if (condition.isAlwaysFalse()) {
-      currentIterator = extractor.asMap().entrySet().iterator();
+      currentIterator = entries.get().entrySet().iterator();
     } else if (condition.isAlwaysTrue()) {
       currentIterator = Collections.emptyIterator();
     } else {
       //noinspection ConstantConditions - entry can not be null because extractor.iterable() prevents this
       currentIterator = Iterators.filter(
-          extractor.asMap().entrySet().iterator(),
+          entries.get().entrySet().iterator(),
           entry -> !matchedKeys.contains(entry.getKey())
       );
     }
