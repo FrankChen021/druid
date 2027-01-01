@@ -84,7 +84,7 @@ public class GroupByPostShuffleFrameProcessor implements FrameProcessor<Object>
   private Supplier<ResultRow> rowSupplierFromFrameCursor;
   private ResultRow outputRow = null;
   private FrameWriter frameWriter = null;
-  private long outputRows = 0L;
+  private boolean hasInputRows = false;
 
   public GroupByPostShuffleFrameProcessor(
       final GroupByQuery query,
@@ -145,6 +145,7 @@ public class GroupByPostShuffleFrameProcessor implements FrameProcessor<Object>
         return ReturnOrAwait.returnObject(Unit.instance());
       } else {
         final Frame frame = inputChannel.readFrame();
+        hasInputRows |= frame.numRows() > 0;
         frameCursor = FrameProcessors.makeCursor(frame, frameReader);
         final ColumnSelectorFactory frameColumnSelectorFactory = frameCursor.getColumnSelectorFactory();
 
@@ -266,7 +267,6 @@ public class GroupByPostShuffleFrameProcessor implements FrameProcessor<Object>
       outputChannel.write(frame);
       frameWriter.close();
       frameWriter = null;
-      outputRows += frame.numRows();
     }
   }
 
@@ -281,7 +281,8 @@ public class GroupByPostShuffleFrameProcessor implements FrameProcessor<Object>
    */
   private void writeEmptyAggregationsFrameIfNeeded() throws IOException
   {
-    if (outputRows == 0 && GroupingEngine.summaryRowPreconditions(query)) {
+    // Don't check whether there are output rows, because the havingSpec may have removed the total of the input rows.
+    if (!hasInputRows && GroupingEngine.summaryRowPreconditions(query)) {
       final int resultRowSize = query.getResultRowSignature().size();
       this.outputRow = ResultRow.create(resultRowSize);
       final Object[] emptyResultArray = TimeseriesQueryQueryToolChest.getEmptyAggregations(query.getAggregatorSpecs());
