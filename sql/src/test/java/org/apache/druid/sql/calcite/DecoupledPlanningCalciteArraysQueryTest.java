@@ -21,6 +21,7 @@ package org.apache.druid.sql.calcite;
 
 import com.google.common.collect.ImmutableList;
 import org.apache.druid.java.util.common.Intervals;
+import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.query.FilteredDataSource;
 import org.apache.druid.query.ProjectDataSource;
 import org.apache.druid.query.QueryContext;
@@ -34,6 +35,8 @@ import org.apache.druid.sql.calcite.NotYetSupported.Scope;
 import org.apache.druid.sql.calcite.util.CalciteTests;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class DecoupledPlanningCalciteArraysQueryTest extends CalciteArraysQueryTest
 {
@@ -150,6 +153,43 @@ public class DecoupledPlanningCalciteArraysQueryTest extends CalciteArraysQueryT
   }
 
   /**
+   * The engine replaces the INNER join by a filter on dim2.
+   * The rows of the RIGHT or FULL join without a match would skip this filter if they weren't the rows of a subquery.
+   */
+  @ValueSource(strings = {"RIGHT", "FULL"})
+  @ParameterizedTest(name = "{0}")
+  public void testUnnestWithExpressionOnRightOrFullJoin(final String joinType)
+  {
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            StringUtils.format(
+                """
+                    SELECT q.x, COUNT(*)
+                    FROM (
+                      SELECT
+                        UPPER(l.v) AS x,
+                        f.dim2,
+                        l.k
+                      FROM foo f
+                      %s JOIN lookup.lookyloo l ON f.dim2 = l.k
+                    ) q
+                    CROSS JOIN UNNEST(ARRAY[q.k]) AS t(u)
+                    JOIN lookup.lookyloo m ON q.dim2 = m.k
+                    GROUP BY 1""",
+                joinType
+            )
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"XA", 2L},
+                new Object[]{"XABC", 1L}
+            )
+        )
+        .run();
+  }
+
+  /**
    * The native engine can sort the rows of a table only by time.
    * It can sort them by another column if a subquery reads the table, so the subquery below the UNNEST has to stay.
    */
@@ -219,6 +259,66 @@ public class DecoupledPlanningCalciteArraysQueryTest extends CalciteArraysQueryT
             ImmutableList.of(
                 new Object[]{"abc", "abc"},
                 new Object[]{"abc", null}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The row 'def' has an empty list in dim3.
+   * If t was a computed column of the datasource, UPPER would read NULL there instead of 'none'.
+   */
+  @Test
+  public void testUnnestWithValueForEmptyList()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT u, t, UPPER(t)
+                FROM (
+                  SELECT
+                    dim1,
+                    COALESCE(dim3, 'none') AS t
+                  FROM foo
+                )
+                CROSS JOIN UNNEST(ARRAY[dim1]) AS x(u)"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", "[\"a\",\"b\"]", "[\"A\",\"B\"]"},
+                new Object[]{"10.1", "[\"b\",\"c\"]", "[\"B\",\"C\"]"},
+                new Object[]{"2", "d", "D"},
+                new Object[]{"1", "", ""},
+                new Object[]{"def", "none", "NONE"},
+                new Object[]{"abc", "none", "NONE"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The planner checks which value t has if dim1 is NULL. There is none, because it would be a division by zero.
+   */
+  @Test
+  public void testUnnestWithExpressionThatFailsForNull()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT t, u
+                FROM (
+                  SELECT
+                    dim1,
+                    CAST(12 / COALESCE(CHAR_LENGTH(dim1), 0) AS VARCHAR) AS t
+                  FROM foo
+                  WHERE dim1 IN ('abc', '10.1')
+                )
+                CROSS JOIN UNNEST(ARRAY[dim1]) AS x(u)"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"3", "10.1"},
+                new Object[]{"4", "abc"}
             )
         )
         .run();
