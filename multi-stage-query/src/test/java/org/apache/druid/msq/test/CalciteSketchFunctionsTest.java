@@ -170,6 +170,28 @@ public class CalciteSketchFunctionsTest extends BaseCalciteQueryTest
   }
 
   /**
+   * The post aggregator can't take NULL as the rounding flag, but the expression can. It doesn't round then.
+   */
+  @EnumSource(PlannerStrategy.class)
+  @ParameterizedTest
+  public void testNullAsRoundingFlag(PlannerStrategy plannerStrategy)
+  {
+    testQuery(
+        plannerStrategy,
+        """
+            SELECT dim2, HLL_SKETCH_ESTIMATE(DS_HLL(m1), NULL)
+            FROM numfoo
+            GROUP BY dim2""",
+        List.of(
+            new Object[]{null, 2.000000004967054},
+            new Object[]{"", 1.0},
+            new Object[]{"a", 2.000000004967054},
+            new Object[]{"abc", 1.0}
+        )
+    );
+  }
+
+  /**
    * The functions need the sketches, though DS_HLL returns its estimate here.
    */
   @EnumSource(PlannerStrategy.class)

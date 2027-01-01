@@ -96,7 +96,8 @@ public class HllSketchEstimateOperatorConversion implements SqlOperatorConversio
 
     boolean round = HllSketchAggregatorFactory.DEFAULT_ROUND;
     if (operands.size() == 2) {
-      if (!operands.get(1).isA(SqlKind.LITERAL)) {
+      // Only the expression accepts NULL here.
+      if (!operands.get(1).isA(SqlKind.LITERAL) || RexLiteral.isNullLiteral(operands.get(1))) {
         return null;
       }
 
