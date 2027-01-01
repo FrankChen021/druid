@@ -262,6 +262,39 @@ public class CalciteSubqueryTest extends BaseCalciteQueryTest
         .run();
   }
 
+  /**
+   * The only segment with matching rows doesn't have "col3".
+   */
+  @EnumSource(PlannerStrategy.class)
+  @ParameterizedTest(name = "{0}")
+  public void testWindowOnColumnMissingInAllSegments(final PlannerStrategy plannerStrategy)
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  col1,
+                  FIRST_VALUE(col3) OVER (),
+                  LAG(col3) OVER (ORDER BY col1)
+                FROM (
+                  SELECT *
+                  FROM dsMissingCol
+                  WHERE col1 = 'foo'
+                  LIMIT 10
+                )"""
+        )
+        .queryContext(
+            QueryContext.ofMap(
+                QueryContextParameters.PLANNER_STRATEGY,
+                plannerStrategy,
+                QueryContextParameters.MAX_SUBQUERY_BYTES,
+                "100000000"
+            )
+        )
+        .expectedResults(ImmutableList.<Object[]>of(new Object[]{"foo", null, null}))
+        .run();
+  }
+
   @MethodSource("constructorFeeder")
   @ParameterizedTest(name = "{0}")
   public void testExactCountDistinctOfSemiJoinResult(String testName, Map<String, Object> queryContext)
