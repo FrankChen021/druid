@@ -140,17 +140,25 @@ public class DruidUnnest extends Unnest implements DruidLogicalNode, SourceDescP
   private static void addUnnestPrefixes(final DataSource dataSource, final Set<String> prefixes)
   {
     if (dataSource instanceof QueryDataSource) {
-      // Column names inside a subquery are not visible outside of it.
+      // Only the columns that a subquery returns are visible outside of it.
+      final RowSignature signature = ((QueryDataSource) dataSource).getQuery().getResultRowSignature();
+      if (signature != null) {
+        signature.getColumnNames().forEach(columnName -> addUnnestPrefix(columnName, prefixes));
+      }
       return;
     }
     if (dataSource instanceof UnnestDataSource) {
-      final String columnName = ((UnnestDataSource) dataSource).getVirtualColumn().getOutputName();
-      if (columnName.endsWith(COLUMN_NAME)) {
-        prefixes.add(columnName.substring(0, columnName.length() - COLUMN_NAME.length()));
-      }
+      addUnnestPrefix(((UnnestDataSource) dataSource).getVirtualColumn().getOutputName(), prefixes);
     }
     for (final DataSource child : dataSource.getChildren()) {
       addUnnestPrefixes(child, prefixes);
+    }
+  }
+
+  private static void addUnnestPrefix(final String columnName, final Set<String> prefixes)
+  {
+    if (columnName.endsWith(COLUMN_NAME)) {
+      prefixes.add(columnName.substring(0, columnName.length() - COLUMN_NAME.length()));
     }
   }
 
