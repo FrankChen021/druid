@@ -844,6 +844,70 @@ public abstract class CalciteNestedDataQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testGroupByWithFilterOnArrayWithMissingElement()
+  {
+    // no array of the column has the 0, and it must not match the NULL of [null, 2, 9]
+    testQuery(
+        """
+            SELECT str, COUNT(*)
+            FROM druid.all_auto
+            WHERE arrayLongNulls IN (ARRAY[1], ARRAY[0, 2, 9])
+            GROUP BY str""",
+        ImmutableList.of(
+            GroupByQuery.builder()
+                        .setDataSource(DATA_SOURCE_ALL)
+                        .setInterval(querySegmentSpec(Filtration.eternity()))
+                        .setGranularity(Granularities.ALL)
+                        .setDimFilter(
+                            or(
+                                equality("arrayLongNulls", new Object[]{1L}, ColumnType.LONG_ARRAY),
+                                equality("arrayLongNulls", new Object[]{0L, 2L, 9L}, ColumnType.LONG_ARRAY)
+                            )
+                        )
+                        .setDimensions(dimensions(new DefaultDimensionSpec("str", "d0")))
+                        .setAggregatorSpecs(aggregators(new CountAggregatorFactory("a0")))
+                        .setContext(QUERY_CONTEXT_DEFAULT)
+                        .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"b", 1L}
+        )
+    );
+  }
+
+  @Test
+  public void testGroupByWithArrayOverlapFilterWithMissingElement()
+  {
+    // no array of the column has the 0, and it must not match the NULL of [1, null, 3]
+    testQuery(
+        """
+            SELECT str, COUNT(*)
+            FROM druid.all_auto
+            WHERE ARRAY_OVERLAP(arrayLongNulls, ARRAY[0, 9])
+            GROUP BY str""",
+        ImmutableList.of(
+            GroupByQuery.builder()
+                        .setDataSource(DATA_SOURCE_ALL)
+                        .setInterval(querySegmentSpec(Filtration.eternity()))
+                        .setGranularity(Granularities.ALL)
+                        .setDimFilter(
+                            or(
+                                new ArrayContainsElementFilter("arrayLongNulls", ColumnType.LONG, 0L, null),
+                                new ArrayContainsElementFilter("arrayLongNulls", ColumnType.LONG, 9L, null)
+                            )
+                        )
+                        .setDimensions(dimensions(new DefaultDimensionSpec("str", "d0")))
+                        .setAggregatorSpecs(aggregators(new CountAggregatorFactory("a0")))
+                        .setContext(QUERY_CONTEXT_DEFAULT)
+                        .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"d", 1L}
+        )
+    );
+  }
+
+  @Test
   public void testGroupByRootPath()
   {
     testQuery(
