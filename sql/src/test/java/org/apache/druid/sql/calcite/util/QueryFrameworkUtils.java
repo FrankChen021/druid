@@ -104,6 +104,7 @@ public class QueryFrameworkUtils
         NoopPolicyEnforcer.instance(),
         authorizerMapper,
         new DefaultQueryConfig(Map.of()),
+        // Descriptors of the system tables by name, which EXPLAIN PLAN FOR needs to show how the tables are fetched.
         Map.of(ServerPropertiesTableDescriptor.TABLE_NAME, new ServerPropertiesTableDescriptor()),
         null  // BrokerConfigManager - null for tests
     );
