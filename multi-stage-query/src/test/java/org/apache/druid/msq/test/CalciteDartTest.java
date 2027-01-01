@@ -316,6 +316,79 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testSortMergeJoinsWithFilterOnRightTableOfFirstLeftJoin()
+  {
+    // The filter turns the first LEFT JOIN into an INNER JOIN.
+    // Otherwise, a sort-merge join couldn't check the condition on "a" only.
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.SQL_JOIN_ALGORITHM, JoinAlgorithm.SORT_MERGE))
+        .sql(
+            """
+                SELECT a.m1, b.m1, c.m1
+                FROM foo a
+                LEFT JOIN foo b ON a.dim1 = b.dim1 AND a.m1 > 2
+                LEFT JOIN foo c ON UPPER(b.dim2) = c.dim1
+                WHERE b.m1 IS NOT NULL
+                ORDER BY 1"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{3.0f, 3.0f, 1.0f},
+                new Object[]{4.0f, 4.0f, null},
+                new Object[]{5.0f, 5.0f, null},
+                new Object[]{6.0f, 6.0f, null}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testSortMergeJoinsWithExpressionInDerivedCondition()
+  {
+    // Both conditions on "c" together mean that LOWER(a.dim2) = b.dim2.
+    // This filter must stay above the first join, because a sort-merge join can only compare columns.
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.SQL_JOIN_ALGORITHM, JoinAlgorithm.SORT_MERGE))
+        .sql(
+            """
+                SELECT a.dim2, c.dim1
+                FROM foo a
+                INNER JOIN foo b ON a.m1 = b.m1
+                INNER JOIN foo c ON LOWER(a.dim2) = c.dim1 AND b.dim2 = c.dim1
+                ORDER BY 1"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", ""},
+                new Object[]{"abc", "abc"}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testSortMergeHintWithExpressionInFilterOfCommaJoins()
+  {
+    // The filter on "a" and "b" becomes the condition of the first join, but a sort-merge join can only compare columns.
+    testBuilder()
+        .sql(
+            """
+                SELECT /*+ sort_merge */ a.dim2, c.m1
+                FROM foo a, foo b, foo c
+                WHERE LOWER(a.dim2) = b.dim1
+                  AND a.m1 = c.m1
+                ORDER BY 1"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", 3f},
+                new Object[]{"abc", 5f}
+            )
+        )
+        .run();
+  }
+
+  @Test
   public void testRightJoinWithSortMergeHintUnderBroadcastContextIsRejected()
   {
     // The context check rejects this even though the join is hinted sort_merge.

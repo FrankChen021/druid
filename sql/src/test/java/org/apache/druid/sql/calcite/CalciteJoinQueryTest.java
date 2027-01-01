@@ -3098,6 +3098,24 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testFilterOnLookupValueOfFirstJoin()
+  {
+    // A broadcast join can only find the rows of a lookup by their key.
+    // So the filter may pass the second join, but it must not become a part of the first one.
+    testBuilder()
+        .sql(
+            """
+                SELECT a.dim1, b.v, c.m1
+                FROM foo a
+                INNER JOIN lookup.lookyloo b ON a.dim1 = b.k
+                LEFT JOIN foo c ON UPPER(a.dim2) = c.dim1
+                WHERE b.v = 'x' || a.dim1"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{"abc", "xabc", null}))
+        .run();
+  }
+
+  @Test
   public void testRightJoinOnSameLeftColumnAndTwoRightColumns()
   {
     assumeFalse(isRunningMSQ() && isSortBasedJoin() == false, "MSQ refuses to do RIGHT join with broadcast.");
@@ -3521,6 +3539,24 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
             new Object[]{"abc", "xabc"}
         )
     );
+  }
+
+  @Test
+  public void testFilterOnMultiValueColumnOfFirstJoin()
+  {
+    // Joins can't compare "dim3", because it has several values in a row.
+    // So the filter may pass the second join, but it must not become a part of the first one.
+    testBuilder()
+        .sql(
+            """
+                SELECT a.dim1, b.dim2, c.m1
+                FROM foo a
+                INNER JOIN foo b ON a.dim1 = b.dim1
+                LEFT JOIN foo c ON UPPER(b.dim2) = c.dim1
+                WHERE a.dim3 = b.dim2"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{"", "a", null}))
+        .run();
   }
 
   @MethodSource("provideQueryContexts")

@@ -35,6 +35,7 @@ import org.apache.calcite.plan.volcano.AbstractConverter;
 import org.apache.calcite.plan.volcano.VolcanoPlanner;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.core.Aggregate;
+import org.apache.calcite.rel.core.Join;
 import org.apache.calcite.rel.core.RelFactories;
 import org.apache.calcite.rel.metadata.DefaultRelMetadataProvider;
 import org.apache.calcite.rel.rules.AggregateExpandDistinctAggregatesRule;
@@ -45,6 +46,7 @@ import org.apache.calcite.rel.rules.FilterCorrelateRule;
 import org.apache.calcite.rel.rules.FilterJoinRule.FilterIntoJoinRule.FilterIntoJoinRuleConfig;
 import org.apache.calcite.rel.rules.FilterProjectTransposeRule;
 import org.apache.calcite.rel.rules.JoinExtractFilterRule;
+import org.apache.calcite.rel.rules.JoinPushExpressionsRule;
 import org.apache.calcite.rel.rules.JoinPushThroughJoinRule;
 import org.apache.calcite.rel.rules.ProjectMergeRule;
 import org.apache.calcite.rel.rules.ProjectRemoveRule;
@@ -59,6 +61,7 @@ import org.apache.druid.java.util.common.logger.Logger;
 import org.apache.druid.query.JoinAlgorithm;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.sql.calcite.external.ExternalTableScanRule;
+import org.apache.druid.sql.calcite.rel.logical.DruidJoin;
 import org.apache.druid.sql.calcite.rule.AggregateMergeRule;
 import org.apache.druid.sql.calcite.rule.AggregatePullUpLookupRule;
 import org.apache.druid.sql.calcite.rule.CaseToCoalesceRule;
@@ -303,7 +306,14 @@ public class CalciteRulesManager
     builder.addRuleInstance(filterProjectTransposeRule(plannerContext));
     builder.addRuleInstance(JoinExtractFilterRule.Config.DEFAULT.toRule());
     builder.addRuleInstance(FilterIntoJoinRuleConfig.DEFAULT.withPredicate(DruidJoinRule::isSupportedPredicate).toRule());
-    builder.addRuleInstance(filterProjectTransposeRule(plannerContext));
+    builder.addRuleInstance(sortMergeJoinPushExpressionsRule(plannerContext));
+    // The remaining filters may have to pass several joins with projections between them, so these rules run together.
+    builder.addRuleCollection(
+        ImmutableList.of(
+            filterProjectTransposeRule(plannerContext),
+            FilterIntoJoinRuleConfig.DEFAULT.withPredicate(DruidJoinRule::isSupportedJoinCondition).toRule()
+        )
+    );
     builder.addRuleInstance(new LogicalUnnestRule());
     builder.addRuleInstance(new UnnestInputCleanupRule());
     builder.addRuleInstance(projectMergeRule(plannerContext));
@@ -510,6 +520,27 @@ public class CalciteRulesManager
   private FilterProjectTransposeRule filterProjectTransposeRule(PlannerContext plannerContext)
   {
     return FilterProjectTransposeRule.Config.DEFAULT.withBloat(getBloatProperty(plannerContext)).toRule();
+  }
+
+  /**
+   * Computes the expressions in conditions of sort-merge joins below the join, because these joins can only compare columns.
+   * <p>
+   * {@link CoreRules#JOIN_PUSH_EXPRESSIONS} in {@link #BASE_RULES} does this for all joins.
+   * This rule is for filters that become a part of a join condition later.
+   * It leaves out broadcast joins, which can compute expressions of the left input themselves.
+   * In native queries, an additional projection could turn the left input into a subquery.
+   */
+  private static RelOptRule sortMergeJoinPushExpressionsRule(final PlannerContext plannerContext)
+  {
+    return JoinPushExpressionsRule.Config.DEFAULT
+        .withOperandSupplier(
+            b -> b.operand(Join.class)
+                  .predicate(join -> DruidJoin.getJoinAlgorithm(join, plannerContext) == JoinAlgorithm.SORT_MERGE)
+                  .anyInputs()
+        )
+        .withDescription("JoinPushExpressionsRule:sort-merge")
+        .as(JoinPushExpressionsRule.Config.class)
+        .toRule();
   }
 
   private int getBloatProperty(PlannerContext plannerContext)
