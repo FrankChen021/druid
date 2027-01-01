@@ -295,6 +295,36 @@ public class CalciteSubqueryTest extends BaseCalciteQueryTest
         .run();
   }
 
+  /**
+   * Sorted joins combine the rows of the segments like windows do, also without "maxSubqueryBytes".
+   */
+  @EnumSource(PlannerStrategy.class)
+  @ParameterizedTest(name = "{0}")
+  public void testSortedJoinOnDataSourceWithMissingColumnsInSegments(final PlannerStrategy plannerStrategy)
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  t.col1,
+                  t.col3
+                FROM dsMissingCol t
+                INNER JOIN (
+                  SELECT DISTINCT col1
+                  FROM dsMissingCol
+                ) s ON t.col1 = s.col1
+                ORDER BY t.col3"""
+        )
+        .queryContext(QueryContext.ofMap(QueryContextParameters.PLANNER_STRATEGY, plannerStrategy))
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"foo", null},
+                new Object[]{"abc", "def"}
+            )
+        )
+        .run();
+  }
+
   @MethodSource("constructorFeeder")
   @ParameterizedTest(name = "{0}")
   public void testExactCountDistinctOfSemiJoinResult(String testName, Map<String, Object> queryContext)
