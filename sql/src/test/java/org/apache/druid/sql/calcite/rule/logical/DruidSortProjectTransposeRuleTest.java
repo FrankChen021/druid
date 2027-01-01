@@ -19,6 +19,7 @@
 
 package org.apache.druid.sql.calcite.rule.logical;
 
+import org.apache.calcite.avatica.util.TimeUnitRange;
 import org.apache.calcite.plan.RelOptCluster;
 import org.apache.calcite.plan.RelOptUtil;
 import org.apache.calcite.plan.hep.HepPlanner;
@@ -145,6 +146,45 @@ public class DruidSortProjectTransposeRuleTest extends InitializedNullHandlingTe
   public void test_toInputKeys_castThatChangesTheOrder(final RexNode cast)
   {
     assertInputKeys(null, List.of(cast), asc(0));
+  }
+
+  static Stream<Arguments> increasingFunctions()
+  {
+    final RexNode date = cast(column(T), SqlTypeName.DATE);
+    return Stream.of(
+        Arguments.of(L, column(L)),
+        Arguments.of(D, cast(column(D), SqlTypeName.BIGINT)),
+        Arguments.of(D, REX_BUILDER.makeCall(SqlStdOperatorTable.FLOOR, column(D))),
+        Arguments.of(T, REX_BUILDER.makeCall(SqlStdOperatorTable.CEIL, date, REX_BUILDER.makeFlag(TimeUnitRange.MONTH))),
+        Arguments.of(T, REX_BUILDER.makeCall(SqlStdOperatorTable.EXTRACT, REX_BUILDER.makeFlag(TimeUnitRange.YEAR), date))
+    );
+  }
+
+  @ParameterizedTest
+  @MethodSource("increasingFunctions")
+  public void test_isIncreasing(final int field, final RexNode function)
+  {
+    Assertions.assertTrue(DruidSortProjectTransposeRule.isIncreasing(function, field));
+    Assertions.assertFalse(DruidSortProjectTransposeRule.isIncreasing(function, S));
+  }
+
+  static Stream<Arguments> functionsThatChangeTheOrder()
+  {
+    final RexNode year = REX_BUILDER.makeFlag(TimeUnitRange.YEAR);
+    final RexNode month = REX_BUILDER.makeFlag(TimeUnitRange.MONTH);
+    return Stream.of(
+        Arguments.of(D, REX_BUILDER.makeCall(SqlStdOperatorTable.UNARY_MINUS, column(D))),
+        // The months of the next year start with 1 again.
+        Arguments.of(T, REX_BUILDER.makeCall(SqlStdOperatorTable.EXTRACT, month, column(T))),
+        Arguments.of(S, REX_BUILDER.makeCall(SqlStdOperatorTable.EXTRACT, year, cast(column(S), SqlTypeName.TIMESTAMP)))
+    );
+  }
+
+  @ParameterizedTest
+  @MethodSource("functionsThatChangeTheOrder")
+  public void test_isIncreasing_functionThatChangesTheOrder(final int field, final RexNode function)
+  {
+    Assertions.assertFalse(DruidSortProjectTransposeRule.isIncreasing(function, field));
   }
 
   @Test
