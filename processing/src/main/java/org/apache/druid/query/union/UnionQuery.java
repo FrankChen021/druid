@@ -20,6 +20,7 @@
 package org.apache.druid.query.union;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Ordering;
@@ -41,6 +42,7 @@ import org.joda.time.DateTimeZone;
 import org.joda.time.Duration;
 import org.joda.time.Interval;
 
+import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -56,18 +58,61 @@ public class UnionQuery implements Query<Object>
   @JsonProperty("queries")
   protected final List<Query<?>> queries;
 
+  @Nullable
+  private final List<List<String>> columns;
+
+  @Nullable
+  private final RowSignature signature;
+
+  /**
+   * Combines queries that return the same columns in the same order.
+   */
   public UnionQuery(List<Query<?>> queries)
   {
-    this(queries, queries.get(0).getContext());
+    this(queries, null, null);
+  }
+
+  /**
+   * Combines queries that may return different columns.
+   *
+   * @param queries   the queries
+   * @param columns   for each query, the names of the result columns that make up the columns of the union.
+   *                  A name may occur more than once
+   * @param signature names and types of the union's columns
+   */
+  public UnionQuery(
+      List<Query<?>> queries,
+      @Nullable List<List<String>> columns,
+      @Nullable RowSignature signature
+  )
+  {
+    this(queries, columns, signature, queries.get(0).getContext());
   }
 
   @JsonCreator
-  public UnionQuery(
+  UnionQuery(
       @JsonProperty("queries") List<Query<?>> queries,
-      @JsonProperty("context") Map<String, Object> context)
+      @JsonProperty("columns") @Nullable List<List<String>> columns,
+      @JsonProperty("signature") @Nullable RowSignature signature,
+      @JsonProperty("context") Map<String, Object> context
+  )
   {
     Preconditions.checkArgument(queries.size() > 1, "union with fewer than 2 queries makes no sense");
+    Preconditions.checkArgument(
+        (columns == null) == (signature == null),
+        "columns and signature must either both be set, or none of them"
+    );
+    if (columns != null) {
+      Preconditions.checkArgument(columns.size() == queries.size(), "columns must have one list for each query");
+      Preconditions.checkArgument(
+          columns.stream().allMatch(names -> names.size() == signature.size()),
+          "columns must have one name for each column of signature[%s]",
+          signature
+      );
+    }
     this.queries = queries;
+    this.columns = columns;
+    this.signature = signature;
     this.context = context;
   }
 
@@ -83,6 +128,29 @@ public class UnionQuery implements Query<Object>
   public List<Query<?>> getQueries()
   {
     return queries;
+  }
+
+  /**
+   * Returns the names of the result columns of each query that make up the columns of the union.
+   * If this is null, the union has all columns of the queries, and they must return the same ones in the same order.
+   */
+  @Nullable
+  @JsonProperty
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public List<List<String>> getColumns()
+  {
+    return columns;
+  }
+
+  /**
+   * Returns the names and types of the union's columns, null if they are those of the first query.
+   */
+  @Nullable
+  @JsonProperty
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public RowSignature getSignature()
+  {
+    return signature;
   }
 
   public List<DataSource> getDataSources()
@@ -158,7 +226,7 @@ public class UnionQuery implements Query<Object>
   public Query<Object> withOverriddenContext(Map<String, Object> contextOverrides)
   {
     List<Query<?>> newQueries = mapQueries(q -> q.withOverriddenContext(contextOverrides));
-    return new UnionQuery(newQueries, QueryContexts.override(getContext(), contextOverrides));
+    return new UnionQuery(newQueries, columns, signature, QueryContexts.override(getContext(), contextOverrides));
   }
 
   @Override
@@ -204,7 +272,15 @@ public class UnionQuery implements Query<Object>
     for (int i = 0; i < queries.size(); i++) {
       newQueries.add(queries.get(i).withDataSource(children.get(i)));
     }
-    return new UnionQuery(newQueries, context);
+    return withQueries(newQueries);
+  }
+
+  /**
+   * Returns a union of other queries, which must return the same columns as the current ones.
+   */
+  public UnionQuery withQueries(List<Query<?>> newQueries)
+  {
+    return new UnionQuery(newQueries, columns, signature, context);
   }
 
   List<Query<?>> mapQueries(Function<Query<?>, Query<?>> mapFn)
@@ -219,7 +295,11 @@ public class UnionQuery implements Query<Object>
   @Override
   public String toString()
   {
-    return "UnionQuery [context=" + context + ", queries=" + queries + "]";
+    return "UnionQuery [context=" + context
+           + ", queries=" + queries
+           + ", columns=" + columns
+           + ", signature=" + signature
+           + "]";
   }
 
   private static class OpaqueDataSourceCover implements DataSource
@@ -294,6 +374,6 @@ public class UnionQuery implements Query<Object>
   @Override
   public RowSignature getResultRowSignature(Finalization finalization)
   {
-    return queries.get(0).getResultRowSignature(finalization);
+    return signature != null ? signature : queries.get(0).getResultRowSignature(finalization);
   }
 }

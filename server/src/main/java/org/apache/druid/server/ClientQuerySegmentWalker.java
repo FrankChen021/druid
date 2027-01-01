@@ -383,14 +383,9 @@ public class ClientQuerySegmentWalker implements QuerySegmentWalker
         if (dryRun) {
           queryResults = Sequences.empty();
         } else {
-          Query subQueryWithSerialization = subQuery.withOverriddenContext(
-              QueryContextParameters.SERIALIZATION,
-              ClientQuerySegmentWalkerUtils.getLimitType(maxSubqueryMemory, cannotMaterializeToFrames.get())
-                  .serializationMode()
-          );
           queryResults = subQueryLogic
-              .entryPoint(subQueryWithSerialization, this)
-              .run(QueryPlus.wrap(subQueryWithSerialization), DirectDruidClient.makeResponseContextForQuery());
+              .entryPoint(subQuery, this)
+              .run(QueryPlus.wrap(subQuery), DirectDruidClient.makeResponseContextForQuery());
         }
 
         return toInlineDataSource(

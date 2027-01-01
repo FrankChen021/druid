@@ -765,6 +765,42 @@ public class SystemTableQueryClientTest
   }
 
   /**
+   * The union still takes the same columns from its queries after their tables are resolved.
+   */
+  @Test
+  public void testUnionKeepsItsColumns() throws IOException
+  {
+    final SystemTableDescriptor descriptor = new QueryContextParametersTableDescriptor();
+    final SystemTableQueryClient client = newClient(
+        Mockito.mock(SystemTableNodeLocator.class),
+        Mockito.mock(DirectDruidClientFactory.class),
+        Mockito.mock(QueryScheduler.class),
+        Map.of(descriptor.getTableName(), descriptor),
+        nonMatchingSelfNode()
+    );
+    final ScanQuery arm = Druids.ScanQueryBuilder
+        .copy(query(descriptor, Collections.emptyMap()))
+        .dataSource(clusterTable(descriptor))
+        .build();
+    final List<List<String>> columns = List.of(List.of("name"), List.of("type"));
+    final RowSignature signature = RowSignature.builder().add("u0", ColumnType.STRING).build();
+    final ScanQuery query = Druids
+        .newScanQueryBuilder()
+        .dataSource(new QueryDataSource(new UnionQuery(List.of(arm, arm), columns, signature)))
+        .eternityInterval()
+        .build();
+
+    final SystemTableQueryClient.ResolvedQuery<ScanResultValue> resolved = client.resolve(query);
+    resolved.closer().close();
+
+    final QueryDataSource dataSource =
+        Assertions.assertInstanceOf(QueryDataSource.class, resolved.query().getDataSource());
+    final UnionQuery unionQuery = Assertions.assertInstanceOf(UnionQuery.class, dataSource.getQuery());
+    Assertions.assertEquals(columns, unionQuery.getColumns());
+    Assertions.assertEquals(signature, unionQuery.getSignature());
+  }
+
+  /**
    * An AND filter is split into its conjuncts, and only the conjuncts that read columns of the table are pushed into
    * node scans.
    * Here {@code other_column} isn't a column of the table, so its conjunct stays on the Broker.

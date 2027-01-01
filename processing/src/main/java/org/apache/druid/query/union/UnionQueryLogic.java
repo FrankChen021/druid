@@ -20,6 +20,7 @@
 package org.apache.druid.query.union;
 
 import com.google.inject.Inject;
+import org.apache.druid.error.DruidException;
 import org.apache.druid.java.util.common.guava.Sequence;
 import org.apache.druid.java.util.common.guava.Sequences;
 import org.apache.druid.query.Query;
@@ -28,8 +29,9 @@ import org.apache.druid.query.QueryPlus;
 import org.apache.druid.query.QueryRunner;
 import org.apache.druid.query.QueryRunnerFactoryConglomerate;
 import org.apache.druid.query.QuerySegmentWalker;
-import org.apache.druid.query.ToolChestBasedResultSerializedRunner;
+import org.apache.druid.query.QueryToolChest;
 import org.apache.druid.query.context.ResponseContext;
+import org.apache.druid.segment.column.RowSignature;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -54,7 +56,7 @@ public class UnionQueryLogic implements QueryLogic
   {
     private final QueryRunnerFactoryConglomerate conglomerate;
     private final QuerySegmentWalker walker;
-    private final List<QueryRunner> runners;
+    private final List<QueryRunner<Object[]>> runners;
 
     public UnionQueryRunner(
         UnionQuery query,
@@ -66,25 +68,76 @@ public class UnionQueryLogic implements QueryLogic
       this.runners = makeSubQueryRunners(query);
     }
 
-    private List<QueryRunner> makeSubQueryRunners(UnionQuery unionQuery)
+    private List<QueryRunner<Object[]>> makeSubQueryRunners(UnionQuery unionQuery)
     {
-      List<QueryRunner> runners = new ArrayList<>();
-      for (Query<?> query : unionQuery.queries) {
-        runners.add(buildRunnerFor(query));
+      final List<QueryRunner<Object[]>> runners = new ArrayList<>();
+      for (int i = 0; i < unionQuery.getQueries().size(); i++) {
+        final Query<?> query = unionQuery.getQueries().get(i);
+        final QueryRunner<Object[]> runner = buildRunnerFor(query);
+        runners.add(
+            unionQuery.getColumns() == null
+            ? runner
+            : selectColumns(runner, unionQuery.getColumns().get(i), getSignature(query))
+        );
       }
       return runners;
     }
 
-    private QueryRunner<?> buildRunnerFor(Query<?> query)
+    /**
+     * Creates a runner that returns the rows of a query as arrays, whose values are in the order of {@link #getSignature}.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private QueryRunner<Object[]> buildRunnerFor(Query<?> query)
     {
-      QueryLogic queryLogic = conglomerate.getQueryLogic(query);
+      final QueryLogic queryLogic = conglomerate.getQueryLogic(query);
       if (queryLogic != null) {
-        return queryLogic.entryPoint(query, walker);
+        return (QueryRunner) queryLogic.entryPoint(query, walker);
       }
-      return new ToolChestBasedResultSerializedRunner(query, walker, conglomerate.getToolChest(query));
+      final QueryToolChest toolChest = conglomerate.getToolChest(query);
+      final QueryRunner runner = query.getRunner(walker);
+      return (queryPlus, responseContext) ->
+          toolChest.resultsAsArrays(queryPlus.getQuery(), runner.run(queryPlus, responseContext));
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private RowSignature getSignature(Query<?> query)
+    {
+      if (conglomerate.getQueryLogic(query) != null) {
+        return query.getResultRowSignature();
+      }
+      final QueryToolChest toolChest = conglomerate.getToolChest(query);
+      return toolChest.resultArraySignature(query);
+    }
+
+    /**
+     * Creates a runner that returns only the given columns, in the given order.
+     */
+    private static QueryRunner<Object[]> selectColumns(
+        QueryRunner<Object[]> runner,
+        List<String> columns,
+        RowSignature signature
+    )
+    {
+      final int[] positions = new int[columns.size()];
+      for (int i = 0; i < positions.length; i++) {
+        positions[i] = signature.indexOf(columns.get(i));
+        if (positions[i] < 0) {
+          throw DruidException.defensive("Column[%s] of a union is not in signature[%s]", columns.get(i), signature);
+        }
+      }
+      return (queryPlus, responseContext) -> runner.run(queryPlus, responseContext).map(
+          row -> {
+            final Object[] selected = new Object[positions.length];
+            for (int i = 0; i < positions.length; i++) {
+              selected[i] = row[positions[i]];
+            }
+            return selected;
+          }
+      );
     }
 
     @Override
+    @SuppressWarnings({"unchecked", "rawtypes"})
     public Sequence<Object> run(QueryPlus<Object> queryPlus, ResponseContext responseContext)
     {
       UnionQuery unionQuery = queryPlus.unwrapQuery(UnionQuery.class);

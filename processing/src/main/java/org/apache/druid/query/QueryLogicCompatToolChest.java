@@ -23,10 +23,18 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.google.common.base.Function;
 import com.google.common.base.Functions;
 import org.apache.druid.frame.allocation.MemoryAllocatorFactory;
+import org.apache.druid.frame.segment.FrameCursorUtils;
+import org.apache.druid.frame.write.FrameWriterFactory;
+import org.apache.druid.frame.write.FrameWriterUtils;
+import org.apache.druid.frame.write.FrameWriters;
+import org.apache.druid.java.util.common.Pair;
 import org.apache.druid.java.util.common.guava.Sequence;
 import org.apache.druid.query.aggregation.MetricManipulationFn;
+import org.apache.druid.segment.Cursor;
 import org.apache.druid.segment.column.RowSignature;
 
+import java.io.Closeable;
+import java.util.Collections;
 import java.util.Optional;
 
 public class QueryLogicCompatToolChest extends QueryToolChest<Object, Query<Object>>
@@ -75,7 +83,25 @@ public class QueryLogicCompatToolChest extends QueryToolChest<Object, Query<Obje
   public Optional<Sequence<FrameSignaturePair>> resultsAsFrames(Query<Object> query, Sequence<Object> resultSequence,
       MemoryAllocatorFactory memoryAllocatorFactory, boolean useNestedForUnknownTypes)
   {
-    Sequence<?> res = resultSequence;
-    return Optional.of((Sequence<FrameSignaturePair>) res);
+    final RowSignature frameSignature = useNestedForUnknownTypes
+                                        ? FrameWriterUtils.replaceUnknownTypesWithNestedColumns(resultRowSignature)
+                                        : resultRowSignature;
+    // Check this before starting the query. The caller falls back to rows if it fails.
+    FrameCursorUtils.throwIfColumnsHaveUnknownType(frameSignature);
+
+    final FrameWriterFactory frameWriterFactory = FrameWriters.makeColumnBasedFrameWriterFactory(
+        memoryAllocatorFactory,
+        frameSignature,
+        Collections.emptyList()
+    );
+    final Pair<Cursor, Closeable> cursorAndCloseable = IterableRowsCursorHelper.getCursorFromSequence(
+        resultsAsArrays(query, resultSequence),
+        resultRowSignature
+    );
+    return Optional.of(
+        FrameCursorUtils.cursorToFramesSequence(cursorAndCloseable.lhs, frameWriterFactory)
+                        .withBaggage(cursorAndCloseable.rhs)
+                        .map(frame -> new FrameSignaturePair(frame, frameSignature))
+    );
   }
 }

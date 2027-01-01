@@ -634,6 +634,45 @@ public class VarianceSqlAggregatorTest extends BaseCalciteQueryTest
     );
   }
 
+  /**
+   * The intermediate values of VAR_POP aren't numbers, but the queries below the union return the final values.
+   */
+  @Test
+  public void testOrderByOverUnionAllWithVariance()
+  {
+    testBuilder()
+        .sql(
+            """
+                SET plannerStrategy = 'DECOUPLED';
+                SELECT
+                  a,
+                  b
+                FROM (
+                  SELECT
+                    dim2 AS a,
+                    VAR_POP(m1) AS b
+                  FROM numfoo
+                  GROUP BY dim2
+                  UNION ALL
+                  SELECT
+                    'b',
+                    SUM(m1)
+                  FROM numfoo
+                )
+                ORDER BY a"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, 4.0},
+                new Object[]{"", 0.0},
+                new Object[]{"a", 2.25},
+                new Object[]{"abc", 0.0},
+                new Object[]{"b", 21.0}
+            )
+        )
+        .run();
+  }
+
   @Test
   public void testVarianceAggAsInput()
   {

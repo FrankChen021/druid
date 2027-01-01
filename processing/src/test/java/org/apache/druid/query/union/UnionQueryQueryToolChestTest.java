@@ -19,6 +19,9 @@
 
 package org.apache.druid.query.union;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import org.apache.druid.java.util.common.Intervals;
@@ -33,13 +36,13 @@ import org.apache.druid.query.QueryRunnerTestHelper;
 import org.apache.druid.query.QuerySegmentWalker;
 import org.apache.druid.query.QueryToolChest;
 import org.apache.druid.query.QueryToolChestTestHelper;
-import org.apache.druid.query.ResultSerializationMode;
-import org.apache.druid.query.context.QueryContextParameters;
+import org.apache.druid.query.TableDataSource;
 import org.apache.druid.query.scan.ScanQuery;
 import org.apache.druid.query.scan.ScanQueryQueryToolChest;
 import org.apache.druid.query.scan.ScanQueryQueryToolChestTest;
 import org.apache.druid.query.scan.ScanResultValue;
 import org.apache.druid.query.spec.MultipleIntervalSegmentSpec;
+import org.apache.druid.segment.TestHelper;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
 import org.junit.jupiter.api.Assertions;
@@ -50,6 +53,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -68,7 +72,7 @@ public class UnionQueryQueryToolChestTest
         ImmutableMap.<Class<? extends Query>, QueryToolChest>builder()
             .put(ScanQuery.class, scanToolChest)
             .build(),
-        Collections.emptyMap()
+        Map.of(UnionQuery.class, queryLogic)
     );
     queryLogic.initialize(conglomerate);
   }
@@ -145,7 +149,7 @@ public class UnionQueryQueryToolChestTest
 
     private boolean matchQuery(ScanQuery query)
     {
-      return query != null && serializedAsRows(this.query).equals(serializedAsRows(query));
+      return this.query.equals(query);
     }
 
     public Sequence<Object[]> makeResultsAsArrays()
@@ -176,7 +180,6 @@ public class UnionQueryQueryToolChestTest
             scan2.query
         )
     );
-    query = (UnionQuery) serializedAsRows(query);
 
     QuerySegmentWalker walker = Mockito.mock(QuerySegmentWalker.class);
     Mockito.when(walker.getQueryRunnerForIntervals(argThat(scan1::matchQuery), any()))
@@ -196,8 +199,107 @@ public class UnionQueryQueryToolChestTest
     );
   }
 
-  private static Query<?> serializedAsRows(Query<?> query)
+  /**
+   * The queries return different columns, and one of them is a union itself.
+   */
+  @Test
+  void testQueryRunnerWithColumns()
   {
-    return query.withOverriddenContext(QueryContextParameters.SERIALIZATION, ResultSerializationMode.ROWS);
+    final TestScanQuery scan1 = new TestScanQuery(
+        "foo",
+        RowSignature.builder()
+                    .add("a", ColumnType.STRING)
+                    .add("b", ColumnType.LONG)
+                    .add("c", ColumnType.STRING)
+                    .build()
+    ).appendRow("a1", 1L, "c1").appendRow("a2", 2L, "c2");
+    final TestScanQuery scan2 = new TestScanQuery(
+        "bar",
+        RowSignature.builder().add("x", ColumnType.STRING).add("y", ColumnType.DOUBLE).build()
+    ).appendRow("x1", 0.5);
+
+    final UnionQuery nestedUnion = new UnionQuery(
+        List.of(scan1.query, scan2.query),
+        List.of(List.of("b", "a", "c"), List.of("y", "x", "x")),
+        RowSignature.builder()
+                    .add("u0", ColumnType.DOUBLE)
+                    .add("u1", ColumnType.STRING)
+                    .add("u2", ColumnType.STRING)
+                    .build()
+    );
+    final RowSignature signature = RowSignature.builder()
+                                               .add("v0", ColumnType.STRING)
+                                               .add("v1", ColumnType.DOUBLE)
+                                               .build();
+    final UnionQuery query = new UnionQuery(
+        List.of(scan2.query, nestedUnion),
+        List.of(List.of("x", "y"), List.of("u2", "u0")),
+        signature
+    );
+    Assertions.assertEquals(signature, query.getResultRowSignature());
+
+    final QuerySegmentWalker walker = Mockito.mock(QuerySegmentWalker.class);
+    Mockito.when(walker.getQueryRunnerForIntervals(argThat(scan1::matchQuery), any()))
+           .thenReturn((q, ctx) -> (Sequence) scan1.makeResultSequence());
+    Mockito.when(walker.getQueryRunnerForIntervals(argThat(scan2::matchQuery), any()))
+           .thenReturn((q, ctx) -> (Sequence) scan2.makeResultSequence());
+
+    final Sequence results = queryLogic.entryPoint(query, walker).run(QueryPlus.wrap(query), null);
+
+    QueryToolChestTestHelper.assertArrayResultsEquals(
+        List.of(
+            new Object[]{"x1", 0.5},
+            new Object[]{"c1", 1L},
+            new Object[]{"c2", 2L},
+            new Object[]{"x1", 0.5}
+        ),
+        results
+    );
+  }
+
+  @Test
+  void testColumnsAreKept() throws JsonProcessingException
+  {
+    final ScanQuery scan = new TestScanQuery("foo", RowSignature.builder().add("a", ColumnType.STRING).build()).query;
+    final List<List<String>> columns = List.of(List.of("a"), List.of("a"));
+    final RowSignature signature = RowSignature.builder().add("u0", ColumnType.STRING).build();
+    final UnionQuery query = new UnionQuery(List.of(scan, scan), columns, signature);
+
+    final ObjectMapper jsonMapper = TestHelper.makeJsonMapper();
+    for (final Query<?> copy : List.of(
+        jsonMapper.readValue(jsonMapper.writeValueAsString(query), Query.class),
+        query.withOverriddenContext(Map.of("key", "value")),
+        query.withDataSources(List.of(new TableDataSource("bar"), new TableDataSource("bar"))),
+        query.withQueries(List.of(scan, scan))
+    )) {
+      final UnionQuery union = Assertions.assertInstanceOf(UnionQuery.class, copy);
+      Assertions.assertEquals(columns, union.getColumns());
+      Assertions.assertEquals(signature, union.getSignature());
+    }
+
+    final JsonNode jsonWithoutColumns = jsonMapper.valueToTree(new UnionQuery(List.of(scan, scan)));
+    Assertions.assertFalse(jsonWithoutColumns.has("columns"));
+    Assertions.assertFalse(jsonWithoutColumns.has("signature"));
+  }
+
+  @Test
+  void testInvalidColumns()
+  {
+    final ScanQuery scan = new TestScanQuery("foo", RowSignature.builder().add("a", ColumnType.STRING).build()).query;
+    final List<Query<?>> queries = List.of(scan, scan);
+    final RowSignature signature = RowSignature.builder().add("u0", ColumnType.STRING).build();
+
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> new UnionQuery(queries, null, signature)
+    );
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> new UnionQuery(queries, List.of(List.of("a")), signature)
+    );
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> new UnionQuery(queries, List.of(List.of("a"), List.of("a", "a")), signature)
+    );
   }
 }
