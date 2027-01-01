@@ -21,6 +21,7 @@ package org.apache.druid.testing.embedded.query;
 
 import org.apache.druid.common.utils.IdUtils;
 import org.apache.druid.indexing.common.task.Task;
+import org.apache.druid.server.coordinator.rules.ForeverLoadRule;
 import org.apache.druid.testing.embedded.EmbeddedBroker;
 import org.apache.druid.testing.embedded.EmbeddedCoordinator;
 import org.apache.druid.testing.embedded.EmbeddedDruidCluster;
@@ -31,6 +32,9 @@ import org.apache.druid.testing.embedded.indexing.MoreResources;
 import org.apache.druid.testing.embedded.junit5.EmbeddedClusterTestBase;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Map;
 
 /**
  * Sorts the rows of a join by a column other than the time.
@@ -59,6 +63,11 @@ public class JoinOrderByQueryTest extends EmbeddedClusterTestBase
   @Test
   public void test_orderByNonTimeColumn_ofJoinWithSubquery()
   {
+    // By default, both Historicals load all segments, so the Broker may query only one of them and merge nothing.
+    cluster.callApi().onLeaderCoordinator(
+        c -> c.updateRulesForDatasource(dataSource, List.of(new ForeverLoadRule(Map.of("_default_tier", 1), null)))
+    );
+
     final Task task = MoreResources.Task.BASIC_INDEX.get().dataSource(dataSource).withId(IdUtils.getRandomId());
     cluster.callApi().runTask(task, overlord);
     cluster.callApi().waitForAllSegmentsToBeAvailable(dataSource, coordinator, broker);
