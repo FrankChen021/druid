@@ -161,7 +161,7 @@ public class DruidLogicalConventionProgram implements Program
     private static RelNode withInputOrder(final SingleRel rel, final UnaryOperator<RelCollation> toOutputOrder)
     {
       final RelTraitSet inputTraits = rel.getInput().getTraitSet();
-      // A VALUES list can be in several orders at the same time. Then simplify() returns none of them.
+      // A VALUES list can be in several orders at the same time. Then simplify() returns none of them, so the sorts above its projections stay.
       final List<RelCollation> collations = (rel instanceof Project ? inputTraits.simplify() : inputTraits)
           .getCollations()
           .stream()
@@ -198,7 +198,7 @@ public class DruidLogicalConventionProgram implements Program
 
     /**
      * Rows stay sorted by the first keys, as far as the window functions sort them by the same ones.
-     * Their own order isn't claimed beyond that: this class only takes back what Calcite claims too much.
+     * Their own order isn't claimed beyond that, so a sort above them can stay although they return the rows in its order already.
      */
     private static RelCollation window(final RelCollation inputCollation, final Window window)
     {

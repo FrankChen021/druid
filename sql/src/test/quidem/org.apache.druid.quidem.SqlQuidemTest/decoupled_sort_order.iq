@@ -324,7 +324,7 @@ DruidSort(sort0=[$1], dir0=[ASC], druid=[logical])
 
 !druidPlan
 
-# The rows of this list are sorted by x and also by y. A window function fails if its input claims both orders.
+# The rows of this list are sorted by x and also by y. Then the planner knows no order of the projection, so the outer sort stays.
 
 SELECT 'a' AS c, x, x + y AS s, SUM(y) OVER (ORDER BY x) AS total
 FROM (VALUES (1, 3), (2, 4)) AS t(x, y)
@@ -345,6 +345,21 @@ DruidProject(c=['a'], x=[$0], s=[$2], total=[$3], druid=[logical])
         DruidValues(tuples=[[{ 1, 3 }, { 2, 4 }]])
 
 !druidPlan
+
+# The same list, but now the query computes an expression of the window function.
+
+SELECT x, x + y AS s, SUM(y) OVER (ORDER BY x) + 1 AS total
+FROM (VALUES (1, 3), (2, 4)) AS t(x, y)
+ORDER BY x;
++---+---+-------+
+| x | s | total |
++---+---+-------+
+| 1 | 4 |     4 |
+| 2 | 6 |     8 |
++---+---+-------+
+(2 rows)
+
+!ok
 
 # The window function sorts the rows by m1, so the outer sort must stay.
 

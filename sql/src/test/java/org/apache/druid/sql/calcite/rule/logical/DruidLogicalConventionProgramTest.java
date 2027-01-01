@@ -324,6 +324,35 @@ public class DruidLogicalConventionProgramTest extends InitializedNullHandlingTe
   }
 
   /**
+   * The rows of this list are sorted by both columns, but the window function only needs the first one.
+   */
+  @Test
+  public void test_run_sortOfWindowResultForListInSeveralOrders()
+  {
+    final RelNode list = LogicalValues.create(
+        input.getCluster(),
+        INPUT_TYPE,
+        ImmutableList.of(row(1, 1.5), row(2, 2.5))
+    );
+    final RelNode window = rowNumber(list, asc(0));
+    Assertions.assertEquals(
+        """
+            DruidWindow(window#0=[window(order by [0] rows between UNBOUNDED PRECEDING and CURRENT ROW aggs [ROW_NUMBER()])])
+              DruidValues(tuples=[[{ 1, 1.5E0 }, { 2, 2.5E0 }]])
+            """,
+        run(sort(window, null, asc(0)), asc(0))
+    );
+    Assertions.assertEquals(
+        """
+            DruidSort(sort0=[$1], dir0=[ASC], druid=[logical])
+              DruidWindow(window#0=[window(order by [0] rows between UNBOUNDED PRECEDING and CURRENT ROW aggs [ROW_NUMBER()])])
+                DruidValues(tuples=[[{ 1, 1.5E0 }, { 2, 2.5E0 }]])
+            """,
+        run(sort(window, null, asc(1)), asc(1))
+    );
+  }
+
+  /**
    * Calcite claims the order of the whole projection for the window functions in it, and there the columns can have other positions.
    */
   @Test
