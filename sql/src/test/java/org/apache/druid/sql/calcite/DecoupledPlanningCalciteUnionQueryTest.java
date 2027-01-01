@@ -20,6 +20,8 @@
 package org.apache.druid.sql.calcite;
 
 import com.google.common.collect.ImmutableList;
+import org.apache.druid.java.util.common.StringUtils;
+import org.apache.druid.query.QueryCapacityExceededException;
 import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.TableDataSource;
 import org.apache.druid.query.UnionDataSource;
@@ -28,9 +30,12 @@ import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
 import org.apache.druid.sql.calcite.filtration.Filtration;
 import org.apache.druid.sql.calcite.util.CalciteTests;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 
 public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTest
@@ -201,6 +206,32 @@ public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTes
                 new Object[]{null}
             )
         )
+        .run();
+  }
+
+  /**
+   * The same if the Broker reads the union as a subquery, and reads the rows of its inputs itself.
+   */
+  @Test
+  public void testCountOverUnionAllWithLimitedInput()
+  {
+    skipVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT COUNT(*)
+                FROM (
+                  SELECT k
+                  FROM lookup.lookyloo
+                  UNION ALL
+                  (
+                    SELECT v
+                    FROM lookup.lookyloo
+                    LIMIT 1
+                  )
+                )"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{5L}))
         .run();
   }
 
@@ -442,14 +473,54 @@ public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTes
   }
 
   /**
-   * The Broker could sort the rows of the join itself, because it joins a subquery.
-   * But with a sort, the second input would be a TopN query.
-   * This returns a timestamp as its first column, and the union would take it for {@code dim1}.
+   * The same with a left join on top. Here, the rows without a match have no time, so they come first.
+   * They would be missing if the data servers had to sort the rows of the joins by time.
+   */
+  @Test
+  public void testUnionAllLeftJoinAboveRightJoinSortedByTime()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  foo.__time AS t,
+                  l.k
+                FROM foo
+                RIGHT JOIN lookup.lookyloo l ON foo.dim2 = l.k
+                LEFT JOIN (
+                  SELECT dim1
+                  FROM numfoo
+                  GROUP BY dim1
+                ) sub ON l.k = sub.dim1
+                UNION ALL
+                SELECT
+                  MAX(__time),
+                  dim2
+                FROM foo
+                GROUP BY dim2
+                ORDER BY t
+                LIMIT 3"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, "6"},
+                new Object[]{null, "nosuchkey"},
+                new Object[]{timestamp("2000-01-01"), "a"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The Broker sorts the rows of the join itself, because it joins a subquery. So the limit reaches both inputs.
+   * The second one is a TopN query then.
+   * This returns a timestamp as its first column, which the union must not take for {@code dim1}.
    */
   @Test
   public void testUnionAllJoinWithSubqueryAndGroupBySortedByOtherColumn()
   {
     testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 7))
         .sql(
             """
                 SELECT sub.dim1, foo.m1
@@ -511,6 +582,40 @@ public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTes
   }
 
   /**
+   * The data servers can only sort {@code foo} by time.
+   * So the sort may only reach it if the planner removes {@code dim2} there, because the filter leaves only one value.
+   */
+  @Test
+  public void testUnionAllTableAndGroupBySortedByFilteredColumn()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  dim2,
+                  m1
+                FROM foo
+                WHERE dim2 = 'a'
+                UNION ALL
+                SELECT
+                  dim2,
+                  MAX(m1)
+                FROM numfoo
+                GROUP BY dim2
+                ORDER BY dim2 DESC
+                LIMIT 3"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"abc", 5.0f},
+                new Object[]{"a", 1.0f},
+                new Object[]{"a", 4.0f}
+            )
+        )
+        .run();
+  }
+
+  /**
    * The data servers can't sort the rows of both tables by {@code source}. But each table has only one value there,
    * so they only have to apply the limit to each table, and the Broker sorts the rows that are left.
    */
@@ -537,6 +642,85 @@ public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTes
             ImmutableList.of(
                 new Object[]{"a", ""},
                 new Object[]{"a", "10.1"},
+                new Object[]{"a", "2"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The same with a third input, which isn't a table. The planner sees a union of the first two inputs,
+   * and another union on top, so the limit has to go through both of them.
+   */
+  @Test
+  public void testUnionAllTablesAndValuesSortedByConstantsOfInputs()
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 8))
+        .sql(
+            """
+                SELECT
+                  'a' AS source,
+                  dim1
+                FROM foo
+                UNION ALL
+                SELECT
+                  'b' AS source,
+                  dim2
+                FROM numfoo
+                UNION ALL
+                SELECT
+                  'c' AS source,
+                  val
+                FROM (VALUES ('x'), ('y'), ('z')) AS t (val)
+                ORDER BY source
+                LIMIT 2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"a", ""},
+                new Object[]{"a", "10.1"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The filter stays above the union of the two tables, so a sort can't reach them.
+   * The Broker has to sort all rows, because the data servers can't sort a union of tables by {@code source}.
+   */
+  @Test
+  public void testUnionAllLookupAndFilteredUnionOfTablesSortedByConstantsOfInputs()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  'c' AS source,
+                  k AS dim1
+                FROM lookup.lookyloo
+                UNION ALL
+                SELECT
+                  source,
+                  dim1
+                FROM (
+                  SELECT
+                    'a' AS source,
+                    dim1
+                  FROM foo
+                  UNION ALL
+                  SELECT
+                    'b' AS source,
+                    dim2
+                  FROM numfoo
+                )
+                WHERE dim1 <> '10.1'
+                ORDER BY source
+                LIMIT 2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"a", ""},
                 new Object[]{"a", "2"}
             )
         )
@@ -857,6 +1041,133 @@ public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTes
             )
         )
         .run();
+  }
+
+  /**
+   * The data servers can read both tables of the second input together, but not the whole union.
+   */
+  @Test
+  public void testGroupByOverUnionAllWithUnionOfTables()
+  {
+    skipVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  dim2,
+                  SUM(cnt)
+                FROM (
+                  SELECT
+                    dim2,
+                    COUNT(*) AS cnt
+                  FROM foo
+                  GROUP BY dim2
+                  UNION ALL
+                  SELECT
+                    'all',
+                    COUNT(*)
+                  FROM (
+                    SELECT dim1
+                    FROM foo
+                    UNION ALL
+                    SELECT dim1
+                    FROM numfoo
+                  )
+                )
+                GROUP BY dim2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, 2L},
+                new Object[]{"", 1L},
+                new Object[]{"a", 2L},
+                new Object[]{"abc", 1L},
+                new Object[]{"all", 12L}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * Each input needs merge buffers. There are enough of them if the inputs run one after another.
+   */
+  @SqlTestFrameworkConfig.NumMergeBuffers(3)
+  @Test
+  public void testCountOverUnionAllWithFewMergeBuffers()
+  {
+    skipVectorize();
+    final String input =
+        """
+            SELECT
+              dim2,
+              COUNT(*) AS cnt
+            FROM (
+              SELECT DISTINCT
+                dim1,
+                dim2
+              FROM foo
+            )
+            GROUP BY dim2""";
+    testBuilder()
+        .sql(
+            StringUtils.format(
+                """
+                    SELECT SUM(cnt)
+                    FROM (
+                    %s
+                    )""",
+                String.join("\nUNION ALL\n", Collections.nCopies(5, input))
+            )
+        )
+        .expectedResults(ImmutableList.of(new Object[]{30L}))
+        .run();
+  }
+
+  /**
+   * There is only one merge buffer, which isn't enough for the nested {@code GROUP BY}.
+   * The Broker reads the rows of the union as frames here, but this must not hide the reason, no matter which input fails.
+   */
+  @SqlTestFrameworkConfig.NumMergeBuffers(1)
+  @Test
+  public void testUnionAllWithTooFewMergeBuffersAndMaxSubqueryBytes()
+  {
+    final String groupBy =
+        """
+            SELECT
+              dim2,
+              COUNT(*) AS cnt
+            FROM foo
+            GROUP BY dim2""";
+    final String nestedGroupBy =
+        """
+            SELECT
+              dim2,
+              COUNT(*) AS cnt
+            FROM (
+              SELECT DISTINCT
+                dim1,
+                dim2
+              FROM foo
+            )
+            GROUP BY dim2""";
+    for (final List<String> inputs : List.of(List.of(nestedGroupBy, groupBy), List.of(groupBy, nestedGroupBy))) {
+      Assertions.assertThrows(
+          QueryCapacityExceededException.class,
+          () -> testBuilder()
+              .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_BYTES, "100000"))
+              .sql(
+                  StringUtils.format(
+                      """
+                          SELECT SUM(cnt)
+                          FROM (
+                          %s
+                          )""",
+                      String.join("\nUNION ALL\n", inputs)
+                  )
+              )
+              .run()
+      );
+    }
   }
 
   /**

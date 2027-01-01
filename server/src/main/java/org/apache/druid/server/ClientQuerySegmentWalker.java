@@ -50,6 +50,7 @@ import org.apache.druid.query.InlineDataSource;
 import org.apache.druid.query.Query;
 import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.QueryDataSource;
+import org.apache.druid.query.QueryException;
 import org.apache.druid.query.QueryLogic;
 import org.apache.druid.query.QueryLogicCompatToolChest;
 import org.apache.druid.query.QueryPlus;
@@ -869,7 +870,8 @@ public class ClientQuerySegmentWalker implements QuerySegmentWalker
       log.debug(e, "Type info in signature insufficient to materialize rows as frames.");
       return Optional.empty();
     }
-    catch (ResourceLimitExceededException e) {
+    catch (QueryException e) {
+      // The query itself failed, for example because of a limit or a timeout. This has nothing to do with the frames.
       throw e;
     }
     catch (Exception e) {

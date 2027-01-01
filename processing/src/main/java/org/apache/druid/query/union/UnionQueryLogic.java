@@ -21,6 +21,7 @@ package org.apache.druid.query.union;
 
 import com.google.inject.Inject;
 import org.apache.druid.error.DruidException;
+import org.apache.druid.java.util.common.guava.LazySequence;
 import org.apache.druid.java.util.common.guava.Sequence;
 import org.apache.druid.java.util.common.guava.Sequences;
 import org.apache.druid.query.Query;
@@ -30,6 +31,7 @@ import org.apache.druid.query.QueryRunner;
 import org.apache.druid.query.QueryRunnerFactoryConglomerate;
 import org.apache.druid.query.QuerySegmentWalker;
 import org.apache.druid.query.QueryToolChest;
+import org.apache.druid.query.context.ConcurrentResponseContext;
 import org.apache.druid.query.context.ResponseContext;
 import org.apache.druid.segment.column.RowSignature;
 
@@ -144,13 +146,25 @@ public class UnionQueryLogic implements QueryLogic
 
       List<Sequence<Object>> seqs = new ArrayList<>();
       for (int i = 0; i < runners.size(); i++) {
-        Query<?> q = unionQuery.queries.get(i);
-        QueryRunner runner = runners.get(i);
-        Sequence run = runner.run(queryPlus.withQuery(q), responseContext);
-        seqs.add(run);
+        final QueryPlus q = queryPlus.withQuery(unionQuery.queries.get(i));
+        final QueryRunner runner = runners.get(i);
+        // Each query starts when its rows are needed. Otherwise, they would all hold their merge buffers at the same time.
+        seqs.add(new LazySequence<>(() -> runner.run(q, makeResponseContext())));
       }
 
       return Sequences.concat(seqs);
+    }
+
+    /**
+     * Creates the response context for one of the queries.
+     * They can't share one, because it counts the servers that still have to respond, and the rows that scans have read already:
+     * a scan with a limit would stop too early.
+     */
+    private static ResponseContext makeResponseContext()
+    {
+      final ResponseContext responseContext = ConcurrentResponseContext.createEmpty();
+      responseContext.initialize();
+      return responseContext;
     }
   }
 }
