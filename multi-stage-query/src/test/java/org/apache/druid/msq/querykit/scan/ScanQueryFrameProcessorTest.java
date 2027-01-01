@@ -26,6 +26,8 @@ import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import org.apache.druid.collections.ReferenceCountingResourceHolder;
 import org.apache.druid.collections.ResourceHolder;
+import org.apache.druid.data.input.MapBasedRow;
+import org.apache.druid.data.input.Row;
 import org.apache.druid.error.ThrowableMatcher;
 import org.apache.druid.frame.Frame;
 import org.apache.druid.frame.FrameType;
@@ -53,6 +55,7 @@ import org.apache.druid.msq.exec.DataServerQueryHandler;
 import org.apache.druid.msq.exec.DataServerQueryResult;
 import org.apache.druid.msq.input.InputFileCounter;
 import org.apache.druid.msq.querykit.FrameProcessorTestBase;
+import org.apache.druid.msq.querykit.QueryKitUtils;
 import org.apache.druid.msq.querykit.ReadableInput;
 import org.apache.druid.msq.querykit.SegmentReferenceHolder;
 import org.apache.druid.msq.test.LimitedFrameWriterFactory;
@@ -77,6 +80,8 @@ import org.apache.druid.segment.QueryableIndex;
 import org.apache.druid.segment.QueryableIndexCursorFactory;
 import org.apache.druid.segment.QueryableIndexSegment;
 import org.apache.druid.segment.ReferenceCountedSegmentProvider;
+import org.apache.druid.segment.RowAdapters;
+import org.apache.druid.segment.RowBasedCursorFactory;
 import org.apache.druid.segment.Segment;
 import org.apache.druid.segment.SegmentMapFunction;
 import org.apache.druid.segment.SegmentReference;
@@ -98,6 +103,7 @@ import javax.annotation.Nullable;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
@@ -493,6 +499,70 @@ public class ScanQueryFrameProcessorTest extends FrameProcessorTestBase
                        + "2011-01-02T00:00:00.000Z/2021-01-01T00:00:00.000Z]]"
                    )
                    .assertThat(e);
+  }
+
+  /**
+   * The input has the same columns as the output, and its boost column has values from an earlier stage.
+   * The rows still have them afterwards, so they were copied as they are, which is much faster than writing each field.
+   */
+  @Test
+  public void test_runWithInputChannel_copiesRowsOfEarlierStage() throws Exception
+  {
+    final RowSignature signature = RowSignature.builder()
+                                               .add(QueryKitUtils.PARTITION_BOOST_COLUMN, ColumnType.LONG)
+                                               .add("x", ColumnType.STRING)
+                                               .build();
+    final List<Row> rows = List.of(
+        new MapBasedRow(0L, Map.of(QueryKitUtils.PARTITION_BOOST_COLUMN, 7L, "x", "a")),
+        new MapBasedRow(0L, Map.of(QueryKitUtils.PARTITION_BOOST_COLUMN, 9L, "x", "b"))
+    );
+    final List<Frame> frames =
+        FrameSequenceBuilder.fromCursorFactory(
+                                new RowBasedCursorFactory<>(Sequences.simple(rows), RowAdapters.standardRow(), signature)
+                            )
+                            .frameType(FrameType.latestRowBased())
+                            .frames()
+                            .toList();
+
+    final BlockingQueueFrameChannel inputChannel = new BlockingQueueFrameChannel(1);
+    final BlockingQueueFrameChannel outputChannel = BlockingQueueFrameChannel.minimal();
+
+    try (final WritableFrameChannel writableInputChannel = inputChannel.writable()) {
+      writableInputChannel.write(Iterables.getOnlyElement(frames));
+    }
+
+    final ScanQuery query =
+        Druids.newScanQueryBuilder()
+              .dataSource("test")
+              .intervals(new MultipleIntervalSegmentSpec(ImmutableList.of(Intervals.ETERNITY)))
+              .columns("x")
+              .build();
+
+    final FrameWriterFactory frameWriterFactory = FrameWriters.makeFrameWriterFactory(
+        FrameType.latestRowBased(),
+        new SingleMemoryAllocatorFactory(HeapMemoryAllocator.unlimited()),
+        signature,
+        Collections.emptyList(),
+        false
+    );
+
+    final ScanQueryFrameProcessor processor = new ScanQueryFrameProcessor(
+        query,
+        ScanLimitTracker.NONE,
+        new DefaultObjectMapper(),
+        ReadableInput.channel(inputChannel.readable(), FrameReader.create(signature), 0, 0),
+        SegmentMapFunction.IDENTITY,
+        ResourceHolder.fromCloseable(outputChannel.writable()),
+        new ReferenceCountingResourceHolder<>(frameWriterFactory, () -> {})
+    );
+
+    final ListenableFuture<Object> retVal = exec.runFully(processor, null);
+
+    Assertions.assertEquals(
+        List.of(List.of(7L, "a"), List.of(9L, "b")),
+        FrameTestUtil.readRowsFromFrameChannel(outputChannel.readable(), FrameReader.create(signature)).toList()
+    );
+    Assertions.assertEquals(Unit.instance(), retVal.get(30, TimeUnit.SECONDS));
   }
 
   @Test

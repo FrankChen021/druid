@@ -39,6 +39,7 @@ import org.apache.druid.frame.processor.FrameProcessor;
 import org.apache.druid.frame.processor.FrameRowTooLargeException;
 import org.apache.druid.frame.processor.ReturnOrAwait;
 import org.apache.druid.frame.read.FrameReader;
+import org.apache.druid.frame.read.FrameReaderUtils;
 import org.apache.druid.frame.segment.FrameSegment;
 import org.apache.druid.frame.util.SettableLongVirtualColumn;
 import org.apache.druid.frame.write.FrameWriter;
@@ -81,9 +82,11 @@ import org.apache.druid.segment.SimpleAscendingOffset;
 import org.apache.druid.segment.SimpleSettableOffset;
 import org.apache.druid.segment.VirtualColumn;
 import org.apache.druid.segment.VirtualColumns;
+import org.apache.druid.segment.column.ColumnCapabilities;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.segment.shim.ShimCursor;
 import org.apache.druid.segment.vector.VectorCursor;
+import org.apache.druid.segment.virtual.VirtualizedColumnSelectorFactory;
 import org.apache.druid.utils.CloseableUtils;
 
 import javax.annotation.Nullable;
@@ -553,7 +556,20 @@ public class ScanQueryFrameProcessor extends BaseLeafFrameProcessor
     if (frameWriter == null) {
       final FrameWriterFactory frameWriterFactory = getFrameWriterFactory();
       final ColumnSelectorFactory frameWriterColumnSelectorFactory =
-          frameWriterVirtualColumns.wrap(cursor.getColumnSelectorFactory());
+          new VirtualizedColumnSelectorFactory(cursor.getColumnSelectorFactory(), frameWriterVirtualColumns)
+          {
+            @Nullable
+            @Override
+            public ColumnCapabilities getColumnCapabilities(final String columnName)
+            {
+              // The boost column hides the one of an earlier stage, but rows can still be copied as they are:
+              // it only helps to split large partitions, and the old values do that as well.
+              // The segment granularity column never hides one, because subqueries don't have it.
+              return FrameReaderUtils.ROW_MEMORY_COLUMNS.contains(columnName)
+                     ? baseInspector.getColumnCapabilities(columnName)
+                     : super.getColumnCapabilities(columnName);
+            }
+          };
       frameWriter = frameWriterFactory.newFrameWriter(frameWriterColumnSelectorFactory);
       currentAllocatorCapacity = frameWriterFactory.allocatorCapacity();
     }
