@@ -673,7 +673,10 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
             """
                 SELECT a.m1, COUNT(*)
                 FROM foo a
-                LEFT JOIN (SELECT DISTINCT dim2 FROM foo) b ON a.dim1 = b.dim2 AND a.m1 > 2
+                LEFT JOIN (
+                  SELECT DISTINCT dim2
+                  FROM foo
+                ) b ON a.dim1 = b.dim2 AND a.m1 > 2
                 WHERE a.m2 < 4
                 GROUP BY a.m1
                 ORDER BY a.m1 DESC"""
@@ -697,7 +700,10 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
             """
                 SELECT a.dim1
                 FROM foo a
-                LEFT JOIN (SELECT DISTINCT dim1 FROM numfoo) b ON a.dim1 = b.dim1
+                LEFT JOIN (
+                  SELECT DISTINCT dim1
+                  FROM numfoo
+                ) b ON a.dim1 = b.dim1
                 ORDER BY a.dim1 DESC
                 LIMIT 3"""
         )
@@ -719,7 +725,10 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
         .sql(
             """
                 SELECT b.m1, c.v
-                FROM (SELECT DISTINCT m1 FROM foo) a
+                FROM (
+                  SELECT DISTINCT m1
+                  FROM foo
+                ) a
                 RIGHT JOIN foo b ON a.m1 = b.m1 AND b.m2 > 2
                 LEFT JOIN lookup.lookyloo c ON b.dim2 = c.k"""
         )
@@ -746,7 +755,10 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
         .sql(
             """
                 SELECT COUNT(*)
-                FROM (SELECT DISTINCT dim2 FROM foo) a
+                FROM (
+                  SELECT DISTINCT dim2
+                  FROM foo
+                ) a
                 RIGHT JOIN foo b ON a.dim2 = b.dim3"""
         )
         .expectedQuery(

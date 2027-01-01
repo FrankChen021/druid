@@ -271,7 +271,10 @@ public class CalciteDartTest extends BaseCalciteQueryTest
             """
                 SELECT a.m1, COUNT(*)
                 FROM foo a
-                LEFT JOIN (SELECT DISTINCT dim2 FROM foo) b ON a.dim1 = b.dim2 AND a.m1 > 2
+                LEFT JOIN (
+                  SELECT DISTINCT dim2
+                  FROM foo
+                ) b ON a.dim1 = b.dim2 AND a.m1 > 2
                 WHERE a.m2 < 4
                 GROUP BY a.m1"""
         )
