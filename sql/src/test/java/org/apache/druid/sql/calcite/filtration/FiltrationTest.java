@@ -21,10 +21,12 @@ package org.apache.druid.sql.calcite.filtration;
 
 import com.google.common.collect.ImmutableList;
 import org.apache.druid.java.util.common.Intervals;
+import org.apache.druid.query.filter.AndDimFilter;
 import org.apache.druid.query.filter.EqualityFilter;
 import org.apache.druid.query.filter.IntervalDimFilter;
 import org.apache.druid.query.filter.NotDimFilter;
 import org.apache.druid.query.filter.OrDimFilter;
+import org.apache.druid.query.filter.RangeFilter;
 import org.apache.druid.segment.column.ColumnHolder;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
@@ -66,6 +68,34 @@ public class FiltrationTest extends CalciteTestBase
         ),
         filtration.getDimFilter()
     );
+  }
+
+  /**
+   * A query can only derive its intervals from the ranges of a datasource, not from equalities.
+   */
+  @Test
+  public void testKeepTimeRanges()
+  {
+    final RowSignature signature = RowSignature.builder().addTimeColumn().add("x", ColumnType.LONG).build();
+    final OrDimFilter times = new OrDimFilter(
+        ImmutableList.of(
+            new RangeFilter(ColumnHolder.TIME_COLUMN_NAME, ColumnType.LONG, 1L, 1L, false, false, null),
+            new RangeFilter(ColumnHolder.TIME_COLUMN_NAME, ColumnType.LONG, 5L, 5L, false, false, null)
+        )
+    );
+    final EqualityFilter equality = new EqualityFilter("x", ColumnType.LONG, 2L, null);
+    final Filtration filtration = Filtration.create(
+        new AndDimFilter(times, new RangeFilter("x", ColumnType.LONG, 2L, 2L, false, false, null))
+    ).optimizeFilterOnly(signature, true);
+
+    Assertions.assertEquals(new AndDimFilter(times, equality), filtration.getDimFilter());
+
+    final Filtration queryFiltration = filtration.optimize(signature);
+    Assertions.assertEquals(
+        ImmutableList.of(Intervals.utc(1, 2), Intervals.utc(5, 6)),
+        queryFiltration.getIntervals()
+    );
+    Assertions.assertEquals(equality, queryFiltration.getDimFilter());
   }
 
   @Test
