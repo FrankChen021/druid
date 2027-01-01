@@ -6926,6 +6926,48 @@ public class GroupByQueryRunnerTest extends InitializedNullHandlingTest
     TestHelper.assertExpectedObjects(expectedResults, results, "subquery-postaggs");
   }
 
+  /**
+   * The tool chest overrides sortByDimsFirst of the subquery, but its limit still has to use the original order.
+   */
+  @Test
+  public void testSubqueryWithSortByDimsFirstAndLimit()
+  {
+    // Granularity != ALL requires time-ordering.
+    assumeTimeOrdered();
+
+    final GroupByQuery subquery = makeQueryBuilder()
+        .setDataSource(QueryRunnerTestHelper.DATA_SOURCE)
+        .setQuerySegmentSpec(QueryRunnerTestHelper.FIRST_TO_THIRD)
+        .setDimensions(new DefaultDimensionSpec("quality", "alias"))
+        .setAggregatorSpecs(new LongSumAggregatorFactory("idx", "index"))
+        .setGranularity(QueryRunnerTestHelper.DAY_GRAN)
+        .setLimitSpec(
+            new DefaultLimitSpec(
+                ImmutableList.of(new OrderByColumnSpec("idx", OrderByColumnSpec.Direction.DESCENDING)),
+                4
+            )
+        )
+        .overrideContext(QueryContext.ofMap(QueryContextParameters.SORT_BY_DIMS_FIRST, true))
+        .build();
+
+    final GroupByQuery query = makeQueryBuilder()
+        .setDataSource(subquery)
+        .setQuerySegmentSpec(QueryRunnerTestHelper.FIRST_TO_THIRD)
+        .setDimensions(new DefaultDimensionSpec("alias", "alias"))
+        .setAggregatorSpecs(new LongSumAggregatorFactory("idx", "idx"))
+        .setGranularity(Granularities.ALL)
+        .build();
+
+    // The four highest values are from two days.
+    final List<ResultRow> expectedResults = Arrays.asList(
+        makeRow(query, "2011-04-01", "alias", "mezzanine", "idx", 2870L + 2447L),
+        makeRow(query, "2011-04-01", "alias", "premium", "idx", 2900L + 2505L)
+    );
+
+    final Iterable<ResultRow> results = GroupByQueryRunnerTestHelper.runQuery(factory, runner, query);
+    TestHelper.assertExpectedObjects(expectedResults, results, "subquery-sort-by-dims-first");
+  }
+
   @Test
   public void testSubqueryWithPostAggregatorsAndHaving()
   {

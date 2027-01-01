@@ -1247,7 +1247,6 @@ public class GroupByQuery extends BaseQuery<ResultRow>
     public Builder setContext(Map<String, Object> context)
     {
       this.context = context;
-      this.postProcessingFn = null;
       return this;
     }
 
@@ -1260,7 +1259,6 @@ public class GroupByQuery extends BaseQuery<ResultRow>
     public Builder overrideContext(Map<String, Object> contextOverride)
     {
       this.context = computeOverriddenContext(context, contextOverride);
-      this.postProcessingFn = null;
       return this;
     }
 

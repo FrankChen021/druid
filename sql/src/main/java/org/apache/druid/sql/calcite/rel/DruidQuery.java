@@ -1495,7 +1495,9 @@ public class DruidQuery
     if (theContext.isEmpty()) {
       return query;
     }
-    return query.withOverriddenContext(theContext);
+    // The query decides whether it has to sort the groups when it gets its limitSpec.
+    // That depends on the time floor in the context, so set the limitSpec again.
+    return query.withOverriddenContext(theContext).withLimitSpec(query.getLimitSpec());
   }
 
   /**
