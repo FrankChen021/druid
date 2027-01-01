@@ -27,12 +27,15 @@ import org.apache.calcite.rel.RelCollations;
 import org.apache.calcite.rel.RelFieldCollation;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.core.Aggregate;
+import org.apache.calcite.rel.core.Correlate;
 import org.apache.calcite.rel.core.Filter;
 import org.apache.calcite.rel.core.Project;
 import org.apache.calcite.rel.core.SetOp;
 import org.apache.calcite.rel.core.Sort;
 import org.apache.calcite.rel.core.TableScan;
 import org.apache.calcite.rel.core.Values;
+import org.apache.calcite.rel.metadata.JaninoRelMetadataProvider;
+import org.apache.calcite.rel.metadata.RelMetadataQuery;
 import org.apache.calcite.rel.rules.SortRemoveConstantKeysRule;
 import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.rex.RexNode;
@@ -62,7 +65,8 @@ public class DruidSortRemoveConstantKeysRule extends SortRemoveConstantKeysRule
   {
     final Sort sort = call.rel(0);
     final List<RelFieldCollation> keys = sort.getCollation().getFieldCollations();
-    final List<RelFieldCollation> neededKeys = removeConstantKeys(sort.getInput(), keys);
+    // The planner caches its metadata. It doesn't know Unnest, but most of the time, the plan still has Calcite's Correlate instead.
+    final List<RelFieldCollation> neededKeys = removeConstantKeys(sort.getInput(), keys, call.getMetadataQuery());
     if (neededKeys.size() == keys.size()) {
       return;
     }
@@ -76,10 +80,20 @@ public class DruidSortRemoveConstantKeysRule extends SortRemoveConstantKeysRule
 
   /**
    * Returns the given sort keys without those that surely have the same value in all rows.
+   * This also works above an {@link Unnest}.
    */
   static List<RelFieldCollation> removeConstantKeys(final RelNode rel, final List<RelFieldCollation> keys)
   {
-    final RelOptPredicateList predicates = rel.getCluster().getMetadataQuery().getPulledUpPredicates(rel);
+    return removeConstantKeys(rel, keys, new UnnestMetadataQuery());
+  }
+
+  private static List<RelFieldCollation> removeConstantKeys(
+      final RelNode rel,
+      final List<RelFieldCollation> keys,
+      final RelMetadataQuery metadataQuery
+  )
+  {
+    final RelOptPredicateList predicates = metadataQuery.getPulledUpPredicates(rel);
     return keys.stream()
                .filter(key -> !predicates.constantMap.containsKey(RexInputRef.of(key.getFieldIndex(), rel.getRowType()))
                               || !isSingleValued(rel, key.getFieldIndex()))
@@ -103,6 +117,8 @@ public class DruidSortRemoveConstantKeysRule extends SortRemoveConstantKeysRule
                 || RexUtil.isConstant(expression) && !SqlTypeUtil.isCharacter(expression.getType());
       }
       case Filter filter -> isSingleValued(filter.getInput(), column);
+      case Unnest unnest -> column < unnest.getInput().getRowType().getFieldCount()
+                            && isSingleValued(unnest.getInput(), column);
       case Sort sort -> isSingleValued(sort.getInput(), column);
       case Aggregate aggregate -> column < aggregate.getGroupCount()
                                   && isSingleValued(aggregate.getInput(), aggregate.getGroupSet().nth(column));
@@ -115,5 +131,25 @@ public class DruidSortRemoveConstantKeysRule extends SortRemoveConstantKeysRule
       }
       default -> false;
     };
+  }
+
+  /**
+   * Finds the constants below an {@link Unnest}, too. Calcite only finds them below the {@link Correlate} that it replaces.
+   * If this rule has removed a constant sort key, {@link DruidLogicalConventionProgram} must find the constant again in the final plan.
+   * Otherwise, it can't tell that the rows are still in the right order.
+   */
+  private static class UnnestMetadataQuery extends RelMetadataQuery
+  {
+    private UnnestMetadataQuery()
+    {
+      super(JaninoRelMetadataProvider.DEFAULT);
+    }
+
+    @Override
+    public RelOptPredicateList getPulledUpPredicates(final RelNode rel)
+    {
+      // The columns of the input come first, and keep their values.
+      return rel instanceof Unnest unnest ? getPulledUpPredicates(unnest.getInput()) : super.getPulledUpPredicates(rel);
+    }
   }
 }

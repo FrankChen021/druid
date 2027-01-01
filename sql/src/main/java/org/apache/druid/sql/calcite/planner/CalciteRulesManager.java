@@ -329,11 +329,14 @@ public class CalciteRulesManager
     builder.addMatchLimit(CalciteRulesManager.HEP_DEFAULT_MATCH_LIMIT);
     final List<RelOptRule> baseRules = new ArrayList<>(baseRuleSet(plannerContext, false));
     Collections.replaceAll(baseRules, CoreRules.SORT_PROJECT_TRANSPOSE, DruidSortProjectTransposeRule.INSTANCE);
+    final List<RelOptRule> pruneEmptyRules = new ArrayList<>(decoupledPruneEmptyRules(plannerContext));
     if (isIngestion(plannerContext.getSqlNode())) {
       // The sort keys come from CLUSTERED BY, which also decides on the shard spec and on the order of the columns in the segments.
       baseRules.remove(CoreRules.SORT_REMOVE_CONSTANT_KEYS);
     } else {
       Collections.replaceAll(baseRules, CoreRules.SORT_REMOVE_CONSTANT_KEYS, DruidSortRemoveConstantKeysRule.INSTANCE);
+      // If an UNNEST in a LEFT JOIN never has a match, these rules replace its column by NULL. Native queries can't sort a table by this constant.
+      pruneEmptyRules.add(DruidSortRemoveConstantKeysRule.INSTANCE);
     }
     builder.addRuleCollection(baseRules);
     builder.addRuleInstance(CoreRules.UNION_MERGE);
@@ -342,7 +345,6 @@ public class CalciteRulesManager
     builder.addRuleInstance(JoinExtractFilterRule.Config.DEFAULT.toRule());
     builder.addRuleInstance(FilterIntoJoinRuleConfig.DEFAULT.withPredicate(DruidJoinRule::isSupportedPredicate).toRule());
     builder.addRuleInstance(filterProjectTransposeRule(plannerContext));
-    final List<RelOptRule> pruneEmptyRules = decoupledPruneEmptyRules(plannerContext);
     // LogicalUnnestRule rejects an UNNEST if a filter that is never true has replaced its array by an empty input.
     builder.addRuleCollection(pruneEmptyRules);
     builder.addRuleInstance(new LogicalUnnestRule());

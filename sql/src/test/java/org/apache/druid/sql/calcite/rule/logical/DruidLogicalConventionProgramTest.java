@@ -36,6 +36,7 @@ import org.apache.calcite.rel.logical.LogicalSort;
 import org.apache.calcite.rel.logical.LogicalValues;
 import org.apache.calcite.rel.rules.CoreRules;
 import org.apache.calcite.rel.type.RelDataType;
+import org.apache.calcite.rel.type.RelDataTypeFieldImpl;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.rex.RexLiteral;
@@ -101,6 +102,40 @@ public class DruidLogicalConventionProgramTest extends InitializedNullHandlingTe
             """,
         run(sort(project(input, CONSTANT, X), null, asc(1)), asc(0), asc(1))
     );
+  }
+
+  /**
+   * Calcite doesn't find constants below Druid's own node for UNNEST.
+   */
+  @Test
+  public void test_run_constantSortKeyBelowUnnest()
+  {
+    final RelNode constantAndX = project(input, CONSTANT, X);
+    final RexNode x = RexInputRef.of(1, constantAndX.getRowType());
+    final RelNode unnest = new LogicalUnnest(
+        constantAndX.getCluster(),
+        constantAndX.getTraitSet(),
+        constantAndX,
+        REX_BUILDER.makeCall(SqlStdOperatorTable.ARRAY_VALUE_CONSTRUCTOR, x, x),
+        new RelDataTypeFieldImpl("unnested", 2, X.getType()),
+        null
+    );
+    final RexNode constant = RexInputRef.of(0, unnest.getRowType());
+    final RexNode unnested = RexInputRef.of(2, unnest.getRowType());
+
+    Assertions.assertEquals(
+        """
+            DruidSort(sort0=[$1], dir0=[ASC], druid=[logical])
+              DruidProject($f0=[$0], $f1=[$2], druid=[logical])
+                DruidUnnest(unnestExpr=[ARRAY($1, $1)])
+                  DruidProject($f0=['c'], $f1=[$0], druid=[logical])
+                    DruidValues(tuples=[[{ 2, 1.5E0 }, { 1, 2.7E0 }, { 1, 2.5E0 }]])
+            """,
+        run(sort(project(unnest, constant, unnested), null, asc(1)), asc(0), asc(1))
+    );
+    // The other columns aren't constant.
+    assertCannotPlan(sort(unnest, null, asc(2)), asc(1), asc(2));
+    assertCannotPlan(sort(unnest, null, asc(1)), asc(2), asc(1));
   }
 
   @Test

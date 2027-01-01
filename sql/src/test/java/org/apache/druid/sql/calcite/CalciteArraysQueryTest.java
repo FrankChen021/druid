@@ -7099,6 +7099,67 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
+  /**
+   * No element matches, so the second sort key is always NULL. Native queries can't sort a table by it.
+   */
+  @Test
+  public void testSortByUnnestedColumnWithoutMatches()
+  {
+    assumeTrue(testBuilder().isDecoupledMode(), "Only the decoupled planner supports these filters.");
+
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, d3
+                FROM foo
+                LEFT JOIN UNNEST(MV_TO_ARRAY(dim3)) AS t(d3) ON d3 = 'a' AND d3 = 'b'
+                ORDER BY __time DESC, d3
+                LIMIT 3"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"abc", null},
+                new Object[]{"def", null},
+                new Object[]{"1", null}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * Each value of {@code dim1} exists only once in the subquery, so its {@code COUNT(*)} is always 1.
+   */
+  @Test
+  public void testSortByConstantBelowUnnestAndJoin()
+  {
+    assumeTrue(testBuilder().isDecoupledMode(), "The default planner returns wrong values for this UNNEST.");
+
+    testBuilder()
+        .sql(
+            """
+                SELECT t.c, u.x, f.m1
+                FROM (
+                  SELECT
+                    dim1,
+                    COUNT(*) AS c
+                  FROM (SELECT DISTINCT dim1 FROM foo)
+                  GROUP BY dim1
+                ) t
+                CROSS JOIN UNNEST(ARRAY[t.dim1, 'b']) AS u(x)
+                LEFT JOIN foo f ON u.x = f.dim1
+                ORDER BY t.c, f.m1 DESC
+                LIMIT 3"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{1L, "abc", 6.0f},
+                new Object[]{1L, "def", 5.0f},
+                new Object[]{1L, "1", 4.0f}
+            )
+        )
+        .run();
+  }
+
   @Test
   public void testWindowOverUnnestWithContradictoryFilters()
   {

@@ -23,6 +23,9 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import org.apache.druid.java.util.common.ISE;
 import org.apache.druid.msq.sql.MSQTaskSqlEngine;
+import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.QueryContexts.PlannerStrategy;
+import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.sql.calcite.CalciteQueryTest;
 import org.apache.druid.sql.calcite.QueryTestBuilder;
 import org.apache.druid.sql.calcite.SqlTestFrameworkConfig;
@@ -178,6 +181,40 @@ public class CalciteSelectQueryMSQTest extends CalciteQueryTest
                 + " and f3.__time < date '2013-11-11' "
                 + "group by 1 "
                 + "order by 2 desc limit 1001"
+        )
+        .run();
+  }
+
+  /**
+   * Each value of {@code dim1} exists only once in the subquery, so its {@code COUNT(*)} is always 1.
+   * The planner must know this as well after it has removed the count from the sort keys.
+   */
+  @Test
+  public void testSortByConstantOfUnnestInput()
+  {
+    // With the default planner, this UNNEST returns wrong values.
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.PLANNER_STRATEGY, PlannerStrategy.DECOUPLED))
+        .sql(
+            """
+                SELECT t.c, u.x
+                FROM (
+                  SELECT
+                    dim1,
+                    COUNT(*) AS c
+                  FROM (SELECT DISTINCT dim1 FROM foo)
+                  GROUP BY dim1
+                ) t
+                CROSS JOIN UNNEST(ARRAY[t.dim1, 'b']) AS u(x)
+                ORDER BY t.c, u.x DESC
+                LIMIT 3"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{1L, "def"},
+                new Object[]{1L, "b"},
+                new Object[]{1L, "b"}
+            )
         )
         .run();
   }

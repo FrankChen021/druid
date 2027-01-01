@@ -37,6 +37,7 @@ import org.apache.calcite.rel.logical.LogicalTableScan;
 import org.apache.calcite.rel.logical.LogicalUnion;
 import org.apache.calcite.rel.logical.LogicalValues;
 import org.apache.calcite.rel.type.RelDataType;
+import org.apache.calcite.rel.type.RelDataTypeFieldImpl;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.rex.RexNode;
@@ -136,6 +137,34 @@ public class DruidSortRemoveConstantKeysRuleTest extends InitializedNullHandling
         ),
         0,
         3
+    );
+  }
+
+  /**
+   * Calcite doesn't know Druid's own node for UNNEST.
+   */
+  @Test
+  public void test_removeConstantKeys_unnest()
+  {
+    final RelNode unnest = new LogicalUnnest(
+        cluster,
+        cluster.traitSet(),
+        project(filteredTable, STRING_LITERAL, STRING, NUMBER),
+        REX_BUILDER.makeCall(SqlStdOperatorTable.ARRAY_VALUE_CONSTRUCTOR, STRING_LITERAL),
+        new RelDataTypeFieldImpl("unnested", 3, STRING.getType()),
+        null
+    );
+    assertNeededKeys(unnest, 1, 3);
+    assertNeededKeys(LogicalAggregate.create(unnest, List.of(), ImmutableBitSet.of(0, 1), null, List.of()), 1);
+    // A LEFT JOIN returns NULL for all columns of the right side if a row has no match.
+    assertNeededKeys(
+        LogicalJoin.create(unnest, unnest, List.of(), REX_BUILDER.makeLiteral(true), Set.of(), JoinRelType.LEFT),
+        1,
+        3,
+        4,
+        5,
+        6,
+        7
     );
   }
 
