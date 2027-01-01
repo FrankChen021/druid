@@ -46,6 +46,7 @@ import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.type.SqlTypeUtil;
 import org.apache.calcite.tools.RelBuilder;
 import org.apache.calcite.util.ImmutableIntList;
+import org.apache.calcite.util.Util;
 import org.apache.druid.java.util.common.ISE;
 import org.apache.druid.query.DataSource;
 import org.apache.druid.segment.column.RowSignature;
@@ -517,7 +518,8 @@ public class PartialDruidQuery
    * {@link Stage#AGGREGATE} or {@link Stage#AGGREGATE_PROJECT} (to represent the fact that Druid sorts by grouping
    * keys when grouping).
    *
-   * If the rows come from a window function, the collation is the one from {@link #computeOutputCollation}.
+   * If the rows come from a window function, the collation is the one from {@link #computeOutputCollation},
+   * for the input order from {@link #computePromisedInputCollation}.
    *
    * @param convention convention to include in the returned array
    */
@@ -526,7 +528,8 @@ public class PartialDruidQuery
     final RelTraitSet leafRelTraits = leafRel().getTraitSet();
 
     if (isWindowOutput()) {
-      return leafRelTraits.plus(convention).plus(computeOutputCollation(plannerContext));
+      return leafRelTraits.plus(convention)
+                          .plus(computeOutputCollation(computePromisedInputCollation(plannerContext), plannerContext));
     }
 
     final Stage currentStage = stage();
@@ -571,29 +574,49 @@ public class PartialDruidQuery
    */
   RelCollation computeInputCollation(final PlannerContext plannerContext)
   {
-    return inputQuery == null ? RelCollations.EMPTY : inputQuery.computeOutputCollation(plannerContext);
+    return inputQuery == null
+           ? RelCollations.EMPTY
+           : inputQuery.computeOutputCollation(inputQuery.computeInputCollation(plannerContext), plannerContext);
   }
 
   /**
-   * Returns the order of the rows that this query returns, as far as it is known. Filters don't change it.
+   * Returns the part of {@link #computeInputCollation} that the traits of the input promise.
+   *
+   * The planner can still replace the input by any other relation with the same traits, so the traits of this query can't rely on more.
+   * For example, a HAVING filter promises no order, although it returns the groups in the order of the grouping keys.
+   * So the planner can replace it by one that has the same grouping keys in another order.
+   */
+  private RelCollation computePromisedInputCollation(final PlannerContext plannerContext)
+  {
+    final RelTraitSet inputTraits = scan.getTraitSet();
+    List<RelFieldCollation> sortFields = computeInputCollation(plannerContext).getFieldCollations();
+    while (!inputTraits.satisfies(inputTraits.replace(RelCollations.of(sortFields)))) {
+      sortFields = Util.skipLast(sortFields);
+    }
+    return RelCollations.of(sortFields);
+  }
+
+  /**
+   * Returns the order of the rows that this query returns, as far as it is known.
    *
    * The traits can claim another order that the rows don't have:
    * <ul>
    * <li>Calcite assumes that a window function keeps the order of its input.
    * But Druid sorts the rows again if the window function needs another order, and MSQ shuffles them.</li>
+   * <li>Calcite assumes that filters and projections keep the order of a subquery.
+   * But in MSQ, several workers can process its rows at the same time, so they return them in any order.</li>
    * <li>Calcite assumes that the result of a CAST or FLOOR is sorted if its operand is any of the sort keys.
    * But that's only true for the first sort key.</li>
    * <li>Druid doesn't always sort by grouping keys when grouping, see {@link #isSortedByGroupingKeys}.</li>
    * </ul>
+   *
+   * @param inputCollation the order of the rows that this query reads
    */
-  private RelCollation computeOutputCollation(final PlannerContext plannerContext)
+  private RelCollation computeOutputCollation(final RelCollation inputCollation, final PlannerContext plannerContext)
   {
     if (window != null) {
       return plannerContext.featureAvailable(EngineFeature.WINDOW_KEEPS_ORDER)
-             ? projectCollation(
-                 Windowing.computeOutputCollation(window, computeInputCollation(plannerContext)),
-                 windowProject
-             )
+             ? projectCollation(Windowing.computeOutputCollation(window, inputCollation), windowProject)
              : RelCollations.EMPTY;
     } else if (sort != null) {
       return projectCollation(sort.getCollation(), sortProject);
@@ -603,7 +626,9 @@ public class PartialDruidQuery
              ? computeGroupingCollation()
              : RelCollations.EMPTY;
     } else {
-      return projectCollation(computeInputCollation(plannerContext), selectProject);
+      return plannerContext.featureAvailable(EngineFeature.WINDOW_KEEPS_ORDER)
+             ? projectCollation(inputCollation, selectProject)
+             : RelCollations.EMPTY;
     }
   }
 

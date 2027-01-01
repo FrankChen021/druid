@@ -23,9 +23,11 @@ import com.google.common.collect.ImmutableList;
 import org.apache.druid.query.OperatorFactoryBuilders;
 import org.apache.druid.query.Order;
 import org.apache.druid.query.Query;
+import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.WindowOperatorQueryBuilder;
 import org.apache.druid.query.aggregation.DoubleSumAggregatorFactory;
+import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.operator.ColumnWithDirection;
 import org.apache.druid.query.operator.window.WindowFrame;
 import org.apache.druid.query.operator.window.ranking.WindowRowNumberProcessor;
@@ -143,6 +145,34 @@ public class CalciteWindowOrderQueryTest extends BaseCalciteQueryTest
         new Object[]{"10.1", 4L, 3L},
         new Object[]{"2", 3L, 4L},
         new Object[]{"abc", 1L, 5L}
+    );
+  }
+
+  /**
+   * MSQ shuffles the rows between the two upper window functions, because they have different partitions.
+   */
+  @Test
+  public void testWindowFunctionsWithDifferentPartitions()
+  {
+    assertRows(
+        """
+            WITH
+            t AS (SELECT dim2, m1 FROM foo GROUP BY dim2, m1 ORDER BY dim2, m1 LIMIT 5),
+            w AS (SELECT dim2, m1, COUNT(*) OVER () AS c FROM t)
+            SELECT
+              dim2,
+              m1,
+              c,
+              ROW_NUMBER() OVER (ORDER BY dim2, m1) AS rn,
+              SUM(m1) OVER (PARTITION BY dim2 ORDER BY m1) AS total
+            FROM w
+            ORDER BY dim2, m1
+            """,
+        new Object[]{null, 2.0f, 5L, 1L, 2.0},
+        new Object[]{null, 6.0f, 5L, 2L, 8.0},
+        new Object[]{"", 3.0f, 5L, 3L, 3.0},
+        new Object[]{"a", 1.0f, 5L, 4L, 1.0},
+        new Object[]{"a", 4.0f, 5L, 5L, 5.0}
     );
   }
 
@@ -307,6 +337,28 @@ public class CalciteWindowOrderQueryTest extends BaseCalciteQueryTest
   }
 
   /**
+   * The planner can also filter m1 first and then group by dim1, m1, but the native engine sorts these groups by dim1.
+   */
+  @Test
+  public void testWindowFunctionAboveHaving()
+  {
+    assertRows(
+        """
+            SELECT m1, dim1, COUNT(*) AS c, SUM(COUNT(*)) OVER () AS total
+            FROM foo
+            GROUP BY m1, dim1
+            HAVING SUM(cnt) > 0 AND m1 > 1
+            ORDER BY m1
+            """,
+        new Object[]{2.0f, "10.1", 1L, 5L},
+        new Object[]{3.0f, "2", 1L, 5L},
+        new Object[]{4.0f, "1", 1L, 5L},
+        new Object[]{5.0f, "def", 1L, 5L},
+        new Object[]{6.0f, "abc", 1L, 5L}
+    );
+  }
+
+  /**
    * NULL comes first, although it's the last row.
    */
   @Test
@@ -358,6 +410,50 @@ public class CalciteWindowOrderQueryTest extends BaseCalciteQueryTest
             """,
         new Object[]{timestamp("2001-01-02"), "abc", 5.0},
         new Object[]{timestamp("2001-01-01"), "a", 5.0}
+    );
+  }
+
+  /**
+   * MSQ can compute the partitions of a window function in parallel, so the rows need a sort after it.
+   */
+  @Test
+  public void testWindowFunctionWithParallelPartitions()
+  {
+    assertRowsWithSeveralWorkers(
+        """
+            SELECT dim1, m1, COUNT(*) OVER (PARTITION BY dim1) AS c
+            FROM foo
+            GROUP BY dim1, m1
+            ORDER BY dim1
+            """,
+        new Object[]{"", 1.0f, 1L},
+        new Object[]{"1", 4.0f, 1L},
+        new Object[]{"10.1", 2.0f, 1L},
+        new Object[]{"2", 3.0f, 1L},
+        new Object[]{"abc", 6.0f, 1L},
+        new Object[]{"def", 5.0f, 1L}
+    );
+  }
+
+  /**
+   * In MSQ, several workers can filter the rows of the subquery, so the window function has to sort them again.
+   */
+  @Test
+  public void testWindowFunctionAboveFilterOfSubquery()
+  {
+    assertRowsWithSeveralWorkers(
+        """
+            SELECT dim1, m1, SUM(m1) OVER (ORDER BY m1 ROWS UNBOUNDED PRECEDING) AS total
+            FROM (SELECT dim1, m1 FROM foo GROUP BY dim1, m1 ORDER BY m1 LIMIT 10)
+            WHERE dim1 <> 'a'
+            ORDER BY m1
+            """,
+        new Object[]{"", 1.0f, 1.0},
+        new Object[]{"10.1", 2.0f, 3.0},
+        new Object[]{"2", 3.0f, 6.0},
+        new Object[]{"1", 4.0f, 10.0},
+        new Object[]{"def", 5.0f, 15.0},
+        new Object[]{"abc", 6.0f, 21.0}
     );
   }
 
@@ -476,6 +572,24 @@ public class CalciteWindowOrderQueryTest extends BaseCalciteQueryTest
   {
     testBuilder()
         .skipVectorize(true)
+        .sql(sql)
+        .expectedResults(ImmutableList.copyOf(expectedRows))
+        .run();
+  }
+
+  /**
+   * MSQ tasks can use four workers for this query. The other engines ignore that.
+   */
+  private void assertRowsWithSeveralWorkers(final String sql, final Object[]... expectedRows)
+  {
+    testBuilder()
+        .skipVectorize(true)
+        .queryContext(
+            QueryContext.builder()
+                        .putAll(QUERY_CONTEXT_DEFAULT)
+                        .put(QueryContextParameters.MAX_NUM_TASKS, 5)
+                        .toMap()
+        )
         .sql(sql)
         .expectedResults(ImmutableList.copyOf(expectedRows))
         .run();

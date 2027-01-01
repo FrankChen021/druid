@@ -110,6 +110,21 @@ public class PartialDruidQueryTest extends InitializedNullHandlingTest
   }
 
   @Test
+  public void test_getTraitSet_inputDoesNotPromiseOrder()
+  {
+    final PartialDruidQuery query = PartialDruidQuery.create(input);
+    final PartialDruidQuery groups = groupBy(query, ImmutableBitSet.of(A, B));
+    final PartialDruidQuery filtered = outerQuery(groups.withHavingFilter(filter(groups)));
+
+    // The filter returns sorted rows, but its traits don't say so.
+    // So the planner can replace it by one that returns them in another order.
+    assertInputOrder(filtered, asc(A), asc(B));
+    assertOrder(filtered);
+    assertOrder(window(filtered, group(List.of())));
+    assertOrder(window(filtered, group(List.of(A))), asc(A));
+  }
+
+  @Test
   public void test_getTraitSet_severalWindows()
   {
     final PartialDruidQuery query = window(
@@ -277,6 +292,16 @@ public class PartialDruidQueryTest extends InitializedNullHandlingTest
   }
 
   @Test
+  public void test_computeInputCollation_filterOfSubquery()
+  {
+    final PartialDruidQuery query = outerQuery(sorted(asc(C), desc(B)));
+    // In MSQ, a single worker returns the sorted rows.
+    Assertions.assertEquals(RelCollations.of(asc(C), desc(B)), query.computeInputCollation(plannerContext(false)));
+    // But several workers can filter them.
+    assertInputOrder(outerQuery(query.withWhereFilter(filter(query))), asc(C), desc(B));
+  }
+
+  @Test
   public void test_computeInputCollation_castOfSortKey()
   {
     final PartialDruidQuery query = sorted(asc(B), desc(A));
@@ -298,10 +323,17 @@ public class PartialDruidQueryTest extends InitializedNullHandlingTest
   @Test
   public void test_withInputQuery()
   {
+    final PlannerContext plannerContext = plannerContext(true);
     final PartialDruidQuery query = window(outerQuery(sorted(asc(C), desc(B))), group(List.of(C)));
+    Assertions.assertEquals(RelCollations.of(asc(C), desc(B)), query.computeInputCollation(plannerContext));
     assertOrder(query, asc(C), desc(B));
 
-    assertOrder(query.withInputQuery(sorted(asc(C), asc(A))), asc(C), asc(A));
+    // The window function has to know the order of the rows that it reads now.
+    // But the traits only claim the order that the rows have with each input that the planner can choose.
+    final PartialDruidQuery otherQuery = query.withInputQuery(sorted(asc(C), asc(A)));
+    Assertions.assertEquals(RelCollations.of(asc(C), asc(A)), otherQuery.computeInputCollation(plannerContext));
+    assertOrder(otherQuery, asc(C));
+
     // These rows aren't sorted by c, so the window function sorts them.
     assertOrder(query.withInputQuery(sorted(asc(B))), asc(C));
     assertOrder(query.withInputQuery(null), asc(C));
