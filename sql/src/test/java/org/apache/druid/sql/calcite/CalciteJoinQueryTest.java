@@ -2946,6 +2946,55 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testFullJoinWithTimeFilterOnLeftTable()
+  {
+    assumeFalse(isRunningMSQ() && !isSortBasedJoin(), "MSQ refuses to do FULL join with broadcast.");
+
+    testBuilder()
+        .sql(
+            """
+                SELECT l.__time, l.dim1, r.m1
+                FROM foo l
+                FULL JOIN foo r ON l.dim1 = r.dim2
+                WHERE l.__time < TIMESTAMP '2000-01-03'"""
+        )
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{timestamp("2000-01-01"), "", 3.0f},
+                    new Object[]{timestamp("2000-01-02"), "10.1", null}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testRightJoinWithTimeFloorFilterOnLeftTable()
+  {
+    assumeFalse(isRunningMSQ() && !isSortBasedJoin(), "MSQ refuses to do RIGHT join with broadcast.");
+
+    // Calcite doesn't know that TIME_FLOOR returns NULL for NULL, so it can't turn this into an INNER JOIN.
+    testBuilder()
+        .sql(
+            """
+                SELECT l.__time, l.dim1, r.m1
+                FROM foo l
+                RIGHT JOIN foo r ON l.dim1 = r.dim2
+                WHERE TIME_FLOOR(l.__time, 'P1M') = TIMESTAMP '2001-01-01'"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{timestamp("2001-01-03"), "abc", 5.0f}
+            )
+        )
+        .run();
+  }
+
+  @Test
   public void testFullJoinWithFilterOnMissingValueOfLeftTable()
   {
     assumeFalse(isRunningMSQ() && !isSortBasedJoin(), "MSQ refuses to do FULL join with broadcast.");

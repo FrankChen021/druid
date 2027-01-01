@@ -69,6 +69,7 @@ import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.dimension.DimensionSpec;
 import org.apache.druid.query.filter.DimFilter;
 import org.apache.druid.query.filter.DimFilters;
+import org.apache.druid.query.filter.NullFilter;
 import org.apache.druid.query.groupby.GroupByQuery;
 import org.apache.druid.query.groupby.having.DimFilterHavingSpec;
 import org.apache.druid.query.groupby.orderby.DefaultLimitSpec;
@@ -229,6 +230,7 @@ public class DruidQuery
       filter = Preconditions.checkNotNull(
           computeWhereFilter(
               partialQuery,
+              dataSource,
               plannerContext,
               sourceRowSignature,
               virtualColumnRegistry
@@ -320,12 +322,40 @@ public class DruidQuery
   @Nonnull
   private static DimFilter computeWhereFilter(
       final PartialDruidQuery partialQuery,
+      final DataSource dataSource,
       final PlannerContext plannerContext,
       final RowSignature rowSignature,
       final VirtualColumnRegistry virtualColumnRegistry
   )
   {
-    return getDimFilter(plannerContext, rowSignature, virtualColumnRegistry, partialQuery.getWhereFilter());
+    final DimFilter filter =
+        getDimFilter(plannerContext, rowSignature, virtualColumnRegistry, partialQuery.getWhereFilter());
+
+    if (!canUseIntervalFiltering(dataSource) || !hasRightyJoin(dataSource)) {
+      return filter;
+    }
+
+    // Time filters become query intervals, see getFiltration. Intervals only apply to the base table,
+    // so they don't remove the rows of a RIGHT or FULL JOIN that have no match there.
+    // No time filter is true for these rows, because their __time is NULL.
+    final List<Interval> intervals =
+        Filtration.create(filter).optimize(virtualColumnRegistry.getFullRowSignature()).getIntervals();
+    return Intervals.ONLY_ETERNITY.equals(intervals)
+           ? filter
+           : DimFilters.conjunction(filter, DimFilters.not(NullFilter.forColumn(ColumnHolder.TIME_COLUMN_NAME)));
+  }
+
+  /**
+   * Whether the given datasource has a RIGHT or FULL JOIN with the base table on its left side.
+   */
+  private static boolean hasRightyJoin(final DataSource dataSource)
+  {
+    if (dataSource instanceof JoinDataSource join && join.getJoinType().isRighty()) {
+      return true;
+    }
+    // The base table is always in the first child.
+    final List<DataSource> children = dataSource.getChildren();
+    return !children.isEmpty() && hasRightyJoin(children.getFirst());
   }
 
   @Nullable

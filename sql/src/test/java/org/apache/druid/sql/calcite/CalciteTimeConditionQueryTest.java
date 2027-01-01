@@ -52,6 +52,8 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
+
 /**
  * Tests for the {@link QueryContextParameters#SQL_TIME_CONDITION} context parameter.
  */
@@ -421,6 +423,31 @@ public class CalciteTimeConditionQueryTest extends BaseCalciteQueryTest
             new Object[]{"a", "xa", 1L}
         )
     );
+  }
+
+  @Test
+  public void testRightJoin()
+  {
+    assumeFalse(isRunningMSQ(), "MSQ refuses to do RIGHT join with broadcast.");
+
+    // The time condition applies to both tables, not to the result of the join. So it doesn't remove rows without a match,
+    // in which f1.__time is NULL.
+    testBuilder()
+        .sql(
+            """
+                SELECT f1.__time, f2.m1
+                FROM foo f1
+                RIGHT JOIN foo f2 ON f1.dim1 = f2.dim2
+                WHERE f2.m1 > 1"""
+        )
+        .queryContext(makeContext("2000/2001"))
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{timestamp("2000-01-01"), 3.0f},
+                new Object[]{null, 2.0f}
+            )
+        )
+        .run();
   }
 
   @Test
