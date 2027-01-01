@@ -263,8 +263,9 @@ public class VarianceAggregatorFactory extends AggregatorFactory
   {
     // A query that sorts by this aggregator has to sort by the final value.
     // If two of them are equal, the next sort key decides, so nothing else may be compared here.
+    // A segment without the column returns null instead of a collector, which finalizeComputation accepts.
     return Comparator.comparing(
-        (VarianceAggregatorCollector collector) -> collector.getVariance(isVariancePop),
+        (Object collector) -> (Double) finalizeComputation(collector),
         Comparator.nullsFirst(Comparator.naturalOrder())
     );
   }

@@ -96,6 +96,8 @@ public class VarianceAggregatorFactoryTest extends InitializedNullHandlingTest
     final VarianceAggregatorCollector fourRows = new VarianceAggregatorCollector().add(4).add(6).add(8).add(10);
     final VarianceAggregatorCollector twoRows = new VarianceAggregatorCollector().add(1).add(6);
 
+    Assertions.assertTrue(comparator.compare(null, fourRows) < 0);
+    Assertions.assertEquals(0, comparator.compare(null, noRows));
     Assertions.assertTrue(comparator.compare(noRows, fourRows) < 0);
     Assertions.assertTrue(comparator.compare(fourRows, twoRows) < 0);
     Assertions.assertEquals(

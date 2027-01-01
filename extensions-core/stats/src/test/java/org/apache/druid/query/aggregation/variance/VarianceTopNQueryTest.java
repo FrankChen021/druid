@@ -120,6 +120,35 @@ public class VarianceTopNQueryTest extends InitializedNullHandlingTest
     assertExpectedResults(expectedResults, query, runner);
   }
 
+  @MethodSource("constructorFeeder")
+  @ParameterizedTest(name = "{0}")
+  public void testSortByVarianceOfMissingColumn(QueryRunner<Result<TopNResultValue>> runner)
+  {
+    final TopNQuery query = new TopNQueryBuilder()
+        .dataSource(QueryRunnerTestHelper.DATA_SOURCE)
+        .granularity(QueryRunnerTestHelper.ALL_GRAN)
+        .dimension(QueryRunnerTestHelper.MARKET_DIMENSION)
+        .metric("var")
+        .threshold(2)
+        .intervals(QueryRunnerTestHelper.FULL_ON_INTERVAL_SPEC)
+        .aggregators(new VarianceAggregatorFactory("var", "missing", "population", "double"))
+        .build();
+
+    // All variances are null, so the dimension decides.
+    final List<Result<TopNResultValue>> expectedResults = Collections.singletonList(
+        new Result<>(
+            DateTimes.of("2011-01-12T00:00:00.000Z"),
+            TopNResultValue.create(
+                List.of(
+                    TestHelper.makeMapWithExplicitNull("market", "spot", "var", null),
+                    TestHelper.makeMapWithExplicitNull("market", "total_market", "var", null)
+                )
+            )
+        )
+    );
+    assertExpectedResults(expectedResults, query, runner);
+  }
+
   private void assertExpectedResults(
       Iterable<Result<TopNResultValue>> expectedResults,
       TopNQuery query,

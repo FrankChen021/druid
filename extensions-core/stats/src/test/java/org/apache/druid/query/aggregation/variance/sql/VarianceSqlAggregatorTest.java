@@ -437,7 +437,11 @@ public class VarianceSqlAggregatorTest extends BaseCalciteQueryTest
     );
 
     testQuery(
-        "select dim2, VARIANCE(f1) from druid.numfoo group by 1 order by 2 desc",
+        """
+            select dim2, VARIANCE(f1)
+            from druid.numfoo
+            group by 1
+            order by 2 desc""",
         ImmutableList.of(
             GroupByQuery.builder()
                         .setDataSource(CalciteTests.DATASOURCE3)
@@ -484,6 +488,22 @@ public class VarianceSqlAggregatorTest extends BaseCalciteQueryTest
                 new Object[]{false, 5.0}
             )
         )
+        .run();
+  }
+
+  @Test
+  public void testVarianceOrderByWithLimit()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT m1 IN (1, 6) AS hasTwoRows, VAR_SAMP(CASE WHEN m1 IN (1, 6) THEN m1 ELSE m1 * 2 END) AS val
+                FROM numfoo
+                GROUP BY 1
+                ORDER BY val DESC
+                LIMIT 1"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{true, 12.5}))
         .run();
   }
 
