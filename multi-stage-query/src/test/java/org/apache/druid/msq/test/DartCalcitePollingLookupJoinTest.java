@@ -19,10 +19,15 @@
 
 package org.apache.druid.msq.test;
 
+import com.google.common.collect.ImmutableList;
+import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.QueryContexts.PlannerStrategy;
+import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.sql.calcite.CalcitePollingLookupJoinTest;
 import org.apache.druid.sql.calcite.QueryTestBuilder;
 import org.apache.druid.sql.calcite.SqlTestFrameworkConfig;
 import org.apache.druid.sql.calcite.TempDirProducer;
+import org.junit.jupiter.api.Test;
 
 /**
  * Runs {@link CalcitePollingLookupJoinTest} with Dart.
@@ -44,5 +49,30 @@ public class DartCalcitePollingLookupJoinTest extends CalcitePollingLookupJoinTe
     return new QueryTestBuilder(new CalciteTestConfig(true))
         .skipVectorize(true)
         .verifyNativeQueries(new VerifyMSQSupportedNativeQueriesPredicate());
+  }
+
+  /**
+   * Only the decoupled planner supports a condition on the value of a lookup.
+   * The join can't use the lookup directly then, because a lookup only finds entries by their key.
+   */
+  @Test
+  public void testInnerJoinOnValue()
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.PLANNER_STRATEGY, PlannerStrategy.DECOUPLED))
+        .sql(
+            """
+                SELECT t.dim1, l.k
+                FROM foo t
+                JOIN lookup.kafka l ON 'x' || t.dim2 = l.v"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", "a"},
+                new Object[]{"1", "a"},
+                new Object[]{"def", "abc"}
+            )
+        )
+        .run();
   }
 }

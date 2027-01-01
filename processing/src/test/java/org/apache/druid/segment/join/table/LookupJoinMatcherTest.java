@@ -119,6 +119,20 @@ public class LookupJoinMatcherTest
   }
 
   @Test
+  public void testMatchConditionAlwaysTrueReadsEntriesOnlyOnce()
+  {
+    final JoinConditionAnalysis condition = JoinConditionAnalysis.forExpression("1", PREFIX, ExprMacroTable.nil());
+    target = LookupJoinMatcher.create(extractor, leftSelectorFactory, condition, false);
+    for (int leftRow = 0; leftRow < 3; leftRow++) {
+      target.matchCondition();
+      Assertions.assertTrue(target.hasMatch());
+      verifyMatch("foo", "bar");
+    }
+    // Some lookups load all entries from a database for each call.
+    Mockito.verify(extractor, Mockito.times(1)).asMap();
+  }
+
+  @Test
   public void testMatchConditionAlwaysFalse()
   {
     JoinConditionAnalysis condition = JoinConditionAnalysis.forExpression("0", PREFIX, ExprMacroTable.nil());

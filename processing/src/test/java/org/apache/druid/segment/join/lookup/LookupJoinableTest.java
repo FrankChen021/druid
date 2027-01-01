@@ -20,8 +20,10 @@
 package org.apache.druid.segment.join.lookup;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Sets;
+import org.apache.druid.query.extraction.MapLookupExtractor;
 import org.apache.druid.query.filter.InDimFilter;
 import org.apache.druid.query.lookup.ImmutableLookupMap;
 import org.apache.druid.query.lookup.LookupExtractor;
@@ -39,6 +41,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class LookupJoinableTest extends InitializedNullHandlingTest
 {
@@ -290,6 +293,22 @@ public class LookupJoinableTest extends InitializedNullHandlingTest
         ImmutableSet.of(SEARCH_KEY_VALUE, "foo", "bar", ""),
         values.getColumnValues()
     );
+  }
+
+  @Test
+  public void getMatchableColumnValuesForMapThatCannotBeAskedForNullShouldReturnValues()
+  {
+    // Kafka lookups use a ConcurrentHashMap.
+    final LookupExtractor extractor =
+        new MapLookupExtractor(new ConcurrentHashMap<>(ImmutableMap.of("foo", "xyzzy", "bar", "xyzzy")), false);
+    final Joinable.ColumnValuesWithUniqueFlag values = LookupJoinable.wrap(extractor).getMatchableColumnValues(
+        LookupColumnSelectorFactory.KEY_COLUMN,
+        false,
+        Integer.MAX_VALUE
+    );
+
+    Assertions.assertEquals(ImmutableSet.of("foo", "bar"), values.getColumnValues());
+    Assertions.assertTrue(values.isAllUnique());
   }
 
   @Test
