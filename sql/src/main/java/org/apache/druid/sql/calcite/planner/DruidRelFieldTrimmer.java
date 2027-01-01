@@ -22,9 +22,14 @@ package org.apache.druid.sql.calcite.planner;
 import com.google.common.collect.ImmutableList;
 import org.apache.calcite.plan.RelOptUtil;
 import org.apache.calcite.rel.RelNode;
+import org.apache.calcite.rel.core.Aggregate;
+import org.apache.calcite.rel.core.Filter;
 import org.apache.calcite.rel.core.Join;
 import org.apache.calcite.rel.core.JoinRelType;
+import org.apache.calcite.rel.core.Project;
+import org.apache.calcite.rel.core.Sort;
 import org.apache.calcite.rel.type.RelDataTypeField;
+import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.rex.RexPermuteInputsShuttle;
 import org.apache.calcite.rex.RexVisitor;
@@ -196,9 +201,31 @@ public class DruidRelFieldTrimmer extends RelFieldTrimmer
     return leftKeys.build();
   }
 
-  private static boolean isUnique(RelNode input, ImmutableBitSet columns)
+  /**
+   * Whether no two rows of the input can have the same values in the columns, because the rows are groups, and the columns contain all grouping keys.
+   * <p>
+   * Calcite's metadata isn't reliable here. With a filter like {@code x = 'a'}, it expects only one group for {@code GROUP BY x}.
+   * But if {@code x} is a multi-value column, each value of the matching rows has a group.
+   * It also mixes up the columns of some nested aggregations.
+   */
+  private static boolean isUnique(final RelNode input, final ImmutableBitSet columns)
   {
-    return Boolean.TRUE.equals(input.getCluster().getMetadataQuery().areColumnsUnique(input, columns));
+    return switch (input) {
+      case Aggregate aggregate -> Aggregate.isSimple(aggregate)
+                                  && columns.contains(ImmutableBitSet.range(aggregate.getGroupCount()));
+      case Filter filter -> isUnique(filter.getInput(), columns);
+      case Sort sort -> isUnique(sort.getInput(), columns);
+      case Project project -> {
+        final ImmutableBitSet.Builder inputColumns = ImmutableBitSet.builder();
+        for (final int column : columns) {
+          if (project.getProjects().get(column) instanceof RexInputRef inputRef) {
+            inputColumns.set(inputRef.getIndex());
+          }
+        }
+        yield isUnique(project.getInput(), inputColumns.build());
+      }
+      default -> false;
+    };
   }
 
   private static Mapping unusedFields(int fieldCount)

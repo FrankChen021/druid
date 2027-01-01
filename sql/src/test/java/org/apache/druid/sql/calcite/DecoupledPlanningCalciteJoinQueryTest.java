@@ -718,6 +718,93 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
   }
 
   @Test
+  public void testUnusedLeftJoinWithLargestGroups()
+  {
+    // The computed column, the HAVING and the LIMIT don't change that "b" has at most one row for each value of "dim2".
+    testBuilder()
+        .sql(
+            """
+                SELECT a.dim2, COUNT(*)
+                FROM foo a
+                LEFT JOIN (
+                  SELECT
+                    dim2,
+                    COUNT(*) + 1 AS c
+                  FROM foo
+                  GROUP BY dim2
+                  HAVING COUNT(*) > 0
+                  ORDER BY COUNT(*) DESC, dim2
+                  LIMIT 2
+                ) b ON a.dim1 = b.dim2 AND a.m1 > 2
+                GROUP BY a.dim2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, 2L},
+                new Object[]{"", 1L},
+                new Object[]{"a", 2L},
+                new Object[]{"abc", 1L}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testLeftJoinWithGroupsOfFilteredMultiValueColumn()
+  {
+    // Two rows have the value 'b' in "dim3": one with 'a' and 'b', and one with 'b' and 'c'.
+    // So the subquery returns a group for each of the three values, and two of them have one row.
+    // Each row of "a" matches these two, so the join stays.
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT COUNT(*)
+                FROM foo a
+                LEFT JOIN (
+                  SELECT
+                    dim3,
+                    COUNT(*) AS c
+                  FROM foo
+                  WHERE dim3 = 'b'
+                  GROUP BY dim3
+                ) b ON a.cnt = b.c"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{12L}))
+        .run();
+  }
+
+  @Test
+  public void testLeftJoinWithNestedGroups()
+  {
+    // The subquery returns six groups with the same value in "y". Each row of "a" matches all of them, so the join stays.
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT COUNT(*)
+                FROM foo a
+                LEFT JOIN (
+                  SELECT
+                    MAX(m1) AS x,
+                    MIN(c) AS y
+                  FROM (
+                    SELECT
+                      m1,
+                      MAX(m2) AS m2,
+                      COUNT(*) AS c
+                    FROM foo
+                    GROUP BY m1
+                  )
+                  GROUP BY m2
+                  HAVING MAX(m1) > 0
+                ) b ON a.cnt = b.y"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{36L}))
+        .run();
+  }
+
+  @Test
   public void testUnusedRightJoinBelowOtherJoin()
   {
     // The query needs the join with the lookup, but not the one with "a".
