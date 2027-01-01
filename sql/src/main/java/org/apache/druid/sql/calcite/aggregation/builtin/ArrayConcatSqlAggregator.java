@@ -54,7 +54,7 @@ import java.util.List;
 public class ArrayConcatSqlAggregator implements SqlAggregator
 {
   private static final String NAME = "ARRAY_CONCAT_AGG";
-  private static final SqlAggFunction FUNCTION = new ArrayConcatAggFunction();
+  public static final SqlAggFunction FUNCTION = new ArrayConcatAggFunction();
 
   @Override
   public SqlAggFunction calciteFunction()

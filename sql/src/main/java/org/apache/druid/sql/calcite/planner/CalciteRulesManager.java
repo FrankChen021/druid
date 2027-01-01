@@ -301,7 +301,7 @@ public class CalciteRulesManager
     final List<RelOptRule> baseRules = new ArrayList<>(baseRuleSet(plannerContext, false));
     baseRules.replaceAll(
         rule -> rule instanceof AggregateExpandDistinctAggregatesRule expandDistinct
-                ? restrictToUnsupportedDistinct(expandDistinct)
+                ? restrictDistinctRewrite(expandDistinct)
                 : rule
     );
     builder.addRuleCollection(baseRules);
@@ -328,18 +328,22 @@ public class CalciteRulesManager
   }
 
   /**
-   * Restricts a rule that rewrites DISTINCT calls to aggregates where this is necessary.
-   * <p>
-   * This isn't only faster. The rule removes duplicate arguments, which is wrong for {@code ARRAY_CONCAT_AGG(DISTINCT x)}:
-   * this function returns the distinct elements of all arrays.
+   * Restricts a rule that removes the duplicates of DISTINCT calls by grouping, in nested aggregates.
    * The default planner compares the costs of both ways, but the decoupled planner applies each rule that matches.
+   * <p>
+   * Druid can compute some functions, such as {@code ARRAY_AGG(DISTINCT x)}, without this rule.
+   * But this is much slower with many duplicates, so the rule only skips them if it can't keep their results.
    */
-  private static RelOptRule restrictToUnsupportedDistinct(final AggregateExpandDistinctAggregatesRule rule)
+  private static RelOptRule restrictDistinctRewrite(final AggregateExpandDistinctAggregatesRule rule)
   {
     return rule.config
         .withOperandSupplier(
             b -> b.operand(Aggregate.class)
-                  .predicate(a -> rule.getOperand().matches(a) && GroupByRules.needsDistinctRewrite(a))
+                  .predicate(
+                      a -> rule.getOperand().matches(a)
+                           && (GroupByRules.needsDistinctRewrite(a)
+                               || GroupByRules.canRewriteDistinct(a, rule.config.isUsingGroupingSets()))
+                  )
                   .anyInputs()
         )
         .as(AggregateExpandDistinctAggregatesRule.Config.class)
