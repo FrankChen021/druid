@@ -51,6 +51,8 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
 public class CalciteUnionQueryTest extends BaseCalciteQueryTest
 {
   @Test
@@ -772,6 +774,40 @@ public class CalciteUnionQueryTest extends BaseCalciteQueryTest
                 new Object[]{"x"},
                 new Object[]{"y"},
                 new Object[]{"abc"}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testSortAfterUnionAllWithImpossibleHaving()
+  {
+    assumeTrue(testBuilder().isDecoupledMode(), "Only the decoupled planner can sort this union.");
+
+    // Each value exists only once on both sides of the join, so COUNT(*) is always 1.
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1
+                FROM (
+                  SELECT dim1 FROM foo
+                  UNION ALL
+                  SELECT a.dim1
+                  FROM (SELECT DISTINCT dim1 FROM foo) a
+                  INNER JOIN (SELECT DISTINCT dim1 FROM numfoo) b ON a.dim1 = b.dim1
+                  GROUP BY a.dim1
+                  HAVING COUNT(*) > 1
+                )
+                ORDER BY dim1"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{""},
+                new Object[]{"1"},
+                new Object[]{"10.1"},
+                new Object[]{"2"},
+                new Object[]{"abc"},
+                new Object[]{"def"}
             )
         )
         .run();
