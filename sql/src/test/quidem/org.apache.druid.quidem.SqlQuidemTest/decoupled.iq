@@ -2,6 +2,58 @@
 !use druidtest://?numMergeBuffers=3
 !set outputformat mysql
 
+# Native queries only have broadcast joins, so they ignore the hint, and the condition on the right table stays in the join.
+# Sort-merge joins need a new column for it, which would turn both tables into subqueries.
+select /*+ sort_merge */ l.dim1, r.v
+from foo l
+full join lookup.lookyloo r on l.dim2 = r.k and r.k = 'a';
++------+--------------+
+| dim1 | v            |
++------+--------------+
+|      | xa           |
+| 1    | xa           |
+| 10.1 |              |
+| 2    |              |
+| abc  |              |
+| def  |              |
+|      | mysteryvalue |
+|      | x6           |
+|      | xabc         |
++------+--------------+
+(9 rows)
+
+!ok
+{
+  "queryType" : "scan",
+  "dataSource" : {
+    "type" : "join",
+    "left" : {
+      "type" : "table",
+      "name" : "foo"
+    },
+    "right" : {
+      "type" : "lookup",
+      "lookup" : "lookyloo"
+    },
+    "rightPrefix" : "j0.",
+    "condition" : "((\"dim2\" == \"j0.k\") && ('a' == \"j0.k\"))",
+    "joinType" : "FULL",
+    "joinAlgorithm" : "sortMerge"
+  },
+  "intervals" : {
+    "type" : "intervals",
+    "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+  },
+  "resultFormat" : "compactedList",
+  "columns" : [ "dim1", "j0.v" ],
+  "columnTypes" : [ "STRING", "STRING" ],
+  "granularity" : {
+    "type" : "all"
+  },
+  "legacy" : false
+}
+!nativePlan
+
 select cityName, count(case when delta > 0 then channel end) as cnt, count(1) as aall
 from wikipedia
 where cityName in ('New York', 'Aarhus')

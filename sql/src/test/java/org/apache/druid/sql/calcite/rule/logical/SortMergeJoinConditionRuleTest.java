@@ -40,6 +40,8 @@ import org.apache.druid.query.JoinAlgorithm;
 import org.apache.druid.sql.calcite.planner.DruidHint;
 import org.apache.druid.sql.calcite.planner.DruidTypeSystem;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
+import org.apache.druid.sql.calcite.run.NativeSqlEngine;
+import org.apache.druid.sql.calcite.run.SqlEngine;
 import org.apache.druid.testing.InitializedNullHandlingTest;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -59,6 +61,7 @@ public class SortMergeJoinConditionRuleTest extends InitializedNullHandlingTest
   private static final RexNode EQUAL_IDS = REX_BUILDER.makeCall(SqlStdOperatorTable.EQUALS, field(0), field(2));
   private static final RexNode LEFT_X_ABOVE_5 = REX_BUILDER.makeCall(SqlStdOperatorTable.GREATER_THAN, field(1), literal(5));
   private static final RexNode RIGHT_X_ABOVE_5 = REX_BUILDER.makeCall(SqlStdOperatorTable.GREATER_THAN, field(3), literal(5));
+  private static final RexNode RIGHT_X_IS_5 = REX_BUILDER.makeCall(SqlStdOperatorTable.EQUALS, field(3), literal(5));
 
   @Test
   public void test_leftJoin()
@@ -139,6 +142,28 @@ public class SortMergeJoinConditionRuleTest extends InitializedNullHandlingTest
     Assertions.assertEquals(expected, run(JoinAlgorithm.SORT_MERGE, broadcast));
   }
 
+  /**
+   * Broadcast joins support this condition, so the join doesn't need a filter.
+   * With one, it couldn't read its right table directly any more.
+   */
+  @Test
+  public void test_leftJoin_broadcastHint_supportedCondition()
+  {
+    assertUnchanged(JoinAlgorithm.SORT_MERGE, join(JoinRelType.LEFT, List.of("broadcast"), EQUAL_IDS, RIGHT_X_IS_5));
+  }
+
+  /**
+   * Native queries only have broadcast joins, so they ignore the hint.
+   */
+  @Test
+  public void test_nativeEngine()
+  {
+    for (final JoinRelType type : List.of(JoinRelType.LEFT, JoinRelType.RIGHT, JoinRelType.FULL)) {
+      final RelNode join = join(type, List.of("sort_merge"), EQUAL_IDS, RIGHT_X_IS_5);
+      Assertions.assertEquals(RelOptUtil.toString(join), run(NativeSqlEngine.NAME, JoinAlgorithm.BROADCAST, join));
+    }
+  }
+
   @Test
   public void test_unchanged()
   {
@@ -155,7 +180,15 @@ public class SortMergeJoinConditionRuleTest extends InitializedNullHandlingTest
 
   private static String run(final JoinAlgorithm joinAlgorithm, final RelNode join)
   {
+    return run("msq-dart", joinAlgorithm, join);
+  }
+
+  private static String run(final String engineName, final JoinAlgorithm joinAlgorithm, final RelNode join)
+  {
+    final SqlEngine engine = Mockito.mock(SqlEngine.class);
+    Mockito.when(engine.name()).thenReturn(engineName);
     final PlannerContext plannerContext = Mockito.mock(PlannerContext.class);
+    Mockito.when(plannerContext.getEngine()).thenReturn(engine);
     Mockito.when(plannerContext.getJoinAlgorithm()).thenReturn(joinAlgorithm);
     final HepPlanner planner = new HepPlanner(
         HepProgram.builder().addRuleInstance(new SortMergeJoinConditionRule(plannerContext)).build()

@@ -35,6 +35,7 @@ import org.apache.calcite.util.Util;
 import org.apache.druid.query.JoinAlgorithm;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.QueryUtils;
+import org.apache.druid.sql.calcite.run.NativeSqlEngine;
 import org.immutables.value.Value;
 
 import java.util.ArrayList;
@@ -75,11 +76,18 @@ public class SortMergeJoinConditionRule extends RelRule<SortMergeJoinConditionRu
   public boolean matches(final RelOptRuleCall call)
   {
     final Join join = call.rel(0);
+    // Native queries only have broadcast joins, so they ignore a hint for a sort-merge join.
+    if (!join.getJoinType().isOuterJoin() || NativeSqlEngine.NAME.equals(plannerContext.getEngine().name())) {
+      return false;
+    }
+
+    if (QueryUtils.getJoinAlgorithm(join, plannerContext) == JoinAlgorithm.SORT_MERGE) {
+      return true;
+    }
+
     // If the query uses sort-merge joins, a hint can still ask for a broadcast join. That's only allowed for left joins.
     // They need the filter for conditions that broadcast joins don't support either, such as r.x > 1.
-    return join.getJoinType().isOuterJoin()
-           && (plannerContext.getJoinAlgorithm() == JoinAlgorithm.SORT_MERGE
-               || QueryUtils.getJoinAlgorithm(join, plannerContext) == JoinAlgorithm.SORT_MERGE);
+    return plannerContext.getJoinAlgorithm() == JoinAlgorithm.SORT_MERGE && !isSupportedByBroadcastJoin(join);
   }
 
   @Override
@@ -124,6 +132,15 @@ public class SortMergeJoinConditionRule extends RelRule<SortMergeJoinConditionRu
       relBuilder.projectExcept(relBuilder.field(leftFieldCount), relBuilder.field(lastField));
       call.transformTo(relBuilder.build());
     }
+  }
+
+  private static boolean isSupportedByBroadcastJoin(final Join join)
+  {
+    return org.apache.druid.sql.calcite.rule.DruidJoinRule.analyzeCondition(
+        join.getCondition(),
+        join.getLeft().getRowType(),
+        join.getCluster().getRexBuilder()
+    ).getUnsupportedOnSubConditions().isEmpty();
   }
 
   private static Join copyJoin(final Join join, final RexNode condition, final RelNode left, final RelNode right)
