@@ -45,6 +45,7 @@ import org.apache.druid.segment.virtual.ExpressionVirtualColumn;
 import org.apache.druid.sql.calcite.DecoupledTestConfig.IgnoreQueriesReason;
 import org.apache.druid.sql.calcite.expression.DruidExpression;
 import org.apache.druid.sql.calcite.util.CalciteTests;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -543,6 +544,76 @@ public class CalciteCorrelatedQueryTest extends BaseCalciteQueryTest
             new Object[]{"canada", 2L}
         )
     );
+  }
+
+  @SqlTestFrameworkConfig.NumMergeBuffers(4)
+  @Test
+  public void testNullSafeCorrelatedCountOverGroupingSets()
+  {
+    // The subquery reads the join with the distinct values of dim2, which can't be vectorized.
+    cannotVectorize();
+
+    // dim2 is NULL in the groups of dim1, although the filter removes its NULLs. foo has two rows with a NULL in dim2.
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  l.dim1,
+                  l.dim2,
+                  (SELECT COUNT(*) FROM foo q WHERE q.dim2 IS NOT DISTINCT FROM l.dim2)
+                FROM (
+                  SELECT
+                    dim1,
+                    dim2
+                  FROM foo
+                  WHERE dim2 IS NOT NULL
+                  GROUP BY GROUPING SETS ((dim1), (dim2))
+                ) l"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", null, 2L},
+                new Object[]{"1", null, 2L},
+                new Object[]{"2", null, 2L},
+                new Object[]{"def", null, 2L},
+                new Object[]{null, "", 1L},
+                new Object[]{null, "a", 2L},
+                new Object[]{null, "abc", 1L}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testCorrelatedCountOverMaxOfSubquery()
+  {
+    // The subquery reads the join with the distinct values of x, which can't be vectorized.
+    cannotVectorize();
+
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  l.dim2,
+                  l.x,
+                  (SELECT COUNT(*) FROM foo q WHERE q.m1 <= l.x)
+                FROM (
+                  SELECT
+                    dim2,
+                    MAX(m1) AS x
+                  FROM foo
+                  GROUP BY dim2
+                ) l"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, 6.0f, 6L},
+                new Object[]{"", 3.0f, 3L},
+                new Object[]{"a", 4.0f, 4L},
+                new Object[]{"abc", 5.0f, 5L}
+            )
+        )
+        .run();
   }
 
   private Map<String, Object> withTimestampResultContext(

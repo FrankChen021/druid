@@ -51,7 +51,7 @@ import org.apache.calcite.sql.parser.SqlParseException;
 import org.apache.calcite.sql.parser.SqlParser;
 import org.apache.calcite.sql.util.SqlOperatorTables;
 import org.apache.calcite.sql.validate.SqlValidator;
-import org.apache.calcite.sql2rel.RelDecorrelator;
+import org.apache.calcite.sql2rel.DruidRelDecorrelator;
 import org.apache.calcite.sql2rel.SqlRexConvertletTable;
 import org.apache.calcite.sql2rel.SqlToRelConverter;
 import org.apache.calcite.sql2rel.TopDownGeneralDecorrelator;
@@ -342,7 +342,7 @@ public class CalcitePlanner implements Planner, ViewExpander
         config.getRelBuilderFactory().create(cluster, null);
     root = config.isTopDownGeneralDecorrelationEnabled()
            ? root.withRel(TopDownGeneralDecorrelator.decorrelateQuery(root.rel, relBuilder))
-           : root.withRel(RelDecorrelator.decorrelateQuery(root.rel, relBuilder));
+           : root.withRel(DruidRelDecorrelator.decorrelateQuery(root.rel, relBuilder));
     state = CalcitePlanner.State.STATE_5_CONVERTED;
     return root;
   }
@@ -422,7 +422,7 @@ public class CalcitePlanner implements Planner, ViewExpander
         config.getRelBuilderFactory().create(cluster, null);
     return config.isTopDownGeneralDecorrelationEnabled()
            ? root.withRel(TopDownGeneralDecorrelator.decorrelateQuery(root.rel, relBuilder))
-           : root.withRel(RelDecorrelator.decorrelateQuery(root.rel, relBuilder));
+           : root.withRel(DruidRelDecorrelator.decorrelateQuery(root.rel, relBuilder));
   }
 
   // CalciteCatalogReader is stateless; no need to store one

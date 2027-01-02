@@ -51,7 +51,7 @@ import org.apache.calcite.rel.rules.ProjectRemoveRule;
 import org.apache.calcite.rel.rules.PruneEmptyRules;
 import org.apache.calcite.sql.SqlExplainFormat;
 import org.apache.calcite.sql.SqlExplainLevel;
-import org.apache.calcite.sql2rel.RelDecorrelator;
+import org.apache.calcite.sql2rel.DruidRelDecorrelator;
 import org.apache.calcite.tools.Program;
 import org.apache.calcite.tools.Programs;
 import org.apache.calcite.tools.RelBuilder;
@@ -588,7 +588,7 @@ public class CalciteRulesManager
     )
     {
       final RelBuilder relBuilder = RelFactories.LOGICAL_BUILDER.create(rel.getCluster(), null);
-      final RelNode decorrelatedRel = RelDecorrelator.decorrelateQuery(rel, relBuilder);
+      final RelNode decorrelatedRel = DruidRelDecorrelator.decorrelateQuery(rel, relBuilder);
       RelNode ret = new DruidRelFieldTrimmer(null, relBuilder).trim(decorrelatedRel);
       return ret;
     }
