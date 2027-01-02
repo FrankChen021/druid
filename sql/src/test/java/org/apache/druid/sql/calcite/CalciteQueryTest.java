@@ -1265,6 +1265,39 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testLatestAndAnyOnStringsCastToBoolean()
+  {
+    testQuery(
+        """
+            SELECT
+              isRobot,
+              LATEST(CAST(isRobot AS BOOLEAN)),
+              ANY_VALUE(CAST(isRobot AS BOOLEAN))
+            FROM wikipedia
+            GROUP BY isRobot""",
+        ImmutableList.of(
+            GroupByQuery.builder()
+                        .setDataSource(CalciteTests.WIKIPEDIA)
+                        .setInterval(querySegmentSpec(Filtration.eternity()))
+                        .setGranularity(Granularities.ALL)
+                        .setDimensions(dimensions(new DefaultDimensionSpec("isRobot", "d0")))
+                        .setAggregatorSpecs(
+                            aggregators(
+                                new StringLastAggregatorFactory("a0", "isRobot", null, 1024),
+                                new StringAnyAggregatorFactory("a1", "isRobot", 1024, true)
+                            )
+                        )
+                        .setContext(QUERY_CONTEXT_DEFAULT)
+                        .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"false", "false", "false"},
+            new Object[]{"true", "true", "true"}
+        )
+    );
+  }
+
+  @Test
   public void testLatestByOnStringCastToNumberAboveSubquery()
   {
     skipVectorize();

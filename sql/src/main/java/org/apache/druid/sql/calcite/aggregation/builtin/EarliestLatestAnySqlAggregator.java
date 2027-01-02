@@ -310,9 +310,10 @@ public class EarliestLatestAnySqlAggregator implements SqlAggregator
   {
     final RelDataType dataType = rexNode.getType();
     final DruidExpression expression;
-    if (Types.isNumeric(Calcites.getColumnTypeForRelDataType(dataType))) {
+    if (Types.isNumeric(Calcites.getColumnTypeForRelDataType(dataType)) && !SqlTypeUtil.isBoolean(dataType)) {
       // The aggregators for numbers cannot read a string column.
       // So keep the cast if the argument is a string that is cast to a number.
+      // A cast to BOOLEAN stays ignored: these functions return a string for it, and the cast would turn 'true' into '1'.
       expression = Aggregations.toDruidExpressionForNumericAggregator(
           plannerContext,
           inputAccessor.getInputRowSignature(),
