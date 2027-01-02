@@ -97,6 +97,7 @@ public class ProjectionSqlEngine implements SqlEngine
       case UNNEST:
       case ALLOW_BROADCAST_RIGHTY_JOIN:
       case ALLOW_TOP_LEVEL_UNION_ALL:
+      case UNION_QUERY:
         return false;
 
       default:

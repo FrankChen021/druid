@@ -67,6 +67,7 @@ public class ViewSqlEngine implements SqlEngine
       case WINDOW_FUNCTIONS:
       case UNNEST:
       case ALLOW_TOP_LEVEL_UNION_ALL:
+      case UNION_QUERY:
         return true;
       // Views can't sit on top of INSERT or REPLACE.
       case WINDOW_LEAF_OPERATOR:

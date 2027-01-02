@@ -815,6 +815,44 @@ public class ClientQuerySegmentWalkerTest
     Assertions.assertTrue(exception.getMessage().contains("Cannot handle subquery structure for dataSource"));
   }
 
+  /**
+   * The native engine only reads unions of tables, so the Broker rejects this query before it runs the subquery.
+   */
+  @Test
+  public void testScanOnUnionOfSubqueryAndTableErrorCantReadUnion()
+  {
+    final ScanQuery query = Druids
+        .newScanQueryBuilder()
+        .dataSource(
+            new UnionDataSource(
+                List.of(
+                    new QueryDataSource(
+                        Druids.newScanQueryBuilder()
+                              .dataSource(FOO)
+                              .intervals(new MultipleIntervalSegmentSpec(List.of(INTERVAL)))
+                              .columns("s")
+                              .columnTypes(ColumnType.STRING)
+                              .resultFormat(ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST)
+                              .build()
+                    ),
+                    new TableDataSource(BAR)
+                )
+            )
+        )
+        .intervals(new MultipleIntervalSegmentSpec(Intervals.ONLY_ETERNITY))
+        .columns("s")
+        .columnTypes(ColumnType.STRING)
+        .resultFormat(ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST)
+        .build();
+
+    final Throwable exception = Assertions.assertThrows(
+        IllegalStateException.class,
+        () -> testQuery(query, List.of(), List.of())
+    );
+    Assertions.assertTrue(exception.getMessage().contains("Cannot handle subquery structure for dataSource"));
+    Assertions.assertEquals(List.of(), issuedQueries);
+  }
+
   @Test
   public void testTimeseriesOnGroupByOnTableErrorTooManyRows()
   {

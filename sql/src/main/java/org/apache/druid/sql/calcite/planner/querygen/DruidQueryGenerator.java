@@ -30,10 +30,12 @@ import org.apache.calcite.rex.RexBuilder;
 import org.apache.commons.lang3.builder.ToStringBuilder;
 import org.apache.commons.lang3.builder.ToStringStyle;
 import org.apache.druid.error.DruidException;
+import org.apache.druid.java.util.common.Intervals;
 import org.apache.druid.query.DataSource;
 import org.apache.druid.query.FilteredDataSource;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.UnionDataSource;
+import org.apache.druid.query.union.UnionQuery;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.querygen.DruidQueryGenerator.PDQVertexFactory.PDQVertex;
 import org.apache.druid.sql.calcite.planner.querygen.SourceDescProducer.SourceDesc;
@@ -46,6 +48,7 @@ import org.apache.druid.sql.calcite.rel.logical.DruidJoin;
 import org.apache.druid.sql.calcite.rel.logical.DruidLogicalNode;
 import org.apache.druid.sql.calcite.rel.logical.DruidSort;
 import org.apache.druid.sql.calcite.rel.logical.DruidUnion;
+import org.apache.druid.sql.calcite.run.EngineFeature;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
@@ -355,7 +358,7 @@ public class DruidQueryGenerator
             return DruidRels.makeUnionSourceDesc(arms, scan.getRowType());
           }
 
-          // Some input cannot be an arm of a UnionDataSource, so the union runs as a UnionQuery of subqueries.
+          // The union runs as a UnionQuery of subqueries.
           for (Vertex inputVertex : inputs) {
             sourceDescs.add(toSubquery(inputVertex));
           }
@@ -379,8 +382,11 @@ public class DruidQueryGenerator
       }
 
       /**
-       * Returns the inputs of this vertex's {@link DruidUnion} as arms of a {@link UnionDataSource}, or null if any
-       * of them cannot be one.
+       * Returns the inputs of this vertex's {@link DruidUnion} as arms of a {@link UnionDataSource},
+       * or null if the union must be a {@link UnionQuery}, because an input can't be read directly.
+       *
+       * Engines without {@link UnionQuery} can read subqueries as arms.
+       * In this case, a table also becomes a subquery if only a part of its time range is needed, see {@link #readsTimeRange}.
        */
       @Nullable
       private List<SourceDesc> unwrapUnionArms()
@@ -389,12 +395,33 @@ public class DruidQueryGenerator
         final List<SourceDesc> arms = new ArrayList<>();
         for (final Vertex vertex : inputs) {
           final SourceDesc arm = vertex.unwrapUnionArm();
-          if (arm == null || arm.rowSignature.size() != fieldCount) {
-            return null;
+          arms.add(arm != null && arm.rowSignature.size() == fieldCount ? arm : null);
+        }
+        if (!arms.contains(null)) {
+          return arms;
+        }
+        if (plannerContext.featureAvailable(EngineFeature.UNION_QUERY)) {
+          return null;
+        }
+
+        for (int i = 0; i < arms.size(); i++) {
+          if (arms.get(i) == null || readsTimeRange(inputs.get(i))) {
+            arms.set(i, toSubquery(inputs.get(i)));
           }
-          arms.add(arm);
         }
         return arms;
+      }
+
+      /**
+       * Whether a vertex reads only a part of the time range of its table,
+       * because of a filter or because of {@link PlannerContext#getTimeCondition}.
+       *
+       * Such a table must not be an arm of a union with subqueries.
+       * The query on such a union has no intervals, so it would read all segments of the table, and ignore the time condition.
+       */
+      private boolean readsTimeRange(final Vertex vertex)
+      {
+        return !Intervals.ONLY_ETERNITY.equals(vertex.buildQuery(false).getQuery().getIntervals());
       }
 
       private SourceDesc toSubquery(final Vertex vertex)
