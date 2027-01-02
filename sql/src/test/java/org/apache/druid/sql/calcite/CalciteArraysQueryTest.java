@@ -7171,6 +7171,53 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testLeftJoinUnnestWithConditionThatIsNeverTrue()
+  {
+    // No element can match, so the query doesn't need to unnest anything.
+    testQuery(
+        """
+            SELECT dim1, u
+            FROM foo
+            LEFT JOIN UNNEST(ARRAY[m1, m2]) AS t(u) ON u > 3 AND u < 2""",
+        QUERY_CONTEXT_UNNEST,
+        ImmutableList.of(
+            Druids.newScanQueryBuilder()
+                  .dataSource(CalciteTests.DATASOURCE1)
+                  .eternityInterval()
+                  .virtualColumns(expressionVirtualColumn("v0", "null", ColumnType.FLOAT))
+                  .resultFormat(ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST)
+                  .context(QUERY_CONTEXT_UNNEST)
+                  .columns("dim1", "v0")
+                  .columnTypes(ColumnType.STRING, ColumnType.FLOAT)
+                  .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"", null},
+            new Object[]{"10.1", null},
+            new Object[]{"2", null},
+            new Object[]{"1", null},
+            new Object[]{"def", null},
+            new Object[]{"abc", null}
+        )
+    );
+  }
+
+  @Test
+  public void testLeftJoinUnnestWithConditionThatIsNeverTrueAndFilter()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, u
+                FROM foo
+                LEFT JOIN UNNEST(ARRAY[m1, m2]) AS t(u) ON u > 3 AND u < 2
+                WHERE u IS NOT NULL"""
+        )
+        .expectedResults(ImmutableList.of())
+        .run();
+  }
+
+  @Test
   public void testLeftJoinUnnestWithFilter()
   {
     // The filter drops the rows without a match of the second join, so only the first join needs a new array.
@@ -7346,6 +7393,35 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testLeftJoinUnnestLateralWithTwoNamesOfTheColumn()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, a, b
+                FROM foo
+                LEFT JOIN LATERAL (
+                  SELECT
+                    u AS a,
+                    u AS b
+                  FROM UNNEST(ARRAY[m1, m2]) AS t(u)
+                ) ON a > 3 AND b < 5"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", null, null},
+                new Object[]{"10.1", null, null},
+                new Object[]{"2", null, null},
+                new Object[]{"1", 4.0f, 4.0f},
+                new Object[]{"1", 4.0f, 4.0f},
+                new Object[]{"def", null, null},
+                new Object[]{"abc", null, null}
+            )
+        )
+        .run();
+  }
+
+  @Test
   public void testLeftJoinUnnestSubquery()
   {
     cannotVectorize();
@@ -7402,6 +7478,33 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
             ) ON TRUE""",
         invalidSqlIs(
             "LEFT JOIN UNNEST can only return the unnested column, but the right side returns columns [v]"
+        )
+    );
+  }
+
+  @Test
+  public void testLeftJoinUnnestWindowFunctions()
+  {
+    // The conditions are on different row numbers, so they don't contradict each other:
+    // the second element is the first row of the outer window.
+    testQueryThrows(
+        """
+            SELECT dim1, u
+            FROM foo
+            LEFT JOIN LATERAL (
+              SELECT
+                u,
+                ROW_NUMBER() OVER () AS n2
+              FROM (
+                SELECT
+                  u,
+                  ROW_NUMBER() OVER () AS n1
+                FROM UNNEST(ARRAY[m1, m2]) AS t(u)
+              )
+              WHERE n1 = 2
+            ) ON n2 = 1""",
+        invalidSqlIs(
+            "LEFT JOIN UNNEST can only return the unnested column, but the right side returns columns [u, n2]"
         )
     );
   }

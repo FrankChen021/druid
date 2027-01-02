@@ -30,6 +30,7 @@ import org.apache.calcite.rel.core.Project;
 import org.apache.calcite.rel.core.Uncollect;
 import org.apache.calcite.rel.core.Values;
 import org.apache.calcite.rel.logical.LogicalCorrelate;
+import org.apache.calcite.rel.type.RelDataTypeField;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexCall;
 import org.apache.calcite.rex.RexInputRef;
@@ -53,6 +54,7 @@ import java.util.List;
  * Rewrites {@code LEFT JOIN UNNEST(array) ON condition} to an inner join that returns the same rows,
  * because an unnest in a native query drops the rows whose array is empty or NULL.
  * The inner join unnests a new array, see {@link LeftJoinArrayOperatorConversion}.
+ * If the condition is never true, there is nothing to unnest, so a projection that adds NULL replaces the join.
  * <p>
  * Runs after the decorrelation, which would move the new array to the left side,
  * and before unused fields are trimmed, which fails for conditions on columns of the left side.
@@ -120,9 +122,18 @@ public class LeftJoinUnnestShuttle extends RelHomogeneousShuttle
       if (right instanceof Filter filter) {
         conditions.add(filter.getCondition());
       } else {
-        computesColumns |= !((Project) right).isMapping();
+        final Project project = (Project) right;
+        conditions.replaceAll(condition -> RelOptUtil.pushPastProject(condition, project));
+        computesColumns |= !project.isMapping();
       }
       right = right.getInput(0);
+    }
+    // The builder returns an empty input if the conditions are never true.
+    // Later rules can't find that out, because they don't simplify the condition in the new array.
+    if (!computesColumns
+        && relBuilder.push(right).filter(conditions).build() instanceof Values values
+        && Values.isEmpty(values)) {
+      return addNullColumns(correlate);
     }
     if (!(right instanceof Uncollect uncollect)
         || !(uncollect.getInput() instanceof Project arrays)
@@ -210,6 +221,19 @@ public class LeftJoinUnnestShuttle extends RelHomogeneousShuttle
         )
     );
     fields.addAll(Collections.nCopies(rightNames.size(), relBuilder.field(left.getRowType().getFieldCount())));
+    return relBuilder.project(fields, correlate.getRowType().getFieldNames()).build();
+  }
+
+  /**
+   * Returns the rows of a left join without any match.
+   */
+  private RelNode addNullColumns(final LogicalCorrelate correlate)
+  {
+    relBuilder.push(correlate.getLeft());
+    final List<RexNode> fields = new ArrayList<>(relBuilder.fields());
+    for (final RelDataTypeField field : correlate.getRight().getRowType().getFieldList()) {
+      fields.add(relBuilder.getRexBuilder().makeNullLiteral(field.getType()));
+    }
     return relBuilder.project(fields, correlate.getRowType().getFieldNames()).build();
   }
 
