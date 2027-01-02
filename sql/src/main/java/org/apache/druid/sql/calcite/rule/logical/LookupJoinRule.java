@@ -39,11 +39,17 @@ import org.apache.calcite.rex.RexUtil;
 import org.apache.calcite.sql.fun.SqlStdOperatorTable;
 import org.apache.calcite.tools.RelBuilder;
 import org.apache.calcite.util.ImmutableBitSet;
+import org.apache.druid.common.guava.SettableSupplier;
+import org.apache.druid.math.expr.Expr;
+import org.apache.druid.math.expr.ExpressionType;
+import org.apache.druid.math.expr.InputBindings;
 import org.apache.druid.query.LookupDataSource;
 import org.apache.druid.query.extraction.MapLookupExtractor;
 import org.apache.druid.query.lookup.ImmutableLookupMap;
 import org.apache.druid.query.lookup.LookupExtractor;
 import org.apache.druid.segment.join.lookup.LookupColumnSelectorFactory;
+import org.apache.druid.sql.calcite.expression.DruidExpression;
+import org.apache.druid.sql.calcite.expression.Expressions;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.QueryUtils;
 import org.apache.druid.sql.calcite.run.NativeSqlEngine;
@@ -55,6 +61,8 @@ import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * Changes joins so that a broadcast join can read a lookup directly.
@@ -63,8 +71,8 @@ import java.util.List;
  * <li>Conditions of an inner join on the value column become a filter above the join,
  * such as {@code l.v = t.y} in {@code t JOIN lookup.l ON l.k = t.x AND l.v = t.y}.
  * Often, such a condition comes from the WHERE clause, because other rules move filters into the join.</li>
- * <li>Filters and computed columns of the lookup also move above the join, if the lookup may be too large for a subquery.
- * Smaller lookups stay in a subquery: if a filter only keeps a few entries, the join needs only a few rows of the left table.</li>
+ * <li>Filters and computed columns of the lookup also move above the join, if a subquery may not be able to return all entries that pass the filters.
+ * Otherwise, they stay in the subquery: if a filter only keeps a few entries, the join needs only a few rows of the left table.</li>
  * </ul>
  * Without a condition on the key, nothing changes.
  * The join would combine each row with all entries of the lookup, and that's too slow for a large lookup.
@@ -73,7 +81,7 @@ import java.util.List;
 public class LookupJoinRule extends RelRule<LookupJoinRule.Config>
 {
   /**
-   * The size of the largest lookup that may stay in a subquery.
+   * The most entries of a lookup that a subquery may return.
    * This is the default of {@code druid.server.http.maxSubqueryRows}. The planner doesn't know the configuration of the Broker.
    */
   private static final int MAX_SUBQUERY_ROWS = 100_000;
@@ -137,7 +145,7 @@ public class LookupJoinRule extends RelRule<LookupJoinRule.Config>
         || (!otherConditions.isEmpty() && plannerContext.getQueryMaker() instanceof QueryMaker.FromDruidLogical);
     if (!hasKeyCondition
         || !canFilterAboveJoin
-        || (needsSubquery ? fitsIntoSubquery(lookup.name()) : otherConditions.isEmpty())) {
+        || (needsSubquery ? fitsIntoSubquery(lookup) : otherConditions.isEmpty())) {
       return;
     }
 
@@ -172,21 +180,64 @@ public class LookupJoinRule extends RelRule<LookupJoinRule.Config>
   }
 
   /**
-   * Whether a subquery can return all entries of a lookup.
-   * The planner only knows this if they are in memory.
+   * Whether a subquery can return all entries of a lookup that pass its filters.
+   * The planner only knows this if the entries are in memory.
    * Other lookups may have to load all of them from a database first, or they can't return them at all.
    */
-  private boolean fitsIntoSubquery(final String lookupName)
+  private boolean fitsIntoSubquery(final LookupInput input)
   {
-    final LookupExtractor lookup = plannerContext.getLookup(lookupName);
+    final LookupExtractor lookup = plannerContext.getLookup(input.name());
     if (lookup instanceof MapLookupExtractor || lookup instanceof ImmutableLookupMap.ImmutableLookupExtractor) {
-      final int maxRows = plannerContext.queryContext().getMaxSubqueryRows(MAX_SUBQUERY_ROWS);
-      // This isn't size(), because some maps have to read all their entries to count them.
-      final Iterator<String> keys = lookup.asMap().keySet().iterator();
-      Iterators.advance(keys, maxRows < 0 ? MAX_SUBQUERY_ROWS : Math.min(maxRows, MAX_SUBQUERY_ROWS));
-      return !keys.hasNext();
+      final Set<Map.Entry<String, String>> entries = lookup.asMap().entrySet();
+      // Small lookups fit in any case, so the filters only matter for the others.
+      return !exceedsSubqueryLimit(entries.iterator())
+             || !exceedsSubqueryLimit(filterEntries(input, entries.iterator()));
     }
     return false;
+  }
+
+  private boolean exceedsSubqueryLimit(final Iterator<?> entries)
+  {
+    final int maxRows = plannerContext.queryContext().getMaxSubqueryRows(MAX_SUBQUERY_ROWS);
+    // This doesn't use the size of the map, because some maps have to read all their entries to count them.
+    Iterators.advance(entries, maxRows < 0 ? MAX_SUBQUERY_ROWS : Math.min(maxRows, MAX_SUBQUERY_ROWS));
+    return entries.hasNext();
+  }
+
+  /**
+   * Returns the entries that pass the filters, or all entries if the planner can't evaluate the filters.
+   */
+  private Iterator<Map.Entry<String, String>> filterEntries(
+      final LookupInput input,
+      final Iterator<Map.Entry<String, String>> entries
+  )
+  {
+    final DruidExpression filter = Expressions.toDruidExpression(
+        plannerContext,
+        input.scan().getTable().unwrap(DruidTable.class).getRowSignature(),
+        RexUtil.composeConjunction(input.scan().getCluster().getRexBuilder(), input.filters())
+    );
+    if (filter == null) {
+      return entries;
+    }
+
+    final Expr expression = plannerContext.parseExpression(filter.getExpression());
+    final SettableSupplier<Map.Entry<String, String>> currentEntry = new SettableSupplier<>();
+    final Expr.ObjectBinding columns = InputBindings.forInputSuppliers(
+        Map.of(
+            LookupColumnSelectorFactory.KEY_COLUMN,
+            InputBindings.inputSupplier(ExpressionType.STRING, () -> currentEntry.get().getKey()),
+            LookupColumnSelectorFactory.VALUE_COLUMN,
+            InputBindings.inputSupplier(ExpressionType.STRING, () -> currentEntry.get().getValue())
+        )
+    );
+    return Iterators.filter(
+        entries,
+        entry -> {
+          currentEntry.set(entry);
+          return expression.eval(columns).asBoolean();
+        }
+    );
   }
 
   /**

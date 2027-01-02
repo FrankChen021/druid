@@ -1112,6 +1112,38 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testLeftJoinWithFilterOnLookupWithMoreEntriesThanSubqueryLimit()
+  {
+    // A filter above the join would remove the rows without a match, so the lookup stays in a subquery.
+    // With maxSubqueryBytes, the native engine ignores the limit on the number of rows.
+    final Map<String, Object> context =
+        QueryContexts.override(QUERY_CONTEXT_DEFAULT, QueryContextParameters.MAX_SUBQUERY_ROWS, 2);
+
+    testBuilder()
+        .queryContext(QueryContexts.override(context, QueryContextParameters.MAX_SUBQUERY_BYTES, "100000"))
+        .sql(
+            """
+                SELECT t.dim2, l.v
+                FROM foo t
+                LEFT JOIN (SELECT k, v FROM lookup.lookyloo WHERE v <> 'xabc') l ON t.dim2 = l.k"""
+        )
+        .expectedResults(
+            sortIfSortBased(
+                ImmutableList.of(
+                    new Object[]{"a", "xa"},
+                    new Object[]{null, null},
+                    new Object[]{"", null},
+                    new Object[]{"a", "xa"},
+                    new Object[]{"abc", null},
+                    new Object[]{null, null}
+                ),
+                0
+            )
+        )
+        .run();
+  }
+
+  @Test
   public void testRightJoinWithFilterOnLookupWithMoreEntriesThanSubqueryLimit()
   {
     // MSQ refuses to do RIGHT join with broadcast.

@@ -339,6 +339,23 @@ public class CalcitePollingLookupJoinTest extends BaseCalciteQueryTest
 
   @ParameterizedTest
   @EnumSource
+  public void testFilterComparesValueWithLeftColumn(final PlannerStrategy plannerStrategy)
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.PLANNER_STRATEGY, plannerStrategy))
+        .sql(
+            """
+                SELECT t.dim1, l.v
+                FROM foo t
+                JOIN lookup.polling l ON t.dim2 = l.k
+                WHERE l.v = 'xa' || t.dim1"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{"", "xa"}))
+        .run();
+  }
+
+  @ParameterizedTest
+  @EnumSource
   public void testFilterComparesExpressionWithLeftColumn(final PlannerStrategy plannerStrategy)
   {
     testBuilder()
