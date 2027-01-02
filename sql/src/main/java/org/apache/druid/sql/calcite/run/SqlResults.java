@@ -20,6 +20,7 @@
 package org.apache.druid.sql.calcite.run;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -81,8 +82,13 @@ public class SqlResults
                   .map(v -> (String) coerce(jsonMapper, context, v, sqlTypeName, fieldName))
                   .collect(Collectors.toList());
 
-          // Must stringify since the caller is expecting CHAR_TYPES.
-          coercedValue = coerceUsingObjectMapper(jsonMapper, valueStrings, sqlTypeName, fieldName);
+          if (context.isTypedResults()) {
+            // Typed result formats store multi-value strings as lists.
+            coercedValue = valueStrings;
+          } else {
+            // Must stringify since the caller is expecting CHAR_TYPES.
+            coercedValue = coerceUsingObjectMapper(jsonMapper, valueStrings, sqlTypeName, fieldName);
+          }
         } else {
           throw cannotCoerce(value, sqlTypeName, fieldName);
         }
@@ -92,7 +98,13 @@ public class SqlResults
     } else if (sqlTypeName == SqlTypeName.DATE) {
       return Calcites.jodaToCalciteDate(coerceDateTime(value, sqlTypeName, fieldName), context.getTimeZone());
     } else if (sqlTypeName == SqlTypeName.TIMESTAMP) {
-      return Calcites.jodaToCalciteTimestamp(coerceDateTime(value, sqlTypeName, fieldName), context.getTimeZone());
+      final DateTime dateTime = coerceDateTime(value, sqlTypeName, fieldName);
+      // Calcite timestamps have no offset, so they cannot tell apart the two passes of an hour that repeats when
+      // daylight saving time ends.
+      // Typed result formats keep the original instant.
+      return context.isTypedResults()
+             ? dateTime.getMillis()
+             : Calcites.jodaToCalciteTimestamp(dateTime, context.getTimeZone());
     } else if (sqlTypeName == SqlTypeName.BOOLEAN) {
       if (value instanceof Boolean) {
         coercedValue = value;
@@ -133,7 +145,12 @@ public class SqlResults
         throw cannotCoerce(value, sqlTypeName, fieldName);
       }
     } else if (sqlTypeName == SqlTypeName.OTHER) {
-      coercedValue = coerceUsingObjectMapper(jsonMapper, value, sqlTypeName, fieldName);
+      if (context.isTypedResults()) {
+        // Typed result formats store complex values with their own serde.
+        coercedValue = value;
+      } else {
+        coercedValue = coerceUsingObjectMapper(jsonMapper, value, sqlTypeName, fieldName);
+      }
     } else if (sqlTypeName == SqlTypeName.ARRAY) {
       if (context.isStringifyArrays()) {
         if (value instanceof String) {
@@ -266,22 +283,37 @@ public class SqlResults
   {
     private final DateTimeZone timeZone;
     private final boolean stringifyArrays;
+    private final boolean typedResults;
 
+    public Context(final DateTimeZone timeZone, final boolean stringifyArrays)
+    {
+      this(timeZone, stringifyArrays, false);
+    }
+
+    /**
+     * @param typedResults whether results go to a typed result format, such as
+     *                     {@link org.apache.druid.sql.http.ResultFormat#FRAMES}.
+     *                     If true, complex values and multi-value strings are not converted to JSON text, arrays are
+     *                     not stringified, and timestamps are UTC milliseconds rather than Calcite timestamps.
+     */
     @JsonCreator
     public Context(
         @JsonProperty("timeZone") final DateTimeZone timeZone,
-        @JsonProperty("stringifyArrays") final boolean stringifyArrays
+        @JsonProperty("stringifyArrays") final boolean stringifyArrays,
+        @JsonProperty("typedResults") final boolean typedResults
     )
     {
       this.timeZone = timeZone;
-      this.stringifyArrays = stringifyArrays;
+      this.stringifyArrays = stringifyArrays && !typedResults;
+      this.typedResults = typedResults;
     }
 
     public static Context fromPlannerContext(final PlannerContext plannerContext)
     {
       return new Context(
           plannerContext.getTimeZone(),
-          plannerContext.isStringifyArrays()
+          plannerContext.isStringifyArrays(),
+          plannerContext.isTypedResults()
       );
     }
 
@@ -297,6 +329,13 @@ public class SqlResults
       return stringifyArrays;
     }
 
+    @JsonProperty
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    public boolean isTypedResults()
+    {
+      return typedResults;
+    }
+
     @Override
     public boolean equals(Object o)
     {
@@ -308,13 +347,14 @@ public class SqlResults
       }
       Context context = (Context) o;
       return stringifyArrays == context.stringifyArrays
+             && typedResults == context.typedResults
              && Objects.equals(timeZone, context.timeZone);
     }
 
     @Override
     public int hashCode()
     {
-      return Objects.hash(timeZone, stringifyArrays);
+      return Objects.hash(timeZone, stringifyArrays, typedResults);
     }
 
     @Override
@@ -323,6 +363,7 @@ public class SqlResults
       return "Context{" +
              "timeZone=" + timeZone +
              ", stringifyArrays=" + stringifyArrays +
+             ", typedResults=" + typedResults +
              '}';
     }
   }

@@ -29,6 +29,7 @@ import com.google.common.util.concurrent.MoreExecutors;
 import org.apache.druid.indexer.TaskState;
 import org.apache.druid.indexer.report.TaskReport;
 import org.apache.druid.indexing.common.TaskLockType;
+import org.apache.druid.jackson.DefaultObjectMapper;
 import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.IAE;
 import org.apache.druid.java.util.common.ISE;
@@ -89,6 +90,7 @@ import org.apache.druid.sql.calcite.util.QueryFrameworkUtils;
 import org.apache.druid.sql.calcite.view.NoopViewManager;
 import org.apache.druid.sql.hook.DruidHookDispatcher;
 import org.apache.druid.sql.http.EngineInfo;
+import org.apache.druid.sql.http.FramesTestUtil;
 import org.apache.druid.sql.http.GetQueriesResponse;
 import org.apache.druid.sql.http.ResultFormat;
 import org.apache.druid.sql.http.SqlEngineRegistry;
@@ -539,6 +541,50 @@ public class DartSqlResourceTest extends MSQTestBase
   }
 
   @Test
+  public void test_doPost_framesResultFormat() throws Exception
+  {
+    final MockAsyncContext asyncContext = new MockAsyncContext();
+    final MockHttpServletResponse asyncResponse = new MockHttpServletResponse();
+    asyncContext.response = asyncResponse;
+
+    Mockito.when(httpServletRequest.getAttribute(AuthConfig.DRUID_AUTHENTICATION_RESULT))
+           .thenReturn(makeAuthenticationResult(REGULAR_USER_NAME));
+    Mockito.when(httpServletRequest.startAsync())
+           .thenReturn(asyncContext);
+
+    final SqlQuery sqlQuery = new SqlQuery(
+        "SELECT TIMESTAMP '2000-01-01 00:00:00' AS t, ARRAY['a', 'b'] AS arr, 1 + 1 AS n",
+        ResultFormat.FRAMES,
+        false,
+        false,
+        false,
+        QueryContext.ofMap(QueryContextParameters.ENGINE, DartSqlEngine.NAME),
+        Collections.emptyList()
+    );
+
+    Assertions.assertNull(sqlResource.doPost(sqlQuery, httpServletRequest));
+    Assertions.assertEquals(Response.Status.OK.getStatusCode(), asyncResponse.getStatus());
+
+    // Typed results: the timestamp is UTC milliseconds rather than an ISO-8601 string, and the array is not
+    // stringified, as it would be by default in the text formats.
+    final FramesTestUtil.Response response =
+        FramesTestUtil.decode(asyncResponse.baos.toByteArray(), new DefaultObjectMapper());
+    Assertions.assertEquals(
+        ImmutableList.of(
+            ImmutableMap.of("name", "t", "type", "LONG", "sqlType", "TIMESTAMP"),
+            ImmutableMap.of("name", "arr", "type", "ARRAY<STRING>", "sqlType", "ARRAY", "elementSqlType", "CHAR"),
+            ImmutableMap.of("name", "n", "type", "LONG", "sqlType", "INTEGER")
+        ),
+        response.getHeader().get("columns")
+    );
+    Assertions.assertEquals(1, response.getRows().size());
+    final List<Object> row = response.getRows().get(0);
+    Assertions.assertEquals(946684800000L, row.get(0));
+    Assertions.assertArrayEquals(new Object[]{"a", "b"}, (Object[]) row.get(1));
+    Assertions.assertEquals(2L, row.get(2));
+  }
+
+  @Test
   public void test_doPost_informationSchema()
   {
     final MockAsyncContext asyncContext = new MockAsyncContext();
@@ -706,6 +752,42 @@ public class DartSqlResourceTest extends MSQTestBase
         (MSQTaskReport) Iterables.getOnlyElement(Iterables.getOnlyElement(reportMaps)).get(MSQTaskReport.REPORT_KEY);
     final List<Object[]> results = report.getPayload().getResults().getResults();
 
+    Assertions.assertEquals(1, results.size());
+    Assertions.assertArrayEquals(new Object[]{2}, results.get(0));
+  }
+
+  @Test
+  public void test_doPost_framesResultFormat_fullReport() throws Exception
+  {
+    final MockAsyncContext asyncContext = new MockAsyncContext();
+    final MockHttpServletResponse asyncResponse = new MockHttpServletResponse();
+    asyncContext.response = asyncResponse;
+
+    Mockito.when(httpServletRequest.getAttribute(AuthConfig.DRUID_AUTHENTICATION_RESULT))
+           .thenReturn(makeAuthenticationResult(REGULAR_USER_NAME));
+    Mockito.when(httpServletRequest.startAsync())
+           .thenReturn(asyncContext);
+
+    final SqlQuery sqlQuery = new SqlQuery(
+        "SELECT 1 + 1",
+        ResultFormat.FRAMES,
+        false,
+        false,
+        false,
+        QueryContext.ofMap(QueryContextParameters.FULL_REPORT, true, QueryContextParameters.ENGINE, DartSqlEngine.NAME),
+        Collections.emptyList()
+    );
+
+    Assertions.assertNull(sqlResource.doPost(sqlQuery, httpServletRequest));
+    Assertions.assertEquals(Response.Status.OK.getStatusCode(), asyncResponse.getStatus());
+
+    // The column is VARCHAR, so the report is JSON text.
+    final FramesTestUtil.Response response =
+        FramesTestUtil.decode(asyncResponse.baos.toByteArray(), new DefaultObjectMapper());
+    final String reportJson = (String) Iterables.getOnlyElement(Iterables.getOnlyElement(response.getRows()));
+    final MSQTaskReport report = (MSQTaskReport) objectMapper.readValue(reportJson, TaskReport.ReportMap.class)
+                                                             .get(MSQTaskReport.REPORT_KEY);
+    final List<Object[]> results = report.getPayload().getResults().getResults();
     Assertions.assertEquals(1, results.size());
     Assertions.assertArrayEquals(new Object[]{2}, results.get(0));
   }

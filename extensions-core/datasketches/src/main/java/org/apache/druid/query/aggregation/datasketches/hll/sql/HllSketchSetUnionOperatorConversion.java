@@ -27,10 +27,9 @@ import org.apache.calcite.sql.SqlFunctionCategory;
 import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.SqlOperator;
 import org.apache.calcite.sql.type.OperandTypes;
-import org.apache.calcite.sql.type.ReturnTypes;
 import org.apache.calcite.sql.type.SqlOperandCountRanges;
-import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.druid.query.aggregation.PostAggregator;
+import org.apache.druid.query.aggregation.datasketches.hll.HllSketchModule;
 import org.apache.druid.query.aggregation.datasketches.hll.HllSketchUnionPostAggregator;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.sql.calcite.expression.DruidExpression;
@@ -49,9 +48,7 @@ public class HllSketchSetUnionOperatorConversion implements SqlOperatorConversio
   private static final SqlFunction SQL_FUNCTION = new SqlFunction(
       "HLL_SKETCH_UNION",
       SqlKind.OTHER_FUNCTION,
-      ReturnTypes.explicit(
-          factory -> Calcites.createSqlType(factory, SqlTypeName.OTHER)
-      ),
+      Calcites.complexReturnTypeWithNullability(HllSketchModule.TYPE, false),
       null,
       OperandTypes.variadic(SqlOperandCountRanges.from(2)),
       SqlFunctionCategory.USER_DEFINED_FUNCTION

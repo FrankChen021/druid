@@ -20,6 +20,7 @@
 package org.apache.druid.sql.http;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.common.collect.ImmutableMap;
 import org.apache.druid.common.exception.SanitizableException;
 import org.apache.druid.java.util.common.logger.Logger;
 import org.apache.druid.server.DruidNode;
@@ -34,6 +35,7 @@ import org.apache.druid.sql.SqlRowTransformer;
 
 import javax.annotation.Nullable;
 import javax.servlet.http.HttpServletRequest;
+import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response;
 import java.io.IOException;
@@ -69,8 +71,9 @@ class SqlResourceQueryResultPusher extends QueryResultPusher
         selfNode,
         SqlResource.QUERY_METRIC_COUNTER,
         stmt.sqlQueryId(),
+        MediaType.valueOf(sqlQuery.getResultFormat().contentType()),
         MediaType.APPLICATION_JSON_TYPE,
-        headers,
+        makeHeaders(sqlQuery.getResultFormat(), headers),
         sqlQuery.getContext()
     );
     this.serverConfig = serverConfig;
@@ -78,6 +81,22 @@ class SqlResourceQueryResultPusher extends QueryResultPusher
     this.sqlQueryId = stmt.sqlQueryId();
     this.stmt = stmt;
     this.sqlQuery = sqlQuery;
+  }
+
+  /**
+   * Adds {@code Content-Encoding: identity} for formats that are already compressed.
+   * Jetty does not compress responses that have a content encoding, whatever the client accepts.
+   * The Router copies the header to its own response, so it does not compress the response either.
+   */
+  private static Map<String, String> makeHeaders(final ResultFormat resultFormat, final Map<String, String> headers)
+  {
+    if (!resultFormat.isCompressed()) {
+      return headers;
+    }
+    return ImmutableMap.<String, String>builder()
+                       .putAll(headers)
+                       .put(HttpHeaders.CONTENT_ENCODING, "identity")
+                       .build();
   }
 
   @Override
@@ -92,6 +111,9 @@ class SqlResourceQueryResultPusher extends QueryResultPusher
       @Nullable
       public Response.ResponseBuilder start()
       {
+        if (sqlQuery.getResultFormat().isTyped()) {
+          stmt.setTypedResults(true);
+        }
         thePlan = stmt.plan();
         queryResponse = thePlan.run();
         return null;
@@ -107,8 +129,10 @@ class SqlResourceQueryResultPusher extends QueryResultPusher
       @Override
       public Writer makeWriter(OutputStream out) throws IOException
       {
-        ResultFormat.Writer writer = sqlQuery.getResultFormat().createFormatter(out, jsonMapper);
+        final ResultFormat resultFormat = sqlQuery.getResultFormat();
+        final ResultFormat.Writer writer = resultFormat.createFormatter(out, jsonMapper, sqlQuery);
         final SqlRowTransformer rowTransformer = thePlan.createRowTransformer();
+        final boolean typed = resultFormat.isTyped();
 
         return new Writer()
         {
@@ -118,7 +142,7 @@ class SqlResourceQueryResultPusher extends QueryResultPusher
           {
             writer.writeResponseStart();
 
-            if (sqlQuery.includeHeader()) {
+            if (sqlQuery.includeHeader() || typed) {
               writer.writeHeader(
                   rowTransformer.getRowType(),
                   sqlQuery.includeTypesHeader(),
@@ -134,16 +158,29 @@ class SqlResourceQueryResultPusher extends QueryResultPusher
 
             writer.writeRowStart();
             for (int i = 0; i < rowTransformer.getFieldList().size(); i++) {
-              final Object value = rowTransformer.transform(row, i);
+              final Object value = typed ? rowTransformer.transformTyped(row, i) : rowTransformer.transform(row, i);
               writer.writeRowField(rowTransformer.getFieldList().get(i), value);
             }
             writer.writeRowEnd();
           }
 
           @Override
+          public boolean canWriteException()
+          {
+            // Rows of SQL results are arrays with a value for each column.
+            return false;
+          }
+
+          @Override
           public void writeResponseEnd() throws IOException
           {
             writer.writeResponseEnd();
+          }
+
+          @Override
+          public boolean isResponseStarted()
+          {
+            return writer.isResponseStarted();
           }
 
           @Override

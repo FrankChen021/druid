@@ -212,6 +212,29 @@ public class SqlMSQStatementResourcePostTest extends MSQTestBase
     );
   }
 
+  @Test
+  public void testFramesResultFormatReturnsBadRequest()
+  {
+    // Statement results are converted to text before they reach the writer, so the typed "frames" format is
+    // available only through the SQL API.
+    SqlStatementResourceTest.assertExceptionMessage(
+        resource.doPost(
+            new SqlQuery(
+                "select * from foo",
+                ResultFormat.FRAMES,
+                false,
+                false,
+                false,
+                QueryContext.ofMap(QueryContextParameters.EXECUTION_MODE, ExecutionMode.ASYNC),
+                null
+            ),
+            SqlStatementResourceTest.makeOkRequest()
+        ),
+        "resultFormat[frames] is not supported by the SQL statements API. Use the SQL API at /druid/v2/sql instead.",
+        Response.Status.BAD_REQUEST
+    );
+  }
+
   private static SqlQuery asyncQuery(final String sql)
   {
     return new SqlQuery(
@@ -660,6 +683,25 @@ public class SqlMSQStatementResourcePostTest extends MSQTestBase
     );
 
     for (ResultFormat resultFormat : ResultFormat.values()) {
+      if (resultFormat.isTyped()) {
+        // Typed formats, such as frames, are available only through the SQL API.
+        SqlStatementResourceTest.assertExceptionMessage(
+            resource.doGetResults(
+                sqlStatementResult.getQueryId(),
+                null,
+                resultFormat.name(),
+                null,
+                SqlStatementResourceTest.makeOkRequest()
+            ),
+            StringUtils.format(
+                "resultFormat[%s] is not supported by the SQL statements API. Use the SQL API at /druid/v2/sql instead.",
+                resultFormat
+            ),
+            Response.Status.BAD_REQUEST
+        );
+        continue;
+      }
+
       Assertions.assertArrayEquals(
           createExpectedResultsInFormat(resultFormat, expectedRows, columnNameAndTypes, objectMapper),
           responseToByteArray(

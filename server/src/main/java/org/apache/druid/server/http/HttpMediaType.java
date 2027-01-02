@@ -23,5 +23,12 @@ import javax.ws.rs.core.MediaType;
 
 public class HttpMediaType
 {
+  /**
+   * Results of the SQL API as Druid frames: a version byte, a JSON header, and a frame file.
+   */
+  public static final String DRUID_FRAMES = "application/vnd.apache.druid.frames";
+
+  public static final String TEXT_CSV = "text/csv";
+  public static final String TEXT_CSV_UTF8 = TEXT_CSV + "; charset=UTF-8";
   public static final String TEXT_PLAIN_UTF8 = MediaType.TEXT_PLAIN + "; charset=UTF-8";
 }
