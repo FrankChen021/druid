@@ -63,6 +63,11 @@ public class KafkaTopicPartition
    */
   private final boolean multiTopicPartition;
 
+  /**
+   * Stored because several maps are read with the partition of each record.
+   */
+  private final int hashCode;
+
   public KafkaTopicPartition(boolean multiTopicPartition, @Nullable String topic, int partition)
   {
     this.partition = partition;
@@ -75,6 +80,7 @@ public class KafkaTopicPartition
     } else {
       this.topic = null;
     }
+    this.hashCode = Objects.hash(partition, multiTopicPartition, this.topic);
   }
 
   public int partition()
@@ -120,7 +126,7 @@ public class KafkaTopicPartition
   @Override
   public int hashCode()
   {
-    return Objects.hash(partition, multiTopicPartition, topic);
+    return hashCode;
   }
 
   @Override

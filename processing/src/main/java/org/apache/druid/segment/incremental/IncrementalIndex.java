@@ -83,6 +83,7 @@ import org.apache.druid.segment.serde.ComplexMetricExtractor;
 import org.apache.druid.segment.serde.ComplexMetricSerde;
 import org.apache.druid.segment.serde.ComplexMetrics;
 import org.apache.druid.segment.transform.TransformedInputRow;
+import org.apache.druid.utils.CollectionUtils;
 import org.joda.time.DateTime;
 import org.joda.time.Interval;
 
@@ -550,14 +551,20 @@ public abstract class IncrementalIndex implements IncrementalIndexRowSelector, C
 
       // first, process dimension values present in the row
       dims = new Object[dimensionDescs.size()];
+      // Most rows have their dimensions in the order of the index, so there is no need to look up each of them by name.
+      int expectedIndex = 0;
       for (String dimension : rowDimensions) {
         if (Strings.isNullOrEmpty(dimension) || ColumnHolder.TIME_COLUMN_NAME.equals(dimension)) {
           continue;
         }
         boolean wasNewDim = false;
-        DimensionDesc desc = dimensionDescs.get(dimension);
+        DimensionDesc desc = expectedIndex < knownDimensionCount ? dimensionDescsList.get(expectedIndex) : null;
+        if (desc == null || !desc.getName().equals(dimension)) {
+          desc = dimensionDescs.get(dimension);
+        }
         if (desc != null) {
           final int index = desc.getIndex();
+          expectedIndex = index + 1;
           if (index < knownDimensionCount && !presentDimensions[index]) {
             presentDimensions[index] = true;
             presentDimensionCount++;
@@ -653,7 +660,11 @@ public abstract class IncrementalIndex implements IncrementalIndexRowSelector, C
       @Nullable List<String> aggParseExceptionMessages
   )
   {
-    int numAdded = 0;
+    if (CollectionUtils.isNullOrEmpty(dimParseExceptionMessages)
+        && CollectionUtils.isNullOrEmpty(aggParseExceptionMessages)) {
+      return null;
+    }
+
     StringBuilder stringBuilder = new StringBuilder();
     final List<String> details = new ArrayList<>();
     if (dimParseExceptionMessages != null) {
@@ -661,7 +672,6 @@ public abstract class IncrementalIndex implements IncrementalIndexRowSelector, C
       for (String parseExceptionMessage : dimParseExceptionMessages) {
         stringBuilder.append(parseExceptionMessage);
         stringBuilder.append(",");
-        numAdded++;
       }
     }
     if (aggParseExceptionMessages != null) {
@@ -669,12 +679,7 @@ public abstract class IncrementalIndex implements IncrementalIndexRowSelector, C
       for (String parseExceptionMessage : aggParseExceptionMessages) {
         stringBuilder.append(parseExceptionMessage);
         stringBuilder.append(",");
-        numAdded++;
       }
-    }
-
-    if (numAdded == 0) {
-      return null;
     }
 
     // remove extra "," at the end of the message
