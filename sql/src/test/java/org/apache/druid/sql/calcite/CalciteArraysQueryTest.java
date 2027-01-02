@@ -4001,18 +4001,19 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported({Modes.UNNEST_RESULT_MISMATCH, Modes.DD_UNNEST_RESULT_MISMATCH})
   @Test
   public void testUnnest()
   {
     testQuery(
-        "SELECT d3 FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)",
+        """
+            SELECT d3
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
                   .dataSource(UnnestDataSource.create(
                       new TableDataSource(CalciteTests.DATASOURCE3),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       null
                   ))
                   .intervals(querySegmentSpec(Filtration.eternity()))
@@ -4383,16 +4384,21 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported({Modes.UNNEST_RESULT_MISMATCH, Modes.DD_UNNEST_RESULT_MISMATCH})
   @Test
   public void testUnnestTwice()
   {
     testQuery(
-        "SELECT dim1, MV_TO_ARRAY(dim3), STRING_TO_ARRAY(dim1, U&'\\005C.') AS dim1_split, dim1_split_unnest, dim3_unnest\n"
-        + "FROM\n"
-        + "  druid.numfoo,\n"
-        + "  UNNEST(STRING_TO_ARRAY(dim1, U&'\\005C.')) as t2 (dim1_split_unnest),\n"
-        + "  UNNEST(MV_TO_ARRAY(dim3)) as t3 (dim3_unnest)",
+        """
+            SELECT
+              dim1,
+              MV_TO_ARRAY(dim3),
+              STRING_TO_ARRAY(dim1, U&'\\005C.') AS dim1_split,
+              dim1_split_unnest,
+              dim3_unnest
+            FROM
+              druid.numfoo,
+              UNNEST(STRING_TO_ARRAY(dim1, U&'\\005C.')) as t2 (dim1_split_unnest),
+              UNNEST(MV_TO_ARRAY(dim3)) as t3 (dim3_unnest)""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
@@ -4407,7 +4413,7 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                               ),
                               null
                           ),
-                          nestedExpressionVirtualColumn("_j0.unnest", "\"dim3\"", ColumnType.STRING),
+                          expressionVirtualColumn("_j0.unnest", "\"dim3\"", ColumnType.STRING),
                           null
                       )
                   )
@@ -4531,12 +4537,18 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestTwiceWithFiltersAndExpressions()
   {
     testQuery(
-        "SELECT dim1, MV_TO_ARRAY(dim3), STRING_TO_ARRAY(dim1, U&'\\005C.') AS dim1_split, dim1_split_unnest, dim3_unnest || 'xx'\n"
-        + "FROM\n"
-        + "  druid.numfoo,\n"
-        + "  UNNEST(STRING_TO_ARRAY(dim1, U&'\\005C.')) as t2 (dim1_split_unnest),\n"
-        + "  UNNEST(MV_TO_ARRAY(dim3)) as t3 (dim3_unnest)"
-        + "WHERE dim1_split_unnest IN ('1', '2') AND dim3_unnest LIKE '_'",
+        """
+            SELECT
+              dim1,
+              MV_TO_ARRAY(dim3),
+              STRING_TO_ARRAY(dim1, U&'\\005C.') AS dim1_split,
+              dim1_split_unnest,
+              dim3_unnest || 'xx'
+            FROM
+              druid.numfoo,
+              UNNEST(STRING_TO_ARRAY(dim1, U&'\\005C.')) as t2 (dim1_split_unnest),
+              UNNEST(MV_TO_ARRAY(dim3)) as t3 (dim3_unnest)
+            WHERE dim1_split_unnest IN ('1', '2') AND dim3_unnest LIKE '_'""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
@@ -4551,7 +4563,7 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                               ),
                               in("j0.unnest", ImmutableList.of("1", "2"))
                           ),
-                          nestedExpressionVirtualColumn("_j0.unnest", "\"dim3\"", ColumnType.STRING),
+                          expressionVirtualColumn("_j0.unnest", "\"dim3\"", ColumnType.STRING),
                           new LikeDimFilter("_j0.unnest", "_", null, null)
                       )
                   )
@@ -4670,12 +4682,17 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   @Test
   public void testUnnestThriceWithFiltersOnDimAndUnnestCol()
   {
-    String sql = "    SELECT dimZipf, dim3_unnest1, dim3_unnest2, dim3_unnest3 FROM \n"
-                 + "      ( SELECT * FROM \n"
-                 + "           ( SELECT * FROM lotsocolumns, UNNEST(MV_TO_ARRAY(dimMultivalEnumerated)) as ut(dim3_unnest1) )"
-                 + "           ,UNNEST(MV_TO_ARRAY(dimMultivalEnumerated)) as ut(dim3_unnest2) \n"
-                 + "      ), UNNEST(MV_TO_ARRAY(dimMultivalEnumerated)) as ut(dim3_unnest3) "
-                 + " WHERE dimZipf=27 AND dim3_unnest1='Baz'";
+    final String sql =
+        """
+            SELECT dimZipf, dim3_unnest1, dim3_unnest2, dim3_unnest3
+            FROM (
+              SELECT *
+              FROM (
+                SELECT *
+                FROM lotsocolumns, UNNEST(MV_TO_ARRAY(dimMultivalEnumerated)) as ut(dim3_unnest1)
+              ), UNNEST(MV_TO_ARRAY(dimMultivalEnumerated)) as ut(dim3_unnest2)
+            ), UNNEST(MV_TO_ARRAY(dimMultivalEnumerated)) as ut(dim3_unnest3)
+            WHERE dimZipf=27 AND dim3_unnest1='Baz'""";
     List<Query<?>> expectedQuerySc = ImmutableList.of(
         Druids.newScanQueryBuilder()
               .dataSource(
@@ -4684,7 +4701,7 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                           FilteredDataSource.create(
                               UnnestDataSource.create(
                                   new TableDataSource(CalciteTests.DATASOURCE5),
-                                  nestedExpressionVirtualColumn("j0.unnest", "\"dimMultivalEnumerated\"", ColumnType.STRING),
+                                  expressionVirtualColumn("j0.unnest", "\"dimMultivalEnumerated\"", ColumnType.STRING),
                                   null
                               ),
                               and(
@@ -4692,9 +4709,9 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                                   equality("j0.unnest", "Baz", ColumnType.STRING)
                               )
                           ),
-                          nestedExpressionVirtualColumn("_j0.unnest", "\"dimMultivalEnumerated\"", ColumnType.STRING), null
+                          expressionVirtualColumn("_j0.unnest", "\"dimMultivalEnumerated\"", ColumnType.STRING), null
                       ),
-                      nestedExpressionVirtualColumn("__j0.unnest", "\"dimMultivalEnumerated\"", ColumnType.STRING),
+                      expressionVirtualColumn("__j0.unnest", "\"dimMultivalEnumerated\"", ColumnType.STRING),
                       null
                   )
               )
@@ -4888,12 +4905,17 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   @Test
   public void testUnnestThriceWithFiltersOnDimAndUnnestColumnsORCombinations()
   {
-    String sql = "    SELECT dimZipf, dim3_unnest1, dim3_unnest2, dim3_unnest3 FROM \n"
-                 + "      ( SELECT * FROM \n"
-                 + "           ( SELECT * FROM lotsocolumns, UNNEST(MV_TO_ARRAY(dimMultivalEnumerated)) as ut(dim3_unnest1) )"
-                 + "           ,UNNEST(MV_TO_ARRAY(dimMultivalEnumerated)) as ut(dim3_unnest2) \n"
-                 + "      ), UNNEST(MV_TO_ARRAY(dimMultivalEnumerated)) as ut(dim3_unnest3) "
-                 + " WHERE dimZipf=27 AND (dim3_unnest1='Baz' OR dim3_unnest2='Hello') AND dim3_unnest3='World'";
+    final String sql =
+        """
+            SELECT dimZipf, dim3_unnest1, dim3_unnest2, dim3_unnest3
+            FROM (
+              SELECT *
+              FROM (
+                SELECT *
+                FROM lotsocolumns, UNNEST(MV_TO_ARRAY(dimMultivalEnumerated)) as ut(dim3_unnest1)
+              ), UNNEST(MV_TO_ARRAY(dimMultivalEnumerated)) as ut(dim3_unnest2)
+            ), UNNEST(MV_TO_ARRAY(dimMultivalEnumerated)) as ut(dim3_unnest3)
+            WHERE dimZipf=27 AND (dim3_unnest1='Baz' OR dim3_unnest2='Hello') AND dim3_unnest3='World'""";
     List<Query<?>> expectedQuerySqlCom = ImmutableList.of(
         Druids.newScanQueryBuilder()
               .dataSource(
@@ -4903,12 +4925,12 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                               FilteredDataSource.create(
                                   UnnestDataSource.create(
                                       new TableDataSource(CalciteTests.DATASOURCE5),
-                                      nestedExpressionVirtualColumn("j0.unnest", "\"dimMultivalEnumerated\"", ColumnType.STRING),
+                                      expressionVirtualColumn("j0.unnest", "\"dimMultivalEnumerated\"", ColumnType.STRING),
                                       null
                                   ),
                                   equality("dimZipf", "27", ColumnType.LONG)
                               ),
-                              nestedExpressionVirtualColumn("_j0.unnest", "\"dimMultivalEnumerated\"", ColumnType.STRING),
+                              expressionVirtualColumn("_j0.unnest", "\"dimMultivalEnumerated\"", ColumnType.STRING),
                               null
                           ),
                           or(
@@ -4916,7 +4938,7 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                               equality("_j0.unnest", "Hello", ColumnType.STRING)
                           ) // (j0.unnest = Baz || _j0.unnest = Hello)
                       ),
-                      nestedExpressionVirtualColumn("__j0.unnest", "\"dimMultivalEnumerated\"", ColumnType.STRING),
+                      expressionVirtualColumn("__j0.unnest", "\"dimMultivalEnumerated\"", ColumnType.STRING),
                       equality("__j0.unnest", "World", ColumnType.STRING)
                   )
               )
@@ -5018,19 +5040,21 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported({Modes.UNNEST_RESULT_MISMATCH, Modes.DD_UNNEST_RESULT_MISMATCH})
   @Test
   public void testUnnestWithGroupBy()
   {
     cannotVectorize();
     testQuery(
-        "SELECT d3 FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3) GROUP BY d3 ",
+        """
+            SELECT d3
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)
+            GROUP BY d3""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             GroupByQuery.builder()
                         .setDataSource(UnnestDataSource.create(
                             new TableDataSource(CalciteTests.DATASOURCE3),
-                            nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                            expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                             null
                         ))
                         .setInterval(querySegmentSpec(Filtration.eternity()))
@@ -5081,19 +5105,22 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported({Modes.UNNEST_RESULT_MISMATCH, Modes.DD_UNNEST_RESULT_MISMATCH})
   @Test
   public void testUnnestWithGroupByOrderBy()
   {
     cannotVectorize();
     testQuery(
-        "SELECT d3, COUNT(*) FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) AS unnested(d3) GROUP BY d3 ORDER BY d3 DESC ",
+        """
+            SELECT d3, COUNT(*)
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) AS unnested(d3)
+            GROUP BY d3
+            ORDER BY d3 DESC""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             GroupByQuery.builder()
                         .setDataSource(UnnestDataSource.create(
                             new TableDataSource(CalciteTests.DATASOURCE3),
-                            nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                            expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                             null
                         ))
                         .setInterval(querySegmentSpec(Filtration.eternity()))
@@ -5125,20 +5152,24 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported({Modes.UNNEST_RESULT_MISMATCH, Modes.DD_UNNEST_RESULT_MISMATCH})
   @Test
   public void testUnnestWithGroupByOrderByWithLimit()
   {
     final Map<String, Object> context =
         QueryContexts.override(QUERY_CONTEXT_UNNEST, QueryContextParameters.USE_LEXICOGRAPHIC_TOP_N, true);
     testQuery(
-        "SELECT d3, COUNT(*) FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) AS unnested(d3) GROUP BY d3 ORDER BY d3 ASC LIMIT 4 ",
+        """
+            SELECT d3, COUNT(*)
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) AS unnested(d3)
+            GROUP BY d3
+            ORDER BY d3 ASC
+            LIMIT 4""",
         context,
         ImmutableList.of(
             new TopNQueryBuilder()
                 .dataSource(UnnestDataSource.create(
                     new TableDataSource(CalciteTests.DATASOURCE3),
-                    nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                    expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                     null
                 ))
                 .intervals(querySegmentSpec(Filtration.eternity()))
@@ -5163,13 +5194,17 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   {
     cannotVectorize();
     testQuery(
-        "SELECT d3, COUNT(*) FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) AS unnested(d3) GROUP BY d3 HAVING COUNT(*) = 1",
+        """
+            SELECT d3, COUNT(*)
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) AS unnested(d3)
+            GROUP BY d3
+            HAVING COUNT(*) = 1""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             GroupByQuery.builder()
                         .setDataSource(UnnestDataSource.create(
                             new TableDataSource(CalciteTests.DATASOURCE3),
-                            nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                            expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                             null
                         ))
                         .setInterval(querySegmentSpec(Filtration.eternity()))
@@ -5194,13 +5229,16 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestWithLimit()
   {
     testQuery(
-        "SELECT d3 FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3) LIMIT 3",
+        """
+            SELECT d3
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)
+            LIMIT 3""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
                   .dataSource(UnnestDataSource.create(
                       new TableDataSource(CalciteTests.DATASOURCE3),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       null
                   ))
                   .intervals(querySegmentSpec(Filtration.eternity()))
@@ -5219,18 +5257,25 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported({Modes.UNNEST_RESULT_MISMATCH, Modes.DD_UNNEST_RESULT_MISMATCH})
   @Test
   public void testUnnestFirstQueryOnSelect()
   {
     testQuery(
-        "SELECT d3 FROM (select dim1, dim2, dim3 from druid.numfoo), UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)",
+        """
+            SELECT d3
+            FROM (
+              select
+                dim1,
+                dim2,
+                dim3
+              from druid.numfoo
+            ), UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
                   .dataSource(UnnestDataSource.create(
                       new TableDataSource(CalciteTests.DATASOURCE3),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       null
                   ))
                   .intervals(querySegmentSpec(Filtration.eternity()))
@@ -5257,12 +5302,15 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestVirtualWithColumns1()
   {
     testQuery(
-        "SELECT strings, m1 FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (strings) where (strings='a' and (m1<=10 or strings='b'))",
+        """
+            SELECT strings, m1
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (strings)
+            where (strings='a' and (m1<=10 or strings='b'))""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(Druids.newScanQueryBuilder()
                                .dataSource(UnnestDataSource.create(
                                    new TableDataSource(CalciteTests.DATASOURCE3),
-                                   nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                                   expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                                    equality("j0.unnest", "a", ColumnType.STRING)
                                ))
                                .intervals(querySegmentSpec(Filtration.eternity()))
@@ -5283,12 +5331,15 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestVirtualWithColumns2()
   {
     testQuery(
-        "SELECT strings, m1 FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (strings) where (strings='a' or (m1=2 and strings='b'))",
+        """
+            SELECT strings, m1
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (strings)
+            where (strings='a' or (m1=2 and strings='b'))""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(Druids.newScanQueryBuilder()
                                .dataSource(UnnestDataSource.create(
                                    new TableDataSource(CalciteTests.DATASOURCE3),
-                                   nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                                   expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                                    null
                                ))
                                .intervals(querySegmentSpec(Filtration.eternity()))
@@ -5359,7 +5410,13 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestWithFilters()
   {
     testQuery(
-        "SELECT d3 FROM (select * from druid.numfoo where dim2='a'), UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)",
+        """
+            SELECT d3
+            FROM (
+              select *
+              from druid.numfoo
+              where dim2='a'
+            ), UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
@@ -5368,7 +5425,7 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                           new TableDataSource(CalciteTests.DATASOURCE3),
                           equality("dim2", "a", ColumnType.STRING)
                       ),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       null
                   ))
                   .intervals(querySegmentSpec(Filtration.eternity()))
@@ -5391,7 +5448,13 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestWithFiltersWithExpressionInInnerQuery()
   {
     testQuery(
-        "SELECT t,d3 FROM (select FLOOR(__time to hour) t, dim3 from druid.numfoo where dim2='a'), UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)",
+        """
+            SELECT t,d3
+            FROM (
+              select FLOOR(__time to hour) t, dim3
+              from druid.numfoo
+              where dim2='a'
+            ), UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
@@ -5400,7 +5463,7 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                           new TableDataSource(CalciteTests.DATASOURCE3),
                           equality("dim2", "a", ColumnType.STRING)
                       ),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       null
                   ))
                   .intervals(querySegmentSpec(Filtration.eternity()))
@@ -5428,7 +5491,13 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestWithInFiltersWithExpressionInInnerQuery()
   {
     testQuery(
-        "SELECT t,d3 FROM (select FLOOR(__time to hour) t, dim3 from druid.numfoo where dim2 IN ('a','b')), UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)",
+        """
+            SELECT t,d3
+            FROM (
+              select FLOOR(__time to hour) t, dim3
+              from druid.numfoo
+              where dim2 IN ('a','b')
+            ), UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
@@ -5437,7 +5506,7 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                           new TableDataSource(CalciteTests.DATASOURCE3),
                           in("dim2", ImmutableList.of("a", "b"))
                       ),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       null
                   ))
                   .intervals(querySegmentSpec(Filtration.eternity()))
@@ -5458,12 +5527,18 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.UNUSED_VIRTUALCOLUMN)
   @Test
   public void testUnnestWithFiltersInnerLimit()
   {
     testQuery(
-        "SELECT d3 FROM (select dim2,dim3 from druid.numfoo where dim2='a' LIMIT 2), UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)",
+        """
+            SELECT d3
+            FROM (
+              select dim2,dim3
+              from druid.numfoo
+              where dim2='a'
+              LIMIT 2
+            ), UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
@@ -5482,7 +5557,7 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                               .context(QUERY_CONTEXT_UNNEST)
                               .build()
                       ),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       null
                   ))
                   .intervals(querySegmentSpec(Filtration.eternity()))
@@ -5504,11 +5579,15 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestWithFiltersInsideAndOutside()
   {
     testQuery(
-        "SELECT d3 FROM\n"
-        + "  (select * from druid.numfoo where dim2='a') as t,\n"
-        + "  UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)\n"
-        + "WHERE t.dim1 <> 'foo'\n"
-        + "AND unnested.d3 <> 'b'",
+        """
+            SELECT d3
+            FROM (
+              select *
+              from druid.numfoo
+              where dim2='a'
+            ) as t, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)
+            WHERE t.dim1 <> 'foo'
+            AND unnested.d3 <> 'b'""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
@@ -5520,7 +5599,7 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                               not(equality("dim1", "foo", ColumnType.STRING))
                           )
                       ),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       not(equality("j0.unnest", "b", ColumnType.STRING))
                   ))
                   .intervals(querySegmentSpec(Filtration.eternity()))
@@ -5541,11 +5620,15 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestWithFiltersInsideAndOutside1()
   {
     testQuery(
-        "SELECT d3 FROM\n"
-        + "  (select * from druid.numfoo where dim2='a'),\n"
-        + "  UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)\n"
-        + "WHERE dim1 <> 'foo'\n"
-        + "AND (unnested.d3 IN ('a', 'c') OR unnested.d3 LIKE '_')",
+        """
+            SELECT d3
+            FROM (
+              select *
+              from druid.numfoo
+              where dim2='a'
+            ), UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)
+            WHERE dim1 <> 'foo'
+            AND (unnested.d3 IN ('a', 'c') OR unnested.d3 LIKE '_')""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
@@ -5557,7 +5640,7 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                               not(equality("dim1", "foo", ColumnType.STRING))
                           )
                       ),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       or(
                           in("j0.unnest", ImmutableList.of("a", "c")),
                           new LikeDimFilter("j0.unnest", "_", null, null)
@@ -5581,12 +5664,12 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestWithFiltersOutside()
   {
     testQuery(
-        "SELECT d3 FROM\n"
-        + "  druid.numfoo t,\n"
-        + "  UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)\n"
-        + "WHERE t.dim2='a'\n"
-        + "AND t.dim1 <> 'foo'\n"
-        + "AND (unnested.d3 IN ('a', 'c') OR unnested.d3 LIKE '_')",
+        """
+            SELECT d3
+            FROM druid.numfoo t, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)
+            WHERE t.dim2='a'
+            AND t.dim1 <> 'foo'
+            AND (unnested.d3 IN ('a', 'c') OR unnested.d3 LIKE '_')""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
@@ -5598,7 +5681,7 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                               not(equality("dim1", "foo", ColumnType.STRING))
                           )
                       ),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       or(
                           in("j0.unnest", ImmutableList.of("a", "c")),
                           new LikeDimFilter("j0.unnest", "_", null, null)
@@ -5618,12 +5701,17 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported({Modes.UNNEST_RESULT_MISMATCH, Modes.DD_UNNEST_RESULT_MISMATCH})
   @Test
   public void testUnnestWithInFilters()
   {
     testQuery(
-        "SELECT d3 FROM (select * from druid.numfoo where dim2 IN ('a','b','ab','abc')), UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)",
+        """
+            SELECT d3
+            FROM (
+              select *
+              from druid.numfoo
+              where dim2 IN ('a','b','ab','abc')
+            ), UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
@@ -5632,7 +5720,7 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                           new TableDataSource(CalciteTests.DATASOURCE3),
                           in("dim2", ImmutableList.of("a", "b", "ab", "abc"))
                       ),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       null
                   ))
                   .intervals(querySegmentSpec(Filtration.eternity()))
@@ -5736,13 +5824,22 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported({Modes.UNNEST_RESULT_MISMATCH, Modes.DD_UNNEST_RESULT_MISMATCH})
   @DecoupledTestConfig(ignoreExpectedQueriesReason = IgnoreQueriesReason.UNNEST_EXTRA_SCANQUERY)
   @Test
   public void testUnnestWithJoinOnTheLeft()
   {
     testQuery(
-        "SELECT d3 from (SELECT * from druid.numfoo JOIN (select dim2 as t from druid.numfoo where dim2 IN ('a','b','ab','abc')) ON dim2=t), UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)",
+        """
+            SELECT d3
+            from (
+              SELECT *
+              from druid.numfoo
+              JOIN (
+                select dim2 as t
+                from druid.numfoo
+                where dim2 IN ('a','b','ab','abc')
+              ) ON dim2=t
+            ), UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
@@ -5766,7 +5863,7 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                           "(\"dim2\" == \"j0.dim2\")",
                           JoinType.INNER
                       ),
-                      nestedExpressionVirtualColumn("_j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("_j0.unnest", "\"dim3\"", ColumnType.STRING),
                       null
                   ))
                   .intervals(querySegmentSpec(Filtration.eternity()))
@@ -5846,18 +5943,19 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported({Modes.UNNEST_RESULT_MISMATCH, Modes.DD_UNNEST_RESULT_MISMATCH})
   @Test
   public void testUnnestWithSQLFunctionOnUnnestedColumn()
   {
     testQuery(
-        "SELECT strlen(d3) FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)",
+        """
+            SELECT strlen(d3)
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
                   .dataSource(UnnestDataSource.create(
                       new TableDataSource(CalciteTests.DATASOURCE3),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       null
                   ))
                   .intervals(querySegmentSpec(Filtration.eternity()))
@@ -5885,7 +5983,10 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestWithINFiltersWithLeftRewrite()
   {
     testQuery(
-        "SELECT d3 FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3) where d3 IN ('a','b') and m1 < 10",
+        """
+            SELECT d3
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)
+            where d3 IN ('a','b') and m1 < 10""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
@@ -5894,7 +5995,7 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                           new TableDataSource(CalciteTests.DATASOURCE3),
                           range("m1", ColumnType.FLOAT, null, 10.0, false, true)
                       ),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       in("j0.unnest", ImmutableSet.of("a", "b"))
                   ))
                   .intervals(querySegmentSpec(Filtration.eternity()))
@@ -5947,13 +6048,16 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestWithInvalidINFiltersOnUnnestedColumn()
   {
     testQuery(
-        "SELECT d3 FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3) where d3 IN ('foo','bar')",
+        """
+            SELECT d3
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)
+            where d3 IN ('foo','bar')""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
                   .dataSource(UnnestDataSource.create(
                       new TableDataSource(CalciteTests.DATASOURCE3),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       in("j0.unnest", ImmutableSet.of("foo", "bar"))
                   ))
                   .intervals(querySegmentSpec(Filtration.eternity()))
@@ -5967,18 +6071,20 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.UNNEST_DIFFERENT_RESULTSET)
   @Test
   public void testUnnestWithNotFiltersOnUnnestedColumn()
   {
     testQuery(
-        "SELECT d3 FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3) where d3!='d' ",
+        """
+            SELECT d3
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)
+            where d3!='d'""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
                   .dataSource(UnnestDataSource.create(
                       new TableDataSource(CalciteTests.DATASOURCE3),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       not(equality("j0.unnest", "d", ColumnType.STRING))
                   ))
                   .intervals(querySegmentSpec(Filtration.eternity()))
@@ -6002,13 +6108,16 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestWithSelectorFiltersOnSelectedColumn()
   {
     testQuery(
-        "SELECT d3 FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3) where d3='b'",
+        """
+            SELECT d3
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)
+            where d3='b'""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
                   .dataSource(UnnestDataSource.create(
                       new TableDataSource(CalciteTests.DATASOURCE3),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       equality("j0.unnest", "b", ColumnType.STRING)
                   ))
                   .intervals(querySegmentSpec(Filtration.eternity()))
@@ -6086,7 +6195,10 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestWithMultipleAndFiltersOnSelectedColumns()
   {
     testQuery(
-        "SELECT d3 FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3) where d3='b' and m1 < 10 and m2 < 10",
+        """
+            SELECT d3
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)
+            where d3='b' and m1 < 10 and m2 < 10""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
@@ -6098,7 +6210,7 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                               range("m2", ColumnType.DOUBLE, null, 10.0, false, true)
                           )
                       ),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       equality("j0.unnest", "b", ColumnType.STRING)
                   ))
                   .intervals(querySegmentSpec(Filtration.eternity()))
@@ -6119,13 +6231,16 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestWithMultipleOrFiltersOnSelectedColumns()
   {
     testQuery(
-        "SELECT d3 FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3) where d3='b' or m1 < 2 ",
+        """
+            SELECT d3
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)
+            where d3='b' or m1 < 2""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
                   .dataSource(UnnestDataSource.create(
                       new TableDataSource(CalciteTests.DATASOURCE3),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       null
                   ))
                   .intervals(querySegmentSpec(Filtration.eternity()))
@@ -6153,13 +6268,16 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestWithMultipleAndFiltersOnSelectedUnnestedColumns()
   {
     testQuery(
-        "SELECT d3 FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3) where d3 IN ('a','b') and d3 < 'e' ",
+        """
+            SELECT d3
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)
+            where d3 IN ('a','b') and d3 < 'e'""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
                   .dataSource(UnnestDataSource.create(
                       new TableDataSource(CalciteTests.DATASOURCE3),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       in("j0.unnest", ImmutableSet.of("a", "b"))
                   ))
                   .intervals(querySegmentSpec(Filtration.eternity()))
@@ -6181,13 +6299,16 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestWithMultipleOrFiltersOnUnnestedColumns()
   {
     testQuery(
-        "SELECT d3 FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3) where d3='b' or d3='d' ",
+        """
+            SELECT d3
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)
+            where d3='b' or d3='d'""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
                   .dataSource(UnnestDataSource.create(
                       new TableDataSource(CalciteTests.DATASOURCE3),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       in("j0.unnest", ImmutableSet.of("b", "d"))
                   ))
                   .intervals(querySegmentSpec(Filtration.eternity()))
@@ -6205,18 +6326,20 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.UNNEST_DIFFERENT_RESULTSET)
   @Test
   public void testUnnestWithMultipleOrFiltersOnVariationsOfUnnestedColumns()
   {
     testQuery(
-        "SELECT d3 FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3) where strlen(d3) < 2 or d3='d' ",
+        """
+            SELECT d3
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)
+            where strlen(d3) < 2 or d3='d'""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
                   .dataSource(UnnestDataSource.create(
                       new TableDataSource(CalciteTests.DATASOURCE3),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       or(
                           expressionFilter("(strlen(\"j0.unnest\") < 2)"),
                           equality("j0.unnest", "d", ColumnType.STRING)
@@ -6244,7 +6367,10 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestWithMultipleOrFiltersOnSelectedNonUnnestedColumns()
   {
     testQuery(
-        "SELECT d3 FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3) where m1 < 2 or m2 < 2 ",
+        """
+            SELECT d3
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)
+            where m1 < 2 or m2 < 2""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
@@ -6256,7 +6382,7 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                               range("m2", ColumnType.DOUBLE, null, 2.0, false, true)
                           )
                       ),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       null
                   ))
                   .intervals(querySegmentSpec(Filtration.eternity()))
@@ -6313,13 +6439,16 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestWithMultipleOrFiltersOnUnnestedColumnsAndOnOriginalColumn()
   {
     testQuery(
-        "SELECT d3 FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3) where d3='b' or dim3='d' ",
+        """
+            SELECT d3
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)
+            where d3='b' or dim3='d'""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
                   .dataSource(UnnestDataSource.create(
                       new TableDataSource(CalciteTests.DATASOURCE3),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       null
                   ))
                   .intervals(querySegmentSpec(Filtration.eternity()))
@@ -6347,13 +6476,16 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestWithMultipleOrFiltersOnUnnestedColumnsAndOnOriginalColumnDiffOrdering()
   {
     testQuery(
-        "SELECT dim3, d3 FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3) where dim3='b' or d3='a' ",
+        """
+            SELECT dim3, d3
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)
+            where dim3='b' or d3='a'""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
                   .dataSource(UnnestDataSource.create(
                       new TableDataSource(CalciteTests.DATASOURCE3),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       null
                   ))
                   .intervals(querySegmentSpec(Filtration.eternity()))
@@ -6378,19 +6510,20 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported({Modes.UNNEST_RESULT_MISMATCH, Modes.DD_UNNEST_RESULT_MISMATCH})
   @Test
   public void testUnnestWithCountOnColumn()
   {
     cannotVectorize();
     testQuery(
-        "SELECT count(*) d3 FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)",
+        """
+            SELECT count(*) d3
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newTimeseriesQueryBuilder()
                   .dataSource(UnnestDataSource.create(
                       new TableDataSource(CalciteTests.DATASOURCE3),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       null
                   ))
                   .intervals(querySegmentSpec(Filtration.eternity()))
@@ -6410,13 +6543,17 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   {
     cannotVectorize();
     testQuery(
-        "SELECT d3, COUNT(*) FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) AS unnested(d3) GROUP BY d3 HAVING d3='b'",
+        """
+            SELECT d3, COUNT(*)
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) AS unnested(d3)
+            GROUP BY d3
+            HAVING d3='b'""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             GroupByQuery.builder()
                         .setDataSource(UnnestDataSource.create(
                             new TableDataSource(CalciteTests.DATASOURCE3),
-                            nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                            expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                             null
                         ))
                         .setInterval(querySegmentSpec(Filtration.eternity()))
@@ -6464,13 +6601,15 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   {
     cannotVectorize();
     testQuery(
-        "select sum(c) col from druid.numfoo, unnest(mv_to_array(dim3)) as u(c)",
+        """
+            select sum(c) col
+            from druid.numfoo, unnest(mv_to_array(dim3)) as u(c)""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newTimeseriesQueryBuilder()
                   .dataSource(UnnestDataSource.create(
                       new TableDataSource(CalciteTests.DATASOURCE3),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       null
                   ))
                   .intervals(querySegmentSpec(Filtration.eternity()))
@@ -6515,13 +6654,18 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   {
     cannotVectorize();
     testQuery(
-        "SELECT d3, COUNT(*) FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) AS unnested(d3) WHERE d3 IN ('a','c') GROUP BY d3 HAVING COUNT(*) = 1",
+        """
+            SELECT d3, COUNT(*)
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) AS unnested(d3)
+            WHERE d3 IN ('a','c')
+            GROUP BY d3
+            HAVING COUNT(*) = 1""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             GroupByQuery.builder()
                         .setDataSource(UnnestDataSource.create(
                             new TableDataSource(CalciteTests.DATASOURCE3),
-                            nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                            expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                             in("j0.unnest", ImmutableSet.of("a", "c"))
                         ))
                         .setInterval(querySegmentSpec(Filtration.eternity()))
@@ -6546,13 +6690,18 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   {
     cannotVectorize();
     testQuery(
-        "SELECT d3, COUNT(*) FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) AS unnested(d3) WHERE d3 IN ('a','c') GROUP BY d3 HAVING d3='a'",
+        """
+            SELECT d3, COUNT(*)
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) AS unnested(d3)
+            WHERE d3 IN ('a','c')
+            GROUP BY d3
+            HAVING d3='a'""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             GroupByQuery.builder()
                         .setDataSource(UnnestDataSource.create(
                             new TableDataSource(CalciteTests.DATASOURCE3),
-                            nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                            expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                             in("j0.unnest", ImmutableSet.of("a", "c"))
                         ))
                         .setInterval(querySegmentSpec(Filtration.eternity()))
@@ -6680,8 +6829,10 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestWithTimeFilterOnly()
   {
     testQuery(
-        "select c from foo, unnest(MV_TO_ARRAY(dim3)) as u(c)"
-        + " where __time >= TIMESTAMP '2000-01-02 00:00:00' and __time <= TIMESTAMP '2000-01-03 00:10:00'",
+        """
+            select c
+            from foo, unnest(MV_TO_ARRAY(dim3)) as u(c)
+            where __time >= TIMESTAMP '2000-01-02 00:00:00' and __time <= TIMESTAMP '2000-01-03 00:10:00'""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
@@ -6690,7 +6841,7 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                           new TableDataSource(CalciteTests.DATASOURCE1),
                           range("__time", ColumnType.LONG, 946771200000L, 946858200000L, false, false)
                       ),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       null
                   ))
                   .intervals(querySegmentSpec(Intervals.of("2000-01-02T00:00:00.000Z/2000-01-03T00:10:00.001Z")))
@@ -6751,8 +6902,10 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestWithTimeFilterAndAnotherFilter()
   {
     testQuery(
-        "select c from foo, unnest(MV_TO_ARRAY(dim3)) as u(c) "
-        + " where m1=2 and __time >= TIMESTAMP '2000-01-02 00:00:00' and __time <= TIMESTAMP '2000-01-03 00:10:00'",
+        """
+            select c
+            from foo, unnest(MV_TO_ARRAY(dim3)) as u(c)
+            where m1=2 and __time >= TIMESTAMP '2000-01-02 00:00:00' and __time <= TIMESTAMP '2000-01-03 00:10:00'""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
@@ -6764,7 +6917,7 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                               range("__time", ColumnType.LONG, 946771200000L, 946858200000L, false, false)
                           )
                       ),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       null
                   ))
                   .intervals(querySegmentSpec(Intervals.of("2000-01-02T00:00:00.000Z/2000-01-03T00:10:00.001Z")))
@@ -6785,8 +6938,10 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestWithTimeFilterOrAnotherFilter()
   {
     testQuery(
-        "select c from foo, unnest(MV_TO_ARRAY(dim3)) as u(c) "
-        + " where m1=2 or __time >= TIMESTAMP '2000-01-02 00:00:00' and __time <= TIMESTAMP '2000-01-03 00:10:00'",
+        """
+            select c
+            from foo, unnest(MV_TO_ARRAY(dim3)) as u(c)
+            where m1=2 or __time >= TIMESTAMP '2000-01-02 00:00:00' and __time <= TIMESTAMP '2000-01-03 00:10:00'""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
@@ -6798,7 +6953,7 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                               range("__time", ColumnType.LONG, 946771200000L, 946858200000L, false, false)
                           )
                       ),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       null
                   ))
                   .intervals(querySegmentSpec(Filtration.eternity()))
@@ -6838,7 +6993,7 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                           expressionVirtualColumn("j0.unnest", "array(\"m1\",\"m2\")", ColumnType.FLOAT_ARRAY),
                           null
                       ),
-                      nestedExpressionVirtualColumn("_j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("_j0.unnest", "\"dim3\"", ColumnType.STRING),
                       null
                   ))
                   .intervals(querySegmentSpec(Intervals.of("2000-01-02T00:00:00.000Z/2000-01-03T00:10:00.001Z")))
@@ -6886,7 +7041,7 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                           expressionVirtualColumn("_j0.unnest", "array(\"dim1\",\"dim2\")", ColumnType.STRING_ARRAY),
                           null
                       ),
-                      nestedExpressionVirtualColumn("__j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("__j0.unnest", "\"dim3\"", ColumnType.STRING),
                       null
                   ))
                   .intervals(querySegmentSpec(Intervals.of("2000-01-02T00:00:00.000Z/2000-01-03T00:10:00.001Z")))
@@ -7267,18 +7422,20 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.UNNEST_SUBSTRING_EMPTY)
   @Test
   public void testUnnestExtractionFn()
   {
     testQuery(
-        "SELECT substring(d3,1) FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3) WHERE substring(d3,1) <> 'b'",
+        """
+            SELECT substring(d3,1)
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)
+            WHERE substring(d3,1) <> 'b'""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
                   .dataSource(UnnestDataSource.create(
                       new TableDataSource(CalciteTests.DATASOURCE3),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       expressionFilter("(substring(\"j0.unnest\", 0, -1) != 'b')")
                   ))
                   .virtualColumns(expressionVirtualColumn("v0", "substring(\"j0.unnest\", 0, -1)", ColumnType.STRING))
@@ -7301,13 +7458,16 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   public void testUnnestExtractionFnNull()
   {
     testQuery(
-        "SELECT substring(d3,1) FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3) WHERE substring(d3,1) is not null",
+        """
+            SELECT substring(d3,1)
+            FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3)
+            WHERE substring(d3,1) is not null""",
         QUERY_CONTEXT_UNNEST,
         ImmutableList.of(
             Druids.newScanQueryBuilder()
                   .dataSource(UnnestDataSource.create(
                       new TableDataSource(CalciteTests.DATASOURCE3),
-                      nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                       expressionFilter("notnull(substring(\"j0.unnest\", 0, -1))")
                   ))
                   .virtualColumns(expressionVirtualColumn("v0", "substring(\"j0.unnest\", 0, -1)", ColumnType.STRING))
@@ -7627,19 +7787,99 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
-  @NotYetSupported({Modes.UNNEST_RESULT_MISMATCH, Modes.DD_UNNEST_RESULT_MISMATCH})
+  @Test
+  public void testUnnestMultiValueColumnProjectedAsArray()
+  {
+    skipVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, u
+                FROM (
+                  SELECT
+                    dim1,
+                    MV_TO_ARRAY(dim3) AS a
+                  FROM foo
+                )
+                CROSS JOIN UNNEST(a) AS t(u)"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", "a"},
+                new Object[]{"", "b"},
+                new Object[]{"10.1", "b"},
+                new Object[]{"10.1", "c"},
+                new Object[]{"2", "d"},
+                new Object[]{"1", ""},
+                new Object[]{"def", null},
+                new Object[]{"abc", null}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testUnnestMultiValueColumnFilteredOnNull()
+  {
+    skipVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, u
+                FROM foo
+                CROSS JOIN UNNEST(MV_TO_ARRAY(dim3)) AS t(u)
+                WHERE u IS NULL"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"def", null},
+                new Object[]{"abc", null}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testUnnestMultiValueColumnAggregatedAsNumber()
+  {
+    skipVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT u
+                FROM foo
+                CROSS JOIN UNNEST(MV_TO_ARRAY(dim3)) AS t(u)
+                GROUP BY u
+                ORDER BY EARLIEST(CAST(u AS BIGINT)), u"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null},
+                new Object[]{""},
+                new Object[]{"a"},
+                new Object[]{"b"},
+                new Object[]{"c"},
+                new Object[]{"d"}
+            )
+        )
+        .run();
+  }
+
   @Test
   public void testMvToArrayUnnest()
   {
     skipVectorize();
     testBuilder()
-        .sql("SELECT label,l_arr,mv_to_array(mv),val from larry,unnest(mv_to_array(mv)) as u(val)")
+        .sql(
+            """
+                SELECT label,l_arr,mv_to_array(mv),val
+                from larry,unnest(mv_to_array(mv)) as u(val)"""
+        )
         .expectedResults(
             ImmutableList.of(
                 new Object[]{"[1]", "[1]", "[\"1\"]", "1"},
                 new Object[]{"[2,3]", "[2,3]", "[\"2\",\"3\"]", "2"},
                 new Object[]{"[2,3]", "[2,3]", "[\"2\",\"3\"]", "3"},
-                // below results will be missing in decoupled mode
                 new Object[]{"[]", "[]", null, null},
                 new Object[]{"[null]", "[null]", null, null},
                 new Object[]{"null", null, null, null}

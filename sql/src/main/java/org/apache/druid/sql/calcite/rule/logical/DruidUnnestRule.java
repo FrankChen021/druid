@@ -23,6 +23,9 @@ import org.apache.calcite.plan.Convention;
 import org.apache.calcite.plan.RelTraitSet;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.convert.ConverterRule;
+import org.apache.calcite.rex.RexNode;
+import org.apache.calcite.sql.type.SqlTypeUtil;
+import org.apache.druid.sql.calcite.rel.DruidCorrelateUnnestRel;
 import org.apache.druid.sql.calcite.rel.logical.DruidLogicalConvention;
 
 public class DruidUnnestRule extends ConverterRule
@@ -46,6 +49,8 @@ public class DruidUnnestRule extends ConverterRule
   {
     LogicalUnnest unnest = (LogicalUnnest) rel;
     RelTraitSet newTrait = unnest.getTraitSet().replace(DruidLogicalConvention.instance());
+    final RexNode unnestExpr = unnest.getUnnestExpr();
+    final RexNode unwrappedExpr = DruidCorrelateUnnestRel.unwrapMvToArray(unnestExpr);
 
     return new DruidUnnest(
         rel.getCluster(),
@@ -54,7 +59,9 @@ public class DruidUnnestRule extends ConverterRule
             unnest.getInput(),
             DruidLogicalConvention.instance()
         ),
-        unnest.getUnnestExpr(),
+        // Unnests a multi-value column itself instead of its array, to keep the rows where the column is null or empty.
+        // For an array, MV_TO_ARRAY stays, because it converts the elements to strings.
+        SqlTypeUtil.isArray(unwrappedExpr.getType()) ? unnestExpr : unwrappedExpr,
         unnest.unnestFieldType,
         unnest.filter
     );

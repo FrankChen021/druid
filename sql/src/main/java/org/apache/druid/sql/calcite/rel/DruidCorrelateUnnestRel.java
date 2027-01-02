@@ -442,7 +442,7 @@ public class DruidCorrelateUnnestRel extends DruidRel<DruidCorrelateUnnestRel>
   /**
    * Unwrap MV_TO_ARRAY at the outer layer of an expr, if it refers to an input ref.
    */
-  private static RexNode unwrapMvToArray(final RexNode expr)
+  public static RexNode unwrapMvToArray(final RexNode expr)
   {
     if (isMvToArrayOfInputRef(expr)) {
       return ((RexCall) expr).getOperands().get(0);

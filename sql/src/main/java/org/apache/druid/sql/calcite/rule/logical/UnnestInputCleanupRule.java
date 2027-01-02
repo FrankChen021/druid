@@ -39,11 +39,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Makes tweaks to LogicalUnnest input.
+ * Moves the expression to unnest out of the {@link Project} below a {@link LogicalUnnest}, and into the unnest itself.
  *
- * Removes any MV_TO_ARRAY call if its present for the input of the
- * {@link LogicalUnnest}.
- *
+ * If this expression is just MV_TO_ARRAY of a multi-value column, {@link DruidUnnestRule} later removes the call.
  */
 @Value.Enclosing
 public class UnnestInputCleanupRule extends RelRule<UnnestInputCleanupRule.Config> implements SubstitutionRule

@@ -224,14 +224,16 @@ public class CalciteTimeConditionQueryTest extends BaseCalciteQueryTest
     final Map<String, Object> context = makeContext("2000-01-01/2000-01-03");
 
     testQuery(
-        "SELECT d3 FROM foo, UNNEST(MV_TO_ARRAY(dim3)) AS unnested (d3)",
+        """
+            SELECT d3
+            FROM foo, UNNEST(MV_TO_ARRAY(dim3)) AS unnested (d3)""",
         context,
         ImmutableList.of(
             newScanQueryBuilder()
                 .dataSource(
                     UnnestDataSource.create(
                         new TableDataSource(CalciteTests.DATASOURCE1),
-                        nestedExpressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
+                        expressionVirtualColumn("j0.unnest", "\"dim3\"", ColumnType.STRING),
                         null
                     )
                 )

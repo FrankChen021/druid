@@ -1,4 +1,4 @@
-# testUnnestWithInFiltersWithExpressionInInnerQuery case-crc:49354254
+# testUnnestWithInFiltersWithExpressionInInnerQuery case-crc:143fb456
 # quidem testcase reason: UNNEST_EXTRA_SCAN
 !set debug true
 !set defaultTimeout 300000
@@ -9,7 +9,12 @@
 !set sqlStringifyArrays false
 !set outputformat mysql
 !use druidtest:///
-SELECT t,d3 FROM (select FLOOR(__time to hour) t, dim3 from druid.numfoo where dim2 IN ('a','b')), UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3);
+SELECT t,d3
+FROM (
+  select FLOOR(__time to hour) t, dim3
+  from druid.numfoo
+  where dim2 IN ('a','b')
+), UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3);
 +-------------------------+----+
 | t                       | d3 |
 +-------------------------+----+
@@ -28,7 +33,7 @@ LogicalProject(t=[$0], d3=[$2])
 
 !logicalPlan
 DruidProject(t=[$0], d3=[$2], druid=[logical])
-  DruidUnnest(unnestExpr=[MV_TO_ARRAY($1)])
+  DruidUnnest(unnestExpr=[$1])
     DruidProject($f0=[FLOOR($0, FLAG(HOUR))], dim3=[$3], druid=[logical])
       DruidFilter(condition=[SEARCH($2, Sarg['a':VARCHAR, 'b':VARCHAR]:VARCHAR)])
         DruidTableScan(table=[[druid, numfoo]], druid=[logical])
@@ -74,8 +79,8 @@ DruidProject(t=[$0], d3=[$2], druid=[logical])
     "virtualColumn" : {
       "type" : "expression",
       "name" : "j0.unnest",
-      "expression" : "mv_to_array(\"dim3\")",
-      "outputType" : "ARRAY<STRING>"
+      "expression" : "\"dim3\"",
+      "outputType" : "STRING"
     },
     "unnestFilter" : null
   },
