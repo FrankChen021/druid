@@ -437,6 +437,15 @@ public class ReverseLookupRule extends RelRule<ReverseLookupRule.Config> impleme
               call.getOperator().equals(MultiValueStringOperatorConversions.CONTAINS.calciteOperator())
               || call.getOperator().equals(MultiValueStringOperatorConversions.OVERLAP.calciteOperator())
               || call.getOperator().equals(ScalarInArrayOperatorConversion.SQL_FUNCTION);
+          final List<Object> parameterValues =
+              plannerContext.getScalarInArrayDynamicParameters().getStringValues(matchLiteral);
+          if (parameterValues != null) {
+            final Set<String> elements = new HashSet<>();
+            for (final Object value : parameterValues) {
+              elements.add((String) value);
+            }
+            return elements;
+          }
           return toStringSet(matchLiteral, matchNulls);
         }
       }
@@ -511,7 +520,10 @@ public class ReverseLookupRule extends RelRule<ReverseLookupRule.Config> impleme
         literal = RexUtil.removeNullabilityCast(rexBuilder.getTypeFactory(), literal);
 
         // Check that the call is of the form: LOOKUP(...) <op> <literal>
-        if (isLookupCall(lookupCall) && Calcites.isLiteral(literal, true, true)) {
+        final boolean isLiteral =
+            Calcites.isLiteral(literal, true, true)
+            || plannerContext.getScalarInArrayDynamicParameters().getStringValues(literal) != null;
+        if (isLookupCall(lookupCall) && isLiteral) {
           return (RexCall) rexBuilder.makeCall(call.getOperator(), lookupCall, literal);
         } else {
           return null;
