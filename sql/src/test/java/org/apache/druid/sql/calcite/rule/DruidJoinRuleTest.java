@@ -203,6 +203,78 @@ public class DruidJoinRuleTest
   }
 
   @Test
+  public void test_canHandleCondition_leftArrayEqRightArray_leftJoin()
+  {
+    final RelDataType arrayType = typeFactory.createArrayType(typeFactory.createSqlType(SqlTypeName.VARCHAR), -1);
+
+    Assertions.assertTrue(
+        druidJoinRule.canHandleCondition(
+            rexBuilder.makeCall(
+                SqlStdOperatorTable.EQUALS,
+                rexBuilder.makeInputRef(arrayType, 0),
+                rexBuilder.makeInputRef(arrayType, 1)
+            ),
+            leftType,
+            null,
+            JoinRelType.LEFT,
+            ImmutableList.of(),
+            rexBuilder
+        )
+    );
+  }
+
+  @Test
+  public void test_canHandleCondition_constantArrayEqRightArray_leftJoin()
+  {
+    final RelDataType arrayType = typeFactory.createArrayType(typeFactory.createSqlType(SqlTypeName.VARCHAR), -1);
+
+    Assertions.assertFalse(
+        druidJoinRule.canHandleCondition(
+            rexBuilder.makeCall(
+                SqlStdOperatorTable.EQUALS,
+                rexBuilder.makeCall(SqlStdOperatorTable.ARRAY_VALUE_CONSTRUCTOR, rexBuilder.makeLiteral("foo")),
+                rexBuilder.makeInputRef(arrayType, 1)
+            ),
+            leftType,
+            null,
+            JoinRelType.LEFT,
+            ImmutableList.of(),
+            rexBuilder
+        )
+    );
+  }
+
+  @Test
+  public void test_withoutConstantArrayKeys()
+  {
+    final RelDataType arrayType = typeFactory.createArrayType(typeFactory.createSqlType(SqlTypeName.VARCHAR), -1);
+    final RexNode left = rexBuilder.makeInputRef(arrayType, 0);
+    final RexNode right = rexBuilder.makeInputRef(arrayType, 1);
+    final RexNode constant =
+        rexBuilder.makeCall(SqlStdOperatorTable.ARRAY_VALUE_CONSTRUCTOR, rexBuilder.makeLiteral("foo"));
+    final RexNode leftEqRight = rexBuilder.makeCall(SqlStdOperatorTable.EQUALS, left, right);
+    final RexNode rightEqConstant = rexBuilder.makeCall(SqlStdOperatorTable.EQUALS, right, constant);
+    final RexNode constantEqRight = rexBuilder.makeCall(SqlStdOperatorTable.EQUALS, constant, right);
+
+    Assertions.assertEquals(
+        ImmutableList.of(rightEqConstant),
+        DruidJoinRule.analyzeCondition(constantEqRight, leftType, rexBuilder)
+                     .withoutConstantArrayKeys(rexBuilder)
+                     .getUnsupportedOnSubConditions()
+    );
+
+    // The constant comes first if there is also an array among the join keys.
+    Assertions.assertEquals(
+        ImmutableList.of(constantEqRight),
+        DruidJoinRule.analyzeCondition(
+            rexBuilder.makeCall(SqlStdOperatorTable.AND, leftEqRight, rightEqConstant),
+            leftType,
+            rexBuilder
+        ).withoutConstantArrayKeys(rexBuilder).getUnsupportedOnSubConditions()
+    );
+  }
+
+  @Test
   public void test_canHandleCondition_leftEqRightFn_systemFields()
   {
     Assertions.assertFalse(

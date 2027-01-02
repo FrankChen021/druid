@@ -2051,6 +2051,55 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testArrayFunctionsOfConstants()
+  {
+    testQuery(
+        """
+            SELECT
+              ARRAY_APPEND(ARRAY['abc'], 'd'),
+              ARRAY_PREPEND('d', ARRAY['abc']),
+              ARRAY_CONCAT(ARRAY['abc'], ARRAY['e', 'f']),
+              ARRAY_APPEND('abc', ''),
+              ARRAY_PREPEND('', 'abc')
+            FROM foo
+            LIMIT 1""",
+        ImmutableList.of(
+            newScanQueryBuilder()
+                .dataSource(CalciteTests.DATASOURCE1)
+                .intervals(querySegmentSpec(Filtration.eternity()))
+                .virtualColumns(
+                    expressionVirtualColumn("v0", "array('abc','d')", ColumnType.STRING_ARRAY),
+                    expressionVirtualColumn("v1", "array('d','abc')", ColumnType.STRING_ARRAY),
+                    expressionVirtualColumn("v2", "array('abc','e','f')", ColumnType.STRING_ARRAY),
+                    expressionVirtualColumn("v3", "array('abc','')", ColumnType.STRING_ARRAY),
+                    expressionVirtualColumn("v4", "array('','abc')", ColumnType.STRING_ARRAY)
+                )
+                .columns("v0", "v1", "v2", "v3", "v4")
+                .columnTypes(
+                    ColumnType.STRING_ARRAY,
+                    ColumnType.STRING_ARRAY,
+                    ColumnType.STRING_ARRAY,
+                    ColumnType.STRING_ARRAY,
+                    ColumnType.STRING_ARRAY
+                )
+                .resultFormat(ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST)
+                .limit(1)
+                .context(QUERY_CONTEXT_DEFAULT)
+                .build()
+        ),
+        ImmutableList.of(
+            new Object[]{
+                "[\"abc\",\"d\"]",
+                "[\"d\",\"abc\"]",
+                "[\"abc\",\"e\",\"f\"]",
+                "[\"abc\",\"\"]",
+                "[\"\",\"abc\"]"
+            }
+        )
+    );
+  }
+
+  @Test
   public void testArrayOffset()
   {
     cannotVectorizeUnlessFallback();

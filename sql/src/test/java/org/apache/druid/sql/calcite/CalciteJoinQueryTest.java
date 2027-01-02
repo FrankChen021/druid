@@ -3829,6 +3829,78 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
+  @Test
+  public void testInnerJoinOnConstantArray()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT t1.dim1, t2.x
+                FROM foo t1
+                INNER JOIN (
+                  SELECT
+                    dim1,
+                    ARRAY[dim2] AS x
+                  FROM foo
+                ) t2 ON t1.dim1 = t2.dim1 AND t2.x = ARRAY['a']"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", "[\"a\"]"},
+                new Object[]{"1", "[\"a\"]"}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testInnerJoinOnConstantArrayIsNotDistinctFrom()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT t1.dim1, t2.x
+                FROM foo t1
+                INNER JOIN (
+                  SELECT
+                    dim1,
+                    MV_TO_ARRAY(dim3) AS x
+                  FROM foo
+                ) t2 ON t1.dim1 = t2.dim1 AND t2.x IS NOT DISTINCT FROM ARRAY['a', 'b']"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", "[\"a\",\"b\"]"}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testLeftJoinWithFilterOnConstantArray()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT t1.dim1, t2.x
+                FROM foo t1
+                LEFT JOIN (
+                  SELECT
+                    dim1,
+                    ARRAY_APPEND(ARRAY['abc'], dim2) AS x
+                  FROM foo
+                ) t2 ON t1.dim1 = t2.dim1
+                WHERE t2.x = ARRAY['abc', 'a']"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", "[\"abc\",\"a\"]"},
+                new Object[]{"1", "[\"abc\",\"a\"]"}
+            )
+        )
+        .run();
+  }
+
   // This query is expected to fail as we do not support join with constant in the on condition
   // (see issue https://github.com/apache/druid/issues/9942 for more information)
   // TODO: Remove expected Exception when https://github.com/apache/druid/issues/9942 is fixed

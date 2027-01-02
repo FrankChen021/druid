@@ -31,6 +31,7 @@ import org.apache.druid.query.InlineDataSource;
 import org.apache.druid.query.LookupDataSource;
 import org.apache.druid.query.Order;
 import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.QueryContexts;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.RestrictedDataSource;
 import org.apache.druid.query.TableDataSource;
@@ -39,6 +40,7 @@ import org.apache.druid.query.aggregation.DoubleSumAggregatorFactory;
 import org.apache.druid.query.aggregation.FilteredAggregatorFactory;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.dimension.DefaultDimensionSpec;
+import org.apache.druid.query.filter.LikeDimFilter;
 import org.apache.druid.query.groupby.GroupByQuery;
 import org.apache.druid.query.groupby.orderby.DefaultLimitSpec;
 import org.apache.druid.query.groupby.orderby.OrderByColumnSpec;
@@ -59,6 +61,8 @@ import org.joda.time.DateTime;
 import org.joda.time.DateTimeZone;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.util.Arrays;
 import java.util.HashMap;
@@ -540,6 +544,98 @@ public class CalciteSelectQueryTest extends BaseCalciteQueryTest
             new Object[]{"xxfoo", "fo", "  foo", "fooxx", "fo", "foo  ", 6L}
         )
     );
+  }
+
+  @Test
+  public void testSelectSubstringOfConstant()
+  {
+    testQuery(
+        """
+            SELECT
+              SUBSTRING('abc', 1, 1),
+              SUBSTR('abc', 2),
+              '[' || SUBSTRING('abc', 2, 1) || ']',
+              SUBSTRING(SUBSTRING('abcde', 1, 3), 2) || '!',
+              SUBSTRING('abc', 1, 0),
+              SUBSTRING('abc', 5, 1),
+              COUNT(*)
+            FROM foo""",
+        ImmutableList.of(
+            Druids.newTimeseriesQueryBuilder()
+                  .dataSource(CalciteTests.DATASOURCE1)
+                  .intervals(querySegmentSpec(Filtration.eternity()))
+                  .granularity(Granularities.ALL)
+                  .aggregators(aggregators(new CountAggregatorFactory("a0")))
+                  .postAggregators(
+                      expressionPostAgg("p0", "'a'", ColumnType.STRING),
+                      expressionPostAgg("p1", "'bc'", ColumnType.STRING),
+                      expressionPostAgg("p2", "'[b]'", ColumnType.STRING),
+                      expressionPostAgg("p3", "'bc!'", ColumnType.STRING),
+                      expressionPostAgg("p4", "''", ColumnType.STRING),
+                      expressionPostAgg("p5", "null", ColumnType.STRING)
+                  )
+                  .context(QUERY_CONTEXT_DEFAULT)
+                  .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"a", "bc", "[b]", "bc!", "", null, 6L}
+        )
+    );
+  }
+
+  @Test
+  public void testFilterOnSubstringOfConstant()
+  {
+    testQuery(
+        """
+            SELECT dim1
+            FROM foo
+            WHERE dim1 >= SUBSTRING('abcd', 1, 3) OR dim1 LIKE SUBSTRING('10%abc', 1, 3)""",
+        ImmutableList.of(
+            newScanQueryBuilder()
+                .dataSource(CalciteTests.DATASOURCE1)
+                .intervals(querySegmentSpec(Filtration.eternity()))
+                .filters(or(
+                    range("dim1", ColumnType.STRING, "abc", null, false, false),
+                    new LikeDimFilter("dim1", "10%", null, null)
+                ))
+                .columns("dim1")
+                .columnTypes(ColumnType.STRING)
+                .resultFormat(ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST)
+                .context(QUERY_CONTEXT_DEFAULT)
+                .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"10.1"},
+            new Object[]{"def"},
+            new Object[]{"abc"}
+        )
+    );
+  }
+
+  @ParameterizedTest
+  @EnumSource(QueryContexts.PlannerStrategy.class)
+  public void testSubstringOfConstantFromSubquery(final QueryContexts.PlannerStrategy plannerStrategy)
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1 || SUBSTRING(x, 1, 1) || '!'
+                FROM (SELECT dim1, 'abc' AS x FROM foo)
+                WHERE dim1 || SUBSTRING(x, 1, 1) = '1a'"""
+        )
+        .queryContext(
+            QueryContext.builder()
+                        .putAll(QUERY_CONTEXT_DEFAULT)
+                        .put(QueryContextParameters.PLANNER_STRATEGY, plannerStrategy)
+                        .toMap()
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"1a!"}
+            )
+        )
+        .run();
   }
 
   @Test
