@@ -117,7 +117,9 @@ public class ArrayContainsOperatorConversion extends BaseExpressionDimFilterOper
       if (expr.isLiteral()) {
         // Evaluate the expression to get out the array elements.
         // We can safely pass a noop ObjectBinding if the expression is literal.
-        ExprEval<?> exprEval = expr.eval(InputBindings.nilBindings());
+        // The function compares strings with the text of the elements. A filter with numbers would also find '1.0' for 1,
+        // and its negation wouldn't find strings that aren't numbers.
+        ExprEval<?> exprEval = expr.eval(InputBindings.nilBindings()).castTo(ExpressionType.STRING_ARRAY);
         Object[] arrayElements = exprEval.asArray();
         if (arrayElements == null || arrayElements.length == 0) {
           // If arrayElements is empty which means rightExpr is an empty array,

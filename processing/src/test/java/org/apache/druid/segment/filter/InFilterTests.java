@@ -481,6 +481,24 @@ public class InFilterTests
     }
 
     @Test
+    public void testStringsThatAreNotNumbersDoNotMatchNullDoubles()
+    {
+      // d0 is [0.0, 10.1, null, 120.0245, 60.0, 765.432].
+      assertTypedFilterMatches(
+          inFilter("d0", ColumnType.STRING, Arrays.asList("10.1", "abc")),
+          ImmutableList.of("b")
+      );
+      assertTypedFilterMatches(
+          NotDimFilter.of(inFilter("d0", ColumnType.STRING, Arrays.asList("", "abc"))),
+          ImmutableList.of("a", "b", "d", "e", "f")
+      );
+      assertTypedFilterMatches(
+          inFilter("d0", ColumnType.STRING, Arrays.asList(null, "10.1", "abc")),
+          ImmutableList.of("b", "c")
+      );
+    }
+
+    @Test
     public void testLegacyNumericDefaults()
     {
       assertLegacyFilterMatches(new InDimFilter("f0", Sets.newHashSet("0"), null), ImmutableList.of("a"));

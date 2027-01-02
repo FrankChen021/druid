@@ -54,6 +54,7 @@ import org.apache.druid.sql.calcite.util.CalciteTests;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -371,6 +372,50 @@ public class CalciteMultiValueStringQueryTest extends BaseCalciteQueryTest
                 .limit(5)
                 .context(QUERY_CONTEXT_DEFAULT)
                 .build()
+        ),
+        ImmutableList.of(
+            new Object[]{null},
+            new Object[]{null}
+        )
+    );
+  }
+
+  @Test
+  public void testMultiValueStringFiltersWithNumbers()
+  {
+    final Druids.ScanQueryBuilder query =
+        newScanQueryBuilder()
+            .dataSource(CalciteTests.DATASOURCE1)
+            .eternityInterval()
+            .columns("dim3")
+            .columnTypes(ColumnType.STRING)
+            .context(QUERY_CONTEXT_DEFAULT);
+
+    // The functions compare the text of the numbers, so other strings just don't match.
+    testQuery(
+        """
+            SELECT dim3
+            FROM foo
+            WHERE NOT MV_CONTAINS(dim3, 1)
+            """,
+        ImmutableList.of(
+            query.filters(not(equality("dim3", "1", ColumnType.STRING))).build()
+        ),
+        ImmutableList.of(
+            new Object[]{"[\"a\",\"b\"]"},
+            new Object[]{"[\"b\",\"c\"]"},
+            new Object[]{"d"},
+            new Object[]{""}
+        )
+    );
+    testQuery(
+        """
+            SELECT dim3
+            FROM foo
+            WHERE MV_OVERLAP(dim3, ARRAY[1, NULL])
+            """,
+        ImmutableList.of(
+            query.filters(in("dim3", Arrays.asList(null, "1"))).build()
         ),
         ImmutableList.of(
             new Object[]{null},

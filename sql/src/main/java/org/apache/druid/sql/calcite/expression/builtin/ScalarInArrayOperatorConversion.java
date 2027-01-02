@@ -35,6 +35,8 @@ import org.apache.druid.query.filter.InDimFilter;
 import org.apache.druid.query.filter.TypedInFilter;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
+import org.apache.druid.segment.column.Types;
+import org.apache.druid.segment.column.ValueType;
 import org.apache.druid.sql.calcite.expression.DirectOperatorConversion;
 import org.apache.druid.sql.calcite.expression.DruidExpression;
 import org.apache.druid.sql.calcite.expression.DruidLiteral;
@@ -136,12 +138,20 @@ public class ScalarInArrayOperatorConversion extends DirectOperatorConversion
         arrayElementLiteralValues.add(arrayElementEval.value());
       }
 
+      final ColumnType matchValueType = Calcites.getColumnTypeForRelDataType(elementType);
+      if (Types.isNumeric(matchValueType)
+          && Types.is(scalarExpression.getDruidType(), ValueType.STRING)
+          && arrayElementLiteralValues.contains(null)) {
+        // The filter treats strings that aren't numbers as null, so it would find them. The function only finds null.
+        return null;
+      }
+
       return makeInFilter(
           plannerContext,
           scalarColumn,
           scalarExtractionFn,
           arrayElementLiteralValues,
-          Calcites.getColumnTypeForRelDataType(elementType)
+          matchValueType
       );
     }
 

@@ -557,8 +557,8 @@ public class Expressions
     final String text = RexLiteral.stringValue(value);
     final Number number = ExprEval.computeNumber(text);
     if (number == null) {
-      // No number has this text. But if it's in a list, the index of a DOUBLE column would find NULL.
-      return numberType.is(ValueType.LONG);
+      // No number has this text, and the filter doesn't find one either.
+      return true;
     }
     return number.toString().equals(text) && (number instanceof Long) == numberType.is(ValueType.LONG);
   }

@@ -616,7 +616,7 @@ public class RangeFilter extends AbstractOptimizableDimFilter implements Filter
       if (matchValueType.isNumeric()) {
         return DruidObjectPredicate.numericValue(
             matchValueType,
-            // Not the predicate for LONG columns, because that one rounds bounds that are too large for a DOUBLE.
+            // Only used for bounds of type LONG, so they don't have to be rounded like in the predicate for LONG columns.
             makeLongPredicate(rangeType, lowerEval.asLong(), upperEval.asLong()),
             // Adding zero turns -0.0 into 0.0, the same as for the strings.
             makeDoublePredicate(rangeType, lowerEval.asDouble() + 0.0, upperEval.asDouble() + 0.0)

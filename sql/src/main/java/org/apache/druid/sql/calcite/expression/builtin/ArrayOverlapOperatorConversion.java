@@ -126,7 +126,15 @@ public class ArrayOverlapOperatorConversion extends BaseExpressionDimFilterOpera
     if (expr.isLiteral() && !simpleExtractionExpr.isArray()) {
       // Evaluate the expression to take out the array elements.
       // We can safely pass null if the expression is literal.
-      ExprEval<?> exprEval = expr.eval(InputBindings.nilBindings());
+      final ExprEval<?> literalEval = expr.eval(InputBindings.nilBindings());
+      // MV_OVERLAP always compares strings, but ARRAY_OVERLAP casts the second argument to the type of the first one.
+      final boolean isArrayOverlap = SQL_FUNCTION.equals(calciteOperator());
+      if (isArrayOverlap && rightSimpleExtractionExpr && literalEval.elementType().isNumeric()) {
+        // No native filter casts strings to numbers in exactly the same way.
+        return toExpressionFilter(plannerContext, druidExpressions);
+      }
+      // A filter with numbers would also find '1.0' for 1, and its negation wouldn't find strings that aren't numbers.
+      final ExprEval<?> exprEval = literalEval.castTo(ExpressionType.STRING_ARRAY);
       Object[] arrayElements = exprEval.asArray();
       if (arrayElements == null || arrayElements.length == 0) {
         // If arrayElements is empty which means complexExpr is an empty array,
