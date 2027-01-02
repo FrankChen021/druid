@@ -62,6 +62,12 @@ public class GenericIndexedWriter<T> implements DictionaryWriter<T>
       .writeInt(x -> Ints.checkedCast(x.headerOut.size() + x.valuesOut.size() + Integer.BYTES))
       .writeInt(x -> x.numWritten);
 
+  /**
+   * Size of what {@link #SINGLE_FILE_META_SERDE_HELPER} writes.
+   * It is needed for each value, which is too often to compute it with the helper.
+   */
+  private static final int SINGLE_FILE_META_SIZE = 2 * Byte.BYTES + 2 * Integer.BYTES;
+
   private static final MetaSerdeHelper<GenericIndexedWriter> MULTI_FILE_META_SERDE_HELPER = MetaSerdeHelper
       .firstWriteByte((GenericIndexedWriter x) -> GenericIndexed.VERSION_TWO)
       .writeByte(
@@ -347,7 +353,7 @@ public class GenericIndexedWriter<T> implements DictionaryWriter<T>
       // for multi-file version (version 2), getSerializedSize() returns number of bytes in meta file.
       return MULTI_FILE_META_SERDE_HELPER.size(this);
     } else {
-      return SINGLE_FILE_META_SERDE_HELPER.size(this) + headerOut.size() + valuesOut.size();
+      return SINGLE_FILE_META_SIZE + headerOut.size() + valuesOut.size();
     }
   }
 

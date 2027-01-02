@@ -20,6 +20,7 @@
 package org.apache.druid.segment.nested;
 
 import com.google.common.base.Preconditions;
+import org.apache.druid.java.util.common.guava.Comparators;
 import org.apache.druid.query.monomorphicprocessing.RuntimeShapeInspector;
 import org.apache.druid.segment.AutoTypeColumnIndexer;
 import org.apache.druid.segment.ComparatorDimensionDictionary;
@@ -27,7 +28,6 @@ import org.apache.druid.segment.ComparatorSortedDimensionDictionary;
 import org.apache.druid.segment.DimensionDictionary;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.data.FrontCodedIntArrayIndexedWriter;
-import org.apache.druid.segment.data.GenericIndexed;
 import org.apache.druid.segment.data.Indexed;
 import org.apache.druid.segment.data.IndexedIterable;
 
@@ -54,7 +54,7 @@ public class ValueDictionary
 
   public ValueDictionary()
   {
-    this.stringDictionary = new ComparatorDimensionDictionary<>(GenericIndexed.STRING_STRATEGY)
+    this.stringDictionary = new ComparatorDimensionDictionary<>(Comparators.<String>naturalNullsFirst())
     {
       @Override
       public long estimateSizeOfValue(String value)
@@ -62,7 +62,7 @@ public class ValueDictionary
         return StructuredDataProcessor.estimateStringSize(value);
       }
     };
-    this.longDictionary = new ComparatorDimensionDictionary<>(ColumnType.LONG.getNullableStrategy())
+    this.longDictionary = new ComparatorDimensionDictionary<>(Comparators.<Long>naturalNullsFirst())
     {
       @Override
       public long estimateSizeOfValue(Long value)
@@ -70,7 +70,7 @@ public class ValueDictionary
         return StructuredDataProcessor.getLongObjectEstimateSize();
       }
     };
-    this.doubleDictionary = new ComparatorDimensionDictionary<>(ColumnType.DOUBLE.getNullableStrategy())
+    this.doubleDictionary = new ComparatorDimensionDictionary<>(Comparators.<Double>naturalNullsFirst())
     {
       @Override
       public long estimateSizeOfValue(Double value)
@@ -159,7 +159,7 @@ public class ValueDictionary
       @Override
       public int size()
       {
-        return stringDictionary.size();
+        return sortedStringDimensionDictionary.size();
       }
 
       @Override
@@ -198,7 +198,7 @@ public class ValueDictionary
       @Override
       public int size()
       {
-        return longDictionary.size();
+        return sortedLongDimensionDictionary.size();
       }
 
       @Override
@@ -237,7 +237,7 @@ public class ValueDictionary
       @Override
       public int size()
       {
-        return doubleDictionary.size();
+        return sortedDoubleDimensionDictionary.size();
       }
 
       @Override

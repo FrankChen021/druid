@@ -21,6 +21,7 @@
 package org.apache.druid.segment;
 
 import it.unimi.dsi.fastutil.ints.IntArrays;
+import org.apache.druid.java.util.common.guava.Comparators;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -39,16 +40,22 @@ public class ComparatorSortedDimensionDictionary<T>
   /**
    * @param idToValue  unsorted dictionary values, which must be unique. The sort looks up values by id many
    *                   times, so this should be a {@link java.util.RandomAccess} list such as {@link ArrayList}.
-   * @param comparator ordering of the values, which must handle null
+   * @param comparator ordering of the values, which must handle null.
+   *                   The sort is fastest with {@link Comparators#naturalNullsFirst()}.
    * @param length     number of ids, from the start of {@code idToValue}, to include
    */
   public ComparatorSortedDimensionDictionary(List<T> idToValue, Comparator<T> comparator, int length)
   {
-    final int[] sortedIds = new int[length];
-    for (int id = 0; id < length; id++) {
-      sortedIds[id] = id;
+    final int[] sortedIds;
+    if (comparator == Comparators.naturalNullsFirst()) {
+      sortedIds = NaturalOrderIdSorter.sort(idToValue, length);
+    } else {
+      sortedIds = new int[length];
+      for (int id = 0; id < length; id++) {
+        sortedIds[id] = id;
+      }
+      IntArrays.quickSort(sortedIds, (id1, id2) -> comparator.compare(idToValue.get(id1), idToValue.get(id2)));
     }
-    IntArrays.quickSort(sortedIds, (id1, id2) -> comparator.compare(idToValue.get(id1), idToValue.get(id2)));
 
     this.sortedVals = new ArrayList<>(length);
     this.idToIndex = new int[length];

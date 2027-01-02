@@ -352,6 +352,22 @@ public class StringUtils
   }
 
   /**
+   * Returns whether half of a surrogate pair is missing somewhere. The other half is replaced when the string is encoded.
+   */
+  public static boolean hasUnpairedSurrogate(final String string)
+  {
+    for (int i = 0; i < string.length(); i++) {
+      final char c = string.charAt(i);
+      if (Character.isHighSurrogate(c) && i + 1 < string.length() && Character.isLowSurrogate(string.charAt(i + 1))) {
+        i++;
+      } else if (Character.isSurrogate(c)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
    * Equivalent of String.format(Locale.ENGLISH, message, formatArgs).
    */
   public static String format(String message, Object... formatArgs)
