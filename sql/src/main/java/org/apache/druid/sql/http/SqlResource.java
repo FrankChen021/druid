@@ -141,7 +141,7 @@ public class SqlResource
       MediaType.APPLICATION_JSON,
       MediaType.TEXT_PLAIN,
       HttpMediaType.TEXT_CSV,
-      MediaType.APPLICATION_OCTET_STREAM
+      HttpMediaType.DRUID_FRAMES
   })
   @Consumes({
       MediaType.APPLICATION_JSON,

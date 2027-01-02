@@ -1358,7 +1358,7 @@ public class SqlResourceTest extends CalciteTestBase
         request
     );
     Assertions.assertEquals(Status.OK.getStatusCode(), response.getStatus());
-    Assertions.assertEquals("application/octet-stream", response.getContentType());
+    Assertions.assertEquals("application/vnd.apache.druid.frames", response.getContentType());
     final Map<String, String> trailers = response.getTrailerFields().get();
     Assertions.assertEquals("false", trailers.get(QueryResource.RESPONSE_COMPLETE_TRAILER_HEADER));
     Assertions.assertTrue(trailers.get(QueryResource.ERROR_MESSAGE_TRAILER_HEADER).startsWith("Column[bad] has"));
@@ -1872,7 +1872,7 @@ public class SqlResourceTest extends CalciteTestBase
         .put(ResultFormat.OBJECTLINES, "text/plain; charset=UTF-8")
         .put(ResultFormat.ARRAYLINES, "text/plain; charset=UTF-8")
         .put(ResultFormat.CSV, "text/csv; charset=UTF-8")
-        .put(ResultFormat.FRAMES, "application/octet-stream")
+        .put(ResultFormat.FRAMES, "application/vnd.apache.druid.frames")
         .build();
     Assertions.assertEquals(EnumSet.allOf(ResultFormat.class), expected.keySet());
 

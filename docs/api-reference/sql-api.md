@@ -76,7 +76,8 @@ The request body takes the following properties:
      For example, `foo"bar` becomes `foo""bar`.
       This format includes a single trailing newline character so you can detect a truncated response.
 
-  * `frames`: Returns results in Druid's binary frame format, the format the multi-stage query engine uses to exchange data, with the HTTP response header `Content-Type: application/octet-stream`.
+  * `frames`: Returns results in Druid's binary frame format, the format the multi-stage query engine uses to exchange data, with the HTTP response header `Content-Type: application/vnd.apache.druid.frames`.
+     Frames are already compressed with LZ4, so Druid does not compress the HTTP response, even if the request has an `Accept-Encoding` header.
      Values keep their types: complex values, such as sketches, are stored with their own binary encoding, and `TIMESTAMP` and `DATE` values are UTC milliseconds.
      The response is a version byte, which is `1`, followed by a 4-byte big-endian length, a UTF-8 JSON header of that length, and then a frame file.
      A later version can change everything after the version byte, so clients must check it first and reject versions they don't know.

@@ -92,6 +92,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.annotation.Nullable;
 import javax.ws.rs.core.MediaType;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -604,7 +608,7 @@ public class FramesResultFormatTest extends QueryTestBase
   public void testAcceptHeader() throws Exception
   {
     final Map<ResultFormat, String> contentTypes = ImmutableMap.of(
-        ResultFormat.FRAMES, "application/octet-stream",
+        ResultFormat.FRAMES, "application/vnd.apache.druid.frames",
         ResultFormat.CSV, "text/csv",
         ResultFormat.ARRAYLINES, "text/plain",
         ResultFormat.ARRAY, "application/json"
@@ -624,11 +628,47 @@ public class FramesResultFormatTest extends QueryTestBase
     }
   }
 
+  @Test
+  public void testFramesAreNotCompressedOverHttp() throws Exception
+  {
+    // The JDK client does not decompress responses, so this sees what the Router sends.
+    // Frames are already compressed, so the Broker and the Router must not compress them again.
+    final HttpResponse<byte[]> frames = postAcceptingGzip("SELECT item FROM %s", ResultFormat.FRAMES);
+    Assertions.assertEquals(200, frames.statusCode());
+    Assertions.assertEquals("identity", frames.headers().firstValue("Content-Encoding").orElse(null));
+    Assertions.assertEquals(NUM_ROWS, FramesTestUtil.decode(frames.body(), jsonMapper).getRows().size());
+
+    // Errors are readable too.
+    final HttpResponse<byte[]> error = postAcceptingGzip("SELECT nonexistent FROM %s", ResultFormat.FRAMES);
+    Assertions.assertEquals(400, error.statusCode());
+    Assertions.assertTrue(jsonMapper.readTree(error.body()).has("errorMessage"));
+
+    // Other formats are still compressed.
+    final HttpResponse<byte[]> json = postAcceptingGzip("SELECT item FROM %s", ResultFormat.ARRAY);
+    Assertions.assertEquals(200, json.statusCode());
+    Assertions.assertEquals("gzip", json.headers().firstValue("Content-Encoding").orElse(null));
+  }
+
+  private HttpResponse<byte[]> postAcceptingGzip(final String sql, final ResultFormat resultFormat) throws Exception
+  {
+    final byte[] body = jsonMapper.writeValueAsBytes(
+        ImmutableMap.of("query", StringUtils.format(sql, dataSource), "resultFormat", resultFormat)
+    );
+    final HttpRequest request = HttpRequest.newBuilder(URI.create(routerEndpoint))
+                                           .header("Content-Type", MediaType.APPLICATION_JSON)
+                                           .header("Accept-Encoding", "gzip")
+                                           .POST(HttpRequest.BodyPublishers.ofByteArray(body))
+                                           .build();
+    try (final HttpClient client = HttpClient.newHttpClient()) {
+      return client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+    }
+  }
+
   private FramesTestUtil.Response query(final String sql, final Map<String, Object> context) throws Exception
   {
     final BytesFullResponseHolder response = post(sql, context);
     Assertions.assertEquals(200, response.getStatus().code(), () -> StringUtils.fromUtf8(response.getContent()));
-    Assertions.assertEquals(MediaType.APPLICATION_OCTET_STREAM, response.getResponse().headers().get("Content-Type"));
+    Assertions.assertEquals("application/vnd.apache.druid.frames", response.getResponse().headers().get("Content-Type"));
     return FramesTestUtil.decode(response.getContent(), jsonMapper);
   }
 

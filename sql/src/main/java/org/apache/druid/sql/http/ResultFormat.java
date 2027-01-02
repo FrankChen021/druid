@@ -68,7 +68,7 @@ public enum ResultFormat
     @Override
     public String contentType()
     {
-      return MediaType.APPLICATION_OCTET_STREAM;
+      return HttpMediaType.DRUID_FRAMES;
     }
 
     @Override
@@ -89,6 +89,12 @@ public enum ResultFormat
 
     @Override
     public boolean isTyped()
+    {
+      return true;
+    }
+
+    @Override
+    public boolean isCompressed()
     {
       return true;
     }
@@ -167,6 +173,14 @@ public enum ResultFormat
    * Only the SQL API ({@link SqlResource}) supports typed formats.
    */
   public boolean isTyped()
+  {
+    return false;
+  }
+
+  /**
+   * Whether this format compresses its own data, so compressing the HTTP response too would only cost CPU time.
+   */
+  public boolean isCompressed()
   {
     return false;
   }

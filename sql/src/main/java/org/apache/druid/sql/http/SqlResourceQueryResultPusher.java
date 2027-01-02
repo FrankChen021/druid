@@ -20,6 +20,7 @@
 package org.apache.druid.sql.http;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.common.collect.ImmutableMap;
 import org.apache.druid.common.exception.SanitizableException;
 import org.apache.druid.java.util.common.logger.Logger;
 import org.apache.druid.server.DruidNode;
@@ -34,6 +35,7 @@ import org.apache.druid.sql.SqlRowTransformer;
 
 import javax.annotation.Nullable;
 import javax.servlet.http.HttpServletRequest;
+import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response;
 import java.io.IOException;
@@ -71,7 +73,7 @@ class SqlResourceQueryResultPusher extends QueryResultPusher
         stmt.sqlQueryId(),
         MediaType.valueOf(sqlQuery.getResultFormat().contentType()),
         MediaType.APPLICATION_JSON_TYPE,
-        headers,
+        makeHeaders(sqlQuery.getResultFormat(), headers),
         sqlQuery.getContext()
     );
     this.serverConfig = serverConfig;
@@ -79,6 +81,22 @@ class SqlResourceQueryResultPusher extends QueryResultPusher
     this.sqlQueryId = stmt.sqlQueryId();
     this.stmt = stmt;
     this.sqlQuery = sqlQuery;
+  }
+
+  /**
+   * Adds {@code Content-Encoding: identity} for formats that are already compressed.
+   * Jetty does not compress responses that have a content encoding, whatever the client accepts.
+   * The Router copies the header to its own response, so it does not compress the response either.
+   */
+  private static Map<String, String> makeHeaders(final ResultFormat resultFormat, final Map<String, String> headers)
+  {
+    if (!resultFormat.isCompressed()) {
+      return headers;
+    }
+    return ImmutableMap.<String, String>builder()
+                       .putAll(headers)
+                       .put(HttpHeaders.CONTENT_ENCODING, "identity")
+                       .build();
   }
 
   @Override
