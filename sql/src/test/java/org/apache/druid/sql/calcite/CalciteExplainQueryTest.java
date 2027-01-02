@@ -143,8 +143,12 @@ public class CalciteExplainQueryTest extends BaseCalciteQueryTest
                       DruidFilter(condition=[IS NOT NULL($1)])
                         DruidTableScan(table=[[druid, foo]], druid=[logical])
             """;
-    final String resources = "[{\"name\":\"foo\",\"type\":\"DATASOURCE\"}]";
-    final String attributes = "{\"statementType\":\"SELECT\"}";
+    final String resources =
+        """
+            [{"name":"foo","type":"DATASOURCE"}]""";
+    final String attributes =
+        """
+            {"statementType":"SELECT"}""";
 
     testQuery(
             query,
@@ -184,8 +188,12 @@ public class CalciteExplainQueryTest extends BaseCalciteQueryTest
                         DruidTableScan(table=[[druid, foo]], druid=[logical])
             """;
 
-    final String resources = "[{\"name\":\"foo\",\"type\":\"DATASOURCE\"}]";
-    final String attributes = "{\"statementType\":\"SELECT\"}";
+    final String resources =
+        """
+            [{"name":"foo","type":"DATASOURCE"}]""";
+    final String attributes =
+        """
+            {"statementType":"SELECT"}""";
 
     testQuery(
         query,

@@ -17,25 +17,20 @@
  * under the License.
  */
 
-package org.apache.druid.sql.calcite;
+package org.apache.druid.annotations;
 
-import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
-import org.junit.jupiter.api.extension.RegisterExtension;
+import java.lang.annotation.ElementType;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
 
 /**
- * Runs {@link DrillWindowQueryTest} with the decoupled planner.
+ * Suppresses the forbidden APIs check for an annotated element.
  */
-public class DecoupledPlanningDrillWindowQueryTest extends DrillWindowQueryTest
+@Retention(RetentionPolicy.CLASS)
+@Target({ElementType.METHOD, ElementType.CONSTRUCTOR, ElementType.FIELD, ElementType.TYPE})
+public @interface SuppressForbidden
 {
-  @RegisterExtension
-  NotYetSupportedProcessor decoupledNotYetSupportedProcessor = new NotYetSupportedProcessor(NotYetSupported.Scope.DECOUPLED);
-
-  @RegisterExtension
-  DecoupledExtension decoupledExtension = new DecoupledExtension(this);
-
-  @Override
-  protected QueryTestBuilder testBuilder()
-  {
-    return decoupledExtension.testBuilder();
-  }
+  /** Why this use of a forbidden API is necessary. */
+  String reason();
 }

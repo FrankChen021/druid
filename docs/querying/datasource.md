@@ -445,7 +445,9 @@ Joins in Druid have the following limitations:
 - Preloaded dimension tables that are wider than lookups (i.e. supporting more than a single key and single value) are not supported.
 - RIGHT OUTER and FULL OUTER joins in the native query engine are not fully implemented. Queries run
   but results are not always correct.
-- Join conditions on a column can't contain a multi-value dimension.
+- The left-hand side of a join condition can't be a multi-value dimension. The right-hand side can be one: a row matches
+  if any of its values is equal to the left-hand side. [Sort-merge joins](../multi-stage-query/reference.md#sort-merge)
+  are different. They compare the complete lists of values on both sides.
 
 ### `unnest`
 

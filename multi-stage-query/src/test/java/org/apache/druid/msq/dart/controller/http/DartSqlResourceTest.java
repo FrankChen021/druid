@@ -575,12 +575,14 @@ public class DartSqlResourceTest extends MSQTestBase
     Assertions.assertNull(sqlResource.doPost(sqlQuery, httpServletRequest));
     Assertions.assertEquals(Response.Status.OK.getStatusCode(), asyncResponse.getStatus());
     Assertions.assertEquals(
-        "[[\"PLAN\",\"RESOURCES\",\"ATTRIBUTES\"],"
-        + "[\"STRING\",\"STRING\",\"STRING\"],"
-        + "[\"VARCHAR\",\"VARCHAR\",\"VARCHAR\"],"
-        + "[\"DruidProject(dim1=[$1], druid=[logical])\\n  DruidTableScan(table=[[druid, foo]], druid=[logical])\\n\","
-        + "\"[{\\\"name\\\":\\\"foo\\\",\\\"type\\\":\\\"DATASOURCE\\\"}]\","
-        + "\"{\\\"statementType\\\":\\\"SELECT\\\"}\"]]\n",
+        """
+            [["PLAN","RESOURCES","ATTRIBUTES"],\
+            ["STRING","STRING","STRING"],\
+            ["VARCHAR","VARCHAR","VARCHAR"],\
+            ["DruidProject(dim1=[$1], druid=[logical])\\n  DruidTableScan(table=[[druid, foo]], druid=[logical])\\n",\
+            "[{\\"name\\":\\"foo\\",\\"type\\":\\"DATASOURCE\\"}]",\
+            "{\\"statementType\\":\\"SELECT\\"}"]]
+            """,
         StringUtils.fromUtf8(asyncResponse.baos.toByteArray())
     );
     Assertions.assertEquals(1, controllerRegistered.getCount(), "EXPLAIN must not start a controller");

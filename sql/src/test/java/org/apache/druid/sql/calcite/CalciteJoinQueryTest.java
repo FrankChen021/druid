@@ -3074,6 +3074,54 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
 
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
+  public void testFilterOnMultiValueColumnOfRightTable(final Map<String, Object> queryContext)
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT a.dim1, b.m1
+                FROM foo a
+                JOIN foo b ON a.dim1 = b.dim1
+                WHERE b.dim3 = 'b'"""
+        )
+        .queryContext(queryContext)
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{"", 1.0f},
+                    new Object[]{"10.1", 2.0f}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+
+    testBuilder()
+        .sql(
+            """
+                SELECT a.dim1, b.m1
+                FROM foo a
+                LEFT JOIN foo b ON a.dim1 = b.dim1
+                WHERE b.dim3 IN ('b', 'd')"""
+        )
+        .queryContext(queryContext)
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{"", 1.0f},
+                    new Object[]{"10.1", 2.0f},
+                    new Object[]{"2", 3.0f}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  @MethodSource("provideQueryContexts")
+  @ParameterizedTest(name = "{0}")
   @Disabled // regression test for https://github.com/apache/druid/issues/9924
   public void testInnerJoinOnMultiValueColumn(Map<String, Object> queryContext)
   {
@@ -4137,6 +4185,28 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
                 null
             )
         )
+        .run();
+  }
+
+  /**
+   * There are 2 rows in a subquery of the filtered left table, but 12 rows in one of the joined rows.
+   * The other 6 rows come from the subquery of the right table.
+   */
+  @Test
+  public void testUnnestOverJoinWithSeveralMatches()
+  {
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT COUNT(*), COUNT(u.x)
+                FROM foo a
+                JOIN numfoo b ON a.cnt = b.cnt
+                CROSS JOIN UNNEST(ARRAY[a.dim1, b.dim1]) AS u(x)
+                WHERE LOWER(a.dim2) = 'a'"""
+        )
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 8))
+        .expectedResults(ImmutableList.of(new Object[]{24L, 24L}))
         .run();
   }
 
@@ -5942,7 +6012,7 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.SLIGHTLY_WORSE_PLAN)
+  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.SLIGHTLY_WORSE_FILTER_PUSHED_TO_JOIN_OPERAND)
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testVirtualColumnOnMVFilterJoinExpression(Map<String, Object> queryContext)
@@ -6004,7 +6074,7 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.SLIGHTLY_WORSE_PLAN)
+  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.DEFINETLY_WORSE_PLAN)
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testVirtualColumnOnMVFilterMultiJoinExpression(Map<String, Object> queryContext)
@@ -6744,11 +6814,14 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   {
     Map<String, Object> context = new HashMap<>(QUERY_CONTEXT_DEFAULT);
     testQuery(
-        "with t1 as (\n"
-        + "select * from foo, unnest(MV_TO_ARRAY(\"dim3\")) as u(d3)\n"
-        + ")\n"
-        + "select t1.dim3, t1.d3, t2.dim2 from t1 JOIN numfoo as t2\n"
-        + "ON t1.d3 = t2.\"dim2\"",
+        """
+            with t1 as (
+              select *
+              from foo, unnest(MV_TO_ARRAY("dim3")) as u(d3)
+            )
+            select t1.dim3, t1.d3, t2.dim2
+            from t1
+            JOIN numfoo as t2 ON t1.d3 = t2."dim2\"""",
         context,
         ImmutableList.of(
             newScanQueryBuilder()
@@ -6849,12 +6922,22 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   {
     Map<String, Object> context = new HashMap<>(QUERY_CONTEXT_DEFAULT);
     testQuery(
-        "with t1 as (\n"
-        + "select * from (SELECT * from foo JOIN (select dim2 as t from foo where dim2 IN ('a','b','ab','abc')) ON dim2=t), "
-        + " unnest(MV_TO_ARRAY(\"dim3\")) as u(d3) \n"
-        + ")\n"
-        + "select t1.dim3, t1.d3, t2.dim2 from t1 JOIN numfoo as t2\n"
-        + "ON t1.d3 = t2.\"dim2\"",
+        """
+            with t1 as (
+              select *
+              from (
+                SELECT *
+                from foo
+                JOIN (
+                  select dim2 as t
+                  from foo
+                  where dim2 IN ('a','b','ab','abc')
+                ) ON dim2=t
+              ), unnest(MV_TO_ARRAY("dim3")) as u(d3)
+            )
+            select t1.dim3, t1.d3, t2.dim2
+            from t1
+            JOIN numfoo as t2 ON t1.d3 = t2."dim2\"""",
         context,
         ImmutableList.of(
             newScanQueryBuilder()
@@ -6917,11 +7000,15 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   public void testSelfJoinsWithUnnestOnLeftAndRight()
   {
     Map<String, Object> context = new HashMap<>(QUERY_CONTEXT_DEFAULT);
-    String sql = "with t1 as (\n"
-        + "select * from foo, unnest(MV_TO_ARRAY(\"dim3\")) as u(d3)\n"
-        + ")\n"
-        + "select t1.dim3, t1.d3, t2.dim2 from t1 JOIN t1 as t2\n"
-        + "ON t1.d3 = t2.d3";
+    final String sql =
+        """
+            with t1 as (
+              select *
+              from foo, unnest(MV_TO_ARRAY("dim3")) as u(d3)
+            )
+            select t1.dim3, t1.d3, t2.dim2
+            from t1
+            JOIN t1 as t2 ON t1.d3 = t2.d3""";
     ImmutableList<Query<?>> expectedQueries =
         ImmutableList.of(
             newScanQueryBuilder()

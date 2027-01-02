@@ -264,6 +264,39 @@ public class FrameBasedIndexedTableTest extends InitializedNullHandlingTest
   }
 
   @Test
+  public void testMultiValueStringKeyColumnWithStringType() throws IOException
+  {
+    final RowSignature signature = RowSignature.builder().add(MULTI_VALUE_COLUMN, ColumnType.STRING).build();
+    final List<Object[]> rows = ImmutableList.of(
+        new Object[]{ImmutableList.of("a", "b")},
+        new Object[]{"b"},
+        new Object[]{ImmutableList.of()}
+    );
+    final FrameWriterFactory frameWriterFactory = FrameWriters.makeColumnBasedFrameWriterFactory(
+        new SingleMemoryAllocatorFactory(HeapMemoryAllocator.unlimited()),
+        signature,
+        new ArrayList<>()
+    );
+    final Pair<Cursor, Closeable> cursor = IterableRowsCursorHelper.getCursorFromIterable(rows, signature);
+
+    try (final Closeable ignored = cursor.rhs) {
+      final Frame frame = Iterables.getOnlyElement(
+          FrameCursorUtils.cursorToFramesSequence(cursor.lhs, frameWriterFactory).toList()
+      );
+      final IndexedTable.Index index = new FrameBasedIndexedTable(
+          new FrameBasedInlineDataSource(ImmutableList.of(new FrameSignaturePair(frame, signature)), signature),
+          ImmutableSet.of(MULTI_VALUE_COLUMN),
+          "test"
+      ).columnIndex(0);
+
+      Assertions.assertTrue(index.hasMultipleValuesPerRow());
+      Assertions.assertEquals(ImmutableSet.of(0), index.find("a"));
+      Assertions.assertEquals(ImmutableSet.of(0, 1), index.find("b"));
+      Assertions.assertEquals(ImmutableSet.of(2), index.find(null));
+    }
+  }
+
+  @Test
   public void testLongKeyColumn()
   {
     final Long[] vals = new Long[]{null, 1L, 2L, 4L, 5L};

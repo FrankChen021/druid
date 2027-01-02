@@ -17,19 +17,21 @@
  * under the License.
  */
 
-package org.apache.druid.jdbc;
-
-import java.lang.annotation.ElementType;
-import java.lang.annotation.Retention;
-import java.lang.annotation.RetentionPolicy;
-import java.lang.annotation.Target;
+package org.apache.druid.server.system.table;
 
 /**
- * Marks a method that deliberately calls an API listed in {@code codestyle/druid-forbidden-apis.txt}.
+ * Which nodes a cluster-scoped read of a system table reads rows from.
  */
-@Retention(RetentionPolicy.CLASS)
-@Target({ElementType.METHOD, ElementType.CONSTRUCTOR, ElementType.FIELD, ElementType.TYPE})
-@interface SuppressForbidden
+public enum SystemTableTargetNodes
 {
-  String reason();
+  /**
+   * Every discovered service with one of the table's node roles contributes its own rows, gathered by the Broker.
+   */
+  ALL_NODES,
+
+  /**
+   * Only the current leader among the services with the table's single node role serves the table, such as
+   * {@code sys.tasks} on the leader Overlord. Standby services don't own the table's state.
+   */
+  LEADER_ONLY
 }

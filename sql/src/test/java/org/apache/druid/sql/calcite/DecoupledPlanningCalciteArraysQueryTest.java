@@ -33,6 +33,28 @@ public class DecoupledPlanningCalciteArraysQueryTest extends CalciteArraysQueryT
   @RegisterExtension
   DecoupledExtension decoupledExtension = new DecoupledExtension(this);
 
+  @Test
+  public void testUnnestArrayOfNumbersAsStrings()
+  {
+    // MV_TO_ARRAY converts the numbers of an array to strings, so '1.10' is another value than 1.1.
+    skipVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT u, COUNT(*)
+                FROM arrays
+                CROSS JOIN UNNEST(MV_TO_ARRAY(arrayDouble)) AS t(u)
+                WHERE u IN ('1.10', '2.2')
+                GROUP BY u"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"2.2", 6L}
+            )
+        )
+        .run();
+  }
+
   @Override
   protected QueryTestBuilder testBuilder()
   {
@@ -87,6 +109,23 @@ public class DecoupledPlanningCalciteArraysQueryTest extends CalciteArraysQueryT
             CROSS JOIN UNNEST(ARRAY[dim1, dim2]) AS t(d)
             WHERE ARRAY[d, 'x'][1] = 'a'""",
         expectedError
+    );
+  }
+
+  @Test
+  public void testUnplannableAggregationOfSortedSubquery()
+  {
+    // The subquery works, so the message must not blame its sort.
+    assertQueryIsUnplannable(
+        """
+            SELECT ARRAY_AGG(dim1 ORDER BY m1)
+            FROM (
+              SELECT *
+              FROM (SELECT * FROM foo LIMIT 10)
+              ORDER BY dim1
+              LIMIT 3
+            )""",
+        "Query could not be planned. A possible reason is [Aggregation [ARRAY_AGG("
     );
   }
 }

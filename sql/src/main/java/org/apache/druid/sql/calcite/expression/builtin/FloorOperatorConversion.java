@@ -32,6 +32,7 @@ import org.apache.druid.sql.calcite.planner.Calcites;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 
 import javax.annotation.Nullable;
+import java.util.List;
 
 public class FloorOperatorConversion implements SqlOperatorConversion
 {
@@ -56,10 +57,20 @@ public class FloorOperatorConversion implements SqlOperatorConversion
       return OperatorConversions.convertDirectCall(plannerContext, rowSignature, call, "floor");
     } else if (call.getOperands().size() == 2) {
       // FLOOR(expr TO timeUnit) -- time FLOOR
+      final List<DruidExpression> functionArgs = TimeFloorOperatorConversion.toTimestampFloorOrCeilArgs(
+          plannerContext,
+          rowSignature,
+          call.getOperands()
+      );
+
+      if (functionArgs == null) {
+        return null;
+      }
+
       return DruidExpression.ofFunctionCall(
           Calcites.getColumnTypeForRelDataType(rexNode.getType()),
           "timestamp_floor",
-          TimeFloorOperatorConversion.toTimestampFloorOrCeilArgs(plannerContext, rowSignature, call.getOperands())
+          functionArgs
       );
     } else {
       throw new ISE("Unexpected number of arguments");
