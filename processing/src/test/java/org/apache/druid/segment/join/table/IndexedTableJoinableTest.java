@@ -28,6 +28,7 @@ import org.apache.druid.query.InlineDataSource;
 import org.apache.druid.query.dimension.DefaultDimensionSpec;
 import org.apache.druid.query.dimension.DimensionSpec;
 import org.apache.druid.query.filter.InDimFilter;
+import org.apache.druid.query.filter.NullFilter;
 import org.apache.druid.segment.ColumnSelectorFactory;
 import org.apache.druid.segment.ColumnValueSelector;
 import org.apache.druid.segment.ConstantDimensionSelector;
@@ -36,6 +37,8 @@ import org.apache.druid.segment.column.ColumnCapabilities;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.segment.column.ValueType;
+import org.apache.druid.segment.filter.NotFilter;
+import org.apache.druid.segment.filter.SelectorFilter;
 import org.apache.druid.segment.join.JoinConditionAnalysis;
 import org.apache.druid.segment.join.JoinMatcher;
 import org.apache.druid.segment.join.Joinable;
@@ -423,14 +426,28 @@ public class IndexedTableJoinableTest
   }
 
   @Test
-  public void hasMultipleValues()
+  public void matchesRowWithMultipleValues()
   {
     final IndexedTableJoinable joinable = makeMultiValueJoinable(KEY_COLUMN);
 
-    Assertions.assertTrue(joinable.hasMultipleValues(KEY_COLUMN));
-    Assertions.assertFalse(joinable.hasMultipleValues(VALUE_COLUMN));
-    Assertions.assertFalse(joinable.hasMultipleValues(UNKNOWN_COLUMN));
-    Assertions.assertFalse(target.hasMultipleValues(KEY_COLUMN));
+    // The second value of the last row with several values.
+    Assertions.assertTrue(joinable.matchesRowWithMultipleValues(KEY_COLUMN, new SelectorFilter(KEY_COLUMN, "c")));
+    Assertions.assertFalse(joinable.matchesRowWithMultipleValues(KEY_COLUMN, new SelectorFilter(KEY_COLUMN, "d")));
+    Assertions.assertFalse(joinable.matchesRowWithMultipleValues(KEY_COLUMN, NullFilter.forColumn(KEY_COLUMN)));
+
+    // Only a row without the value "a" passes, and only a row without the value "b".
+    Assertions.assertTrue(
+        joinable.matchesRowWithMultipleValues(KEY_COLUMN, new NotFilter(new SelectorFilter(KEY_COLUMN, "a")))
+    );
+    Assertions.assertFalse(
+        joinable.matchesRowWithMultipleValues(KEY_COLUMN, new NotFilter(new SelectorFilter(KEY_COLUMN, "b")))
+    );
+
+    Assertions.assertFalse(joinable.matchesRowWithMultipleValues(VALUE_COLUMN, new SelectorFilter(VALUE_COLUMN, "1")));
+    Assertions.assertFalse(
+        joinable.matchesRowWithMultipleValues(UNKNOWN_COLUMN, NullFilter.forColumn(UNKNOWN_COLUMN))
+    );
+    Assertions.assertFalse(target.matchesRowWithMultipleValues(KEY_COLUMN, new SelectorFilter(KEY_COLUMN, "foo")));
   }
 
   @Test

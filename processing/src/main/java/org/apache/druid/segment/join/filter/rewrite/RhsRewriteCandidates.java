@@ -23,12 +23,15 @@ import org.apache.druid.query.filter.Filter;
 import org.apache.druid.segment.filter.Filters;
 import org.apache.druid.segment.filter.OrFilter;
 import org.apache.druid.segment.filter.SelectorFilter;
+import org.apache.druid.segment.filter.TrueFilter;
 import org.apache.druid.segment.join.JoinableClause;
 import org.apache.druid.segment.join.filter.Equiconditions;
 import org.apache.druid.segment.join.filter.JoinableClauses;
 
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -91,7 +94,36 @@ public class RhsRewriteCandidates
 
       rhsRewriteCandidate.ifPresent(rhsRewriteCandidates::add);
     }
+    rhsRewriteCandidates.removeIf(
+        candidate -> candidate.isDirectRewrite() && matchRowWithMultipleValues(normalizedJoinTableClauses, candidate)
+    );
     return new RhsRewriteCandidates(rhsRewriteCandidates);
+  }
+
+  /**
+   * Returns whether an RHS row that has several values in the join column of the candidate can pass all clauses.
+   * Such a row may pass them with one value and be joined by another one, so the LHS can't be filtered by this column.
+   */
+  private static boolean matchRowWithMultipleValues(
+      List<Filter> normalizedJoinTableClauses,
+      RhsRewriteCandidate candidate
+  )
+  {
+    final JoinableClause joinableClause = candidate.getJoinableClause();
+    final String columnName = joinableClause.unprefix(candidate.getRhsColumn());
+    final List<Filter> filtersOnColumn = new ArrayList<>();
+
+    for (Filter orClause : normalizedJoinTableClauses) {
+      if (orClause.supportsRequiredColumnRewrite()
+          && orClause.getRequiredColumns().equals(Set.of(candidate.getRhsColumn()))) {
+        filtersOnColumn.add(orClause.rewriteRequiredColumns(Map.of(candidate.getRhsColumn(), columnName)));
+      }
+    }
+
+    return joinableClause.getJoinable().matchesRowWithMultipleValues(
+        columnName,
+        Filters.maybeAnd(filtersOnColumn).orElse(TrueFilter.instance())
+    );
   }
 
   private static Optional<RhsRewriteCandidate> determineRhsRewriteCandidatesForSingleFilter(
@@ -106,9 +138,7 @@ public class RhsRewriteCandidates
     if (equiconditions.doesFilterSupportDirectJoinFilterRewrite(orClause)) {
       String reqColumn = orClause.getRequiredColumns().iterator().next();
       JoinableClause joinableClause = joinableClauses.getColumnFromJoinIfExists(reqColumn);
-      // If a row of the RHS column has several values, the filter may match one of them, and the LHS may be another one.
-      if (joinableClause != null
-          && !joinableClause.getJoinable().hasMultipleValues(joinableClause.unprefix(reqColumn))) {
+      if (joinableClause != null) {
         return Optional.of(
             new RhsRewriteCandidate(
                 joinableClause,

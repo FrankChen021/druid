@@ -2054,7 +2054,54 @@ public class JoinFilterAnalyzerTest extends BaseHashJoinSegmentCursorFactoryTest
 
 
   @Test
-  public void test_filterPushDown_dontRewriteFilterOnRHSJoinColumnWithSeveralValuesPerRow()
+  public void test_filterPushDown_dontRewriteFilterOnRHSJoinColumnThatMatchesRowWithSeveralValues()
+  {
+    final Filter originalFilter = new SelectorFilter("c.regionIsoCodes", "QC");
+
+    // The row of Canada passes the filter with "QC", but it also joins with "ON".
+    verifyFilterOnRHSJoinColumnWithSeveralValuesPerRow(
+        originalFilter,
+        ImmutableList.of(
+            new Object[]{"Didier Leclair", "ON", "Canada"},
+            new Object[]{"Les Argonautes", "QC", "Canada"},
+            new Object[]{"Sarah Michelle Gellar", "ON", "Canada"}
+        ),
+        new JoinFilterSplit(null, originalFilter, ImmutableSet.of())
+    );
+  }
+
+  @Test
+  public void test_filterPushDown_rewriteFilterOnRHSJoinColumnThatMatchesNoRowWithSeveralValues()
+  {
+    // The row of Canada passes the second filter, but not the first one.
+    final Filter originalFilter = new AndFilter(
+        ImmutableList.of(
+            new SelectorFilter("c.regionIsoCodes", "NSW"),
+            new NotFilter(new SelectorFilter("c.regionIsoCodes", "VA"))
+        )
+    );
+
+    verifyFilterOnRHSJoinColumnWithSeveralValuesPerRow(
+        originalFilter,
+        ImmutableList.<Object[]>of(new Object[]{"Peremptory norm", "NSW", "Australia"}),
+        new JoinFilterSplit(
+            new AndFilter(
+                ImmutableList.of(
+                    new SelectorFilter("regionIsoCode", "NSW"),
+                    new NotFilter(new SelectorFilter("regionIsoCode", "VA"))
+                )
+            ),
+            originalFilter,
+            ImmutableSet.of()
+        )
+    );
+  }
+
+  private void verifyFilterOnRHSJoinColumnWithSeveralValuesPerRow(
+      final Filter originalFilter,
+      final List<Object[]> expectedRows,
+      final JoinFilterSplit expectedFilterSplit
+  )
   {
     final InlineDataSource countries = InlineDataSource.fromIterable(
         ImmutableList.of(
@@ -2079,7 +2126,6 @@ public class JoinFilterAnalyzerTest extends BaseHashJoinSegmentCursorFactoryTest
             JoinConditionAnalysis.forExpression("regionIsoCode == \"c.regionIsoCodes\"", "c.", ExprMacroTable.nil())
         )
     );
-    final Filter originalFilter = new SelectorFilter("c.regionIsoCodes", "QC");
 
     final JoinFilterPreAnalysis joinFilterPreAnalysis = makeDefaultConfigPreAnalysis(
         originalFilter,
@@ -2093,7 +2139,6 @@ public class JoinFilterAnalyzerTest extends BaseHashJoinSegmentCursorFactoryTest
         joinFilterPreAnalysis
     );
 
-    // The row of Canada passes the filter with "QC", but it also joins with "ON".
     JoinTestHelper.verifyCursor(
         cursorFactory.makeCursorHolder(
             CursorBuildSpec.builder().setFilter(originalFilter).build()
@@ -2103,17 +2148,10 @@ public class JoinFilterAnalyzerTest extends BaseHashJoinSegmentCursorFactoryTest
             "regionIsoCode",
             "c.countryName"
         ),
-        ImmutableList.of(
-            new Object[]{"Didier Leclair", "ON", "Canada"},
-            new Object[]{"Les Argonautes", "QC", "Canada"},
-            new Object[]{"Sarah Michelle Gellar", "ON", "Canada"}
-        )
+        expectedRows
     );
 
-    Assertions.assertEquals(
-        new JoinFilterSplit(null, originalFilter, ImmutableSet.of()),
-        split(joinFilterPreAnalysis)
-    );
+    Assertions.assertEquals(expectedFilterSplit, split(joinFilterPreAnalysis));
   }
 
   @Test

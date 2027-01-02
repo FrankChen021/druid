@@ -23,9 +23,12 @@ import com.google.common.collect.ImmutableSet;
 import it.unimi.dsi.fastutil.ints.IntBidirectionalIterator;
 import it.unimi.dsi.fastutil.ints.IntSortedSet;
 import org.apache.druid.java.util.common.io.Closer;
+import org.apache.druid.query.filter.Filter;
 import org.apache.druid.query.filter.InDimFilter;
+import org.apache.druid.query.filter.ValueMatcher;
 import org.apache.druid.segment.ColumnSelectorFactory;
 import org.apache.druid.segment.DimensionHandlerUtils;
+import org.apache.druid.segment.SimpleAscendingOffset;
 import org.apache.druid.segment.column.ColumnCapabilities;
 import org.apache.druid.segment.join.JoinConditionAnalysis;
 import org.apache.druid.segment.join.JoinMatcher;
@@ -72,13 +75,35 @@ public class IndexedTableJoinable implements Joinable
   }
 
   @Override
-  public boolean hasMultipleValues(String columnName)
+  public boolean matchesRowWithMultipleValues(String columnName, Filter filter)
   {
     final int columnPosition = table.rowSignature().indexOf(columnName);
 
-    return columnPosition >= 0
-           && table.keyColumns().contains(columnName)
-           && table.columnIndex(columnPosition).hasMultipleValuesPerRow();
+    if (columnPosition < 0
+        || !table.keyColumns().contains(columnName)
+        || !table.columnIndex(columnPosition).hasMultipleValuesPerRow()) {
+      return false;
+    }
+
+    final RowValues rowValues = rowValues(columnPosition);
+
+    try (final Closer closer = Closer.create()) {
+      final IndexedTable.Reader reader = closer.register(table.columnReader(columnPosition));
+      final SimpleAscendingOffset offset = new SimpleAscendingOffset(table.numRows());
+      final ValueMatcher matcher =
+          filter.makeMatcher(new IndexedTableColumnSelectorFactory(table, offset::getOffset, closer));
+
+      for (; offset.withinBounds(); offset.increment()) {
+        if (rowValues.countValues(reader.read(offset.getOffset())) > 1 && matcher.matches(false)) {
+          return true;
+        }
+      }
+
+      return false;
+    }
+    catch (IOException e) {
+      throw new RuntimeException(e);
+    }
   }
 
   @Override

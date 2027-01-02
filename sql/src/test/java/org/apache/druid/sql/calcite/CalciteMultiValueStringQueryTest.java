@@ -27,6 +27,7 @@ import org.apache.druid.math.expr.ExpressionProcessing;
 import org.apache.druid.query.Druids;
 import org.apache.druid.query.QueryContext;
 import org.apache.druid.query.QueryContexts;
+import org.apache.druid.query.QueryUnsupportedException;
 import org.apache.druid.query.aggregation.CountAggregatorFactory;
 import org.apache.druid.query.aggregation.ExpressionLambdaAggregatorFactory;
 import org.apache.druid.query.aggregation.FilteredAggregatorFactory;
@@ -3097,6 +3098,17 @@ public class CalciteMultiValueStringQueryTest extends BaseCalciteQueryTest
         )
     );
 
+    // The join finds the right row by "a". It passes the first condition by the left row, and the second one by "b".
+    testJoinResults(
+        queryContext,
+        """
+            SELECT a.m1, b.m1
+            FROM foo a
+            JOIN foo b ON a.dim2 = b.dim3
+            WHERE (b.dim3 = 'd' OR a.m1 = 1) AND (b.dim3 = 'b' OR a.m1 = 2)""",
+        ImmutableList.<Object[]>of(new Object[]{1.0f, 1.0f})
+    );
+
     // The filter uses the right table of the first join.
     testJoinResults(
         queryContext,
@@ -3111,6 +3123,35 @@ public class CalciteMultiValueStringQueryTest extends BaseCalciteQueryTest
             new Object[]{null, 6.0f}
         )
     );
+  }
+
+  @Test
+  public void testJoinConditionOnMultiValueColumnsOfBothTables()
+  {
+    // The filter finds only a right row with one value, so no left row with several values gets to the join.
+    testJoinResults(
+        QUERY_CONTEXT_DEFAULT,
+        """
+            SELECT a.m1, b.m1
+            FROM foo a
+            JOIN foo b ON a.dim3 = b.dim3
+            WHERE b.dim3 = 'd'""",
+        ImmutableList.<Object[]>of(new Object[]{3.0f, 3.0f})
+    );
+
+    // Joins don't support left rows with several values, and it would be wrong to lose them silently.
+    final QueryUnsupportedException e = Assertions.assertThrows(
+        QueryUnsupportedException.class,
+        () -> testJoinResults(
+            QUERY_CONTEXT_DEFAULT,
+            """
+                SELECT a.m1, b.m1
+                FROM foo a
+                JOIN foo b ON a.dim3 = b.dim3""",
+            ImmutableList.of()
+        )
+    );
+    Assertions.assertEquals("Joining against a multi-value dimension is not supported.", e.getMessage());
   }
 
   @MethodSource("provideQueryContexts")
