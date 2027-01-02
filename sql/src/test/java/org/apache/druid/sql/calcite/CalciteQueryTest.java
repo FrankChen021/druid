@@ -186,6 +186,25 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testInformationSchemaRowConstructor()
+  {
+    msqIncompatible();
+    // Calcite evaluates the row constructor, because Druid has no expression for it.
+    testQuery(
+        """
+            SELECT (1, 2)
+            FROM INFORMATION_SCHEMA.SCHEMATA
+            WHERE SCHEMA_NAME = 'druid'""",
+        QUERY_CONTEXT_DEFAULT,
+        ImmutableList.of(),
+        (sql, result) -> {
+          Assertions.assertEquals(1, result.results.size());
+          Assertions.assertArrayEquals(new Object[]{1, 2}, (Object[]) result.results.get(0)[0]);
+        }
+    );
+  }
+
+  @Test
   public void testInformationSchemaTables_regularUser()
   {
     msqIncompatible();
@@ -6974,6 +6993,78 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
         PLANNER_CONFIG_NO_HLL,
         "SELECT unique_dim1, COUNT(*) FROM druid.foo GROUP BY 1",
         "SQL requires a group-by on a column with type [COMPLEX<hyperUnique>] that is unsupported."
+    );
+  }
+
+  @Test
+  public void testUnplannableUnsupportedOperator()
+  {
+    final String expectedError =
+        "Query could not be planned. A possible reason is [SQL query requires 'ITEM' operator that is not supported.]";
+
+    assertQueryIsUnplannable(
+        """
+            SELECT ARRAY[dim1, dim2][1]
+            FROM foo""",
+        expectedError
+    );
+    assertQueryIsUnplannable(
+        """
+            SELECT dim1
+            FROM foo
+            WHERE ARRAY[dim1, dim2][1] = 'a'""",
+        expectedError
+    );
+    assertQueryIsUnplannable(
+        """
+            SELECT FLOOR(ARRAY[__time, __time][1] TO DAY)
+            FROM foo""",
+        expectedError
+    );
+    assertQueryIsUnplannable(
+        """
+            SELECT CEIL(ARRAY[__time, __time][1] TO DAY)
+            FROM foo""",
+        expectedError
+    );
+    assertQueryIsUnplannable(
+        """
+            SELECT MAX(ARRAY[m1, m2][1])
+            FROM foo""",
+        expectedError
+    );
+    assertQueryIsUnplannable(
+        """
+            SELECT ARRAY_CONCAT_AGG(ARRAY[ARRAY[dim1, dim2][1]])
+            FROM foo""",
+        expectedError
+    );
+    assertQueryIsUnplannable(
+        """
+            SELECT COUNT(*) FILTER (WHERE ARRAY[dim1, dim2][1] = 'a')
+            FROM foo""",
+        expectedError
+    );
+    assertQueryIsUnplannable(
+        """
+            SELECT ARRAY[dim1, dim2][1], COUNT(*)
+            FROM foo
+            GROUP BY 1""",
+        expectedError
+    );
+    assertQueryIsUnplannable(
+        """
+            SELECT ARRAY[MAX(m1), MAX(m2)][1]
+            FROM foo""",
+        expectedError
+    );
+    assertQueryIsUnplannable(
+        """
+            SELECT dim1
+            FROM foo
+            GROUP BY dim1
+            HAVING ARRAY[MAX(m1), MAX(m2)][1] > 1""",
+        expectedError
     );
   }
 

@@ -74,6 +74,7 @@ import org.apache.druid.server.security.Action;
 import org.apache.druid.server.security.Resource;
 import org.apache.druid.server.security.ResourceAction;
 import org.apache.druid.sql.calcite.planner.querygen.DruidQueryGenerator;
+import org.apache.druid.sql.calcite.rel.CannotBuildQueryException;
 import org.apache.druid.sql.calcite.rel.DruidConvention;
 import org.apache.druid.sql.calcite.rel.DruidQuery;
 import org.apache.druid.sql.calcite.rel.DruidRel;
@@ -236,6 +237,11 @@ public abstract class QueryHandler extends SqlStatementHandler.BaseStatementHand
       DruidException de = Throwables.getCauseOfType(e, DruidException.class);
       if (de != null) {
         throw de;
+      }
+      // The decoupled planner builds the native query from the final plan. It throws this exception if it can't.
+      final CannotBuildQueryException cbqe = Throwables.getCauseOfType(e, CannotBuildQueryException.class);
+      if (cbqe != null && handlerContext.plannerContext().getPlanningError() != null) {
+        throw buildSQLPlanningError(cbqe);
       }
 
       // Exceptions during rule evaluations could be wrapped inside a RuntimeException by VolcanoRuleCall class.
@@ -726,7 +732,7 @@ public abstract class QueryHandler extends SqlStatementHandler.BaseStatementHand
 
   protected abstract QueryMaker buildQueryMaker(RelRoot rootQueryRel) throws ValidationException;
 
-  private DruidException buildSQLPlanningError(RelOptPlanner.CannotPlanException exception)
+  private DruidException buildSQLPlanningError(RuntimeException exception)
   {
     String errorMessage = handlerContext.plannerContext().getPlanningError();
     if (errorMessage == null) {

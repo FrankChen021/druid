@@ -32,6 +32,7 @@ import org.apache.druid.sql.calcite.planner.Calcites;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 
 import javax.annotation.Nullable;
+import java.util.List;
 
 public class CeilOperatorConversion implements SqlOperatorConversion
 {
@@ -56,10 +57,20 @@ public class CeilOperatorConversion implements SqlOperatorConversion
       return OperatorConversions.convertDirectCall(plannerContext, rowSignature, call, "ceil");
     } else if (call.getOperands().size() == 2) {
       // CEIL(expr TO timeUnit) -- time CEIL
+      final List<DruidExpression> functionArgs = TimeFloorOperatorConversion.toTimestampFloorOrCeilArgs(
+          plannerContext,
+          rowSignature,
+          call.getOperands()
+      );
+
+      if (functionArgs == null) {
+        return null;
+      }
+
       return DruidExpression.ofFunctionCall(
           Calcites.getColumnTypeForRelDataType(rexNode.getType()),
           "timestamp_ceil",
-          TimeFloorOperatorConversion.toTimestampFloorOrCeilArgs(plannerContext, rowSignature, call.getOperands())
+          functionArgs
       );
     } else {
       throw new ISE("Unexpected number of arguments");

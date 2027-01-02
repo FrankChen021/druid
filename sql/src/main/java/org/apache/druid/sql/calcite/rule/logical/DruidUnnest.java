@@ -36,6 +36,7 @@ import org.apache.druid.sql.calcite.filtration.Filtration;
 import org.apache.druid.sql.calcite.planner.Calcites;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.querygen.SourceDescProducer;
+import org.apache.druid.sql.calcite.rel.CannotBuildQueryException;
 import org.apache.druid.sql.calcite.rel.DruidJoinQueryRel;
 import org.apache.druid.sql.calcite.rel.logical.DruidLogicalNode;
 
@@ -89,6 +90,9 @@ public class DruidUnnest extends Unnest implements DruidLogicalNode, SourceDescP
         null,
         filter
     );
+    if (dimFilter == null) {
+      throw new CannotBuildQueryException(this, filter);
+    }
     return Filtration.create(dimFilter).optimizeFilterOnly(filterRowSignature).getDimFilter();
   }
 
@@ -99,6 +103,9 @@ public class DruidUnnest extends Unnest implements DruidLogicalNode, SourceDescP
         inputDesc.rowSignature,
         unnestExpr
     );
+    if (expressionToUnnest == null) {
+      throw new CannotBuildQueryException(this, unnestExpr);
+    }
 
     VirtualColumn virtualColumn = expressionToUnnest.toVirtualColumn(
         columnName,

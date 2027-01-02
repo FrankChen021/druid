@@ -423,6 +423,9 @@ public class Expressions
           virtualColumnRegistry,
           Iterables.getOnlyElement(((RexCall) expression).getOperands())
       );
+      if (baseFilter == null) {
+        return null;
+      }
 
       if (kind == SqlKind.IS_TRUE) {
         return IsTrueDimFilter.of(baseFilter);

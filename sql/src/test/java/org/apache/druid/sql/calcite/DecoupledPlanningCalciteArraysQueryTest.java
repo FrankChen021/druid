@@ -21,6 +21,7 @@ package org.apache.druid.sql.calcite;
 
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
 import org.apache.druid.sql.calcite.NotYetSupported.Scope;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 public class DecoupledPlanningCalciteArraysQueryTest extends CalciteArraysQueryTest
@@ -35,5 +36,47 @@ public class DecoupledPlanningCalciteArraysQueryTest extends CalciteArraysQueryT
   protected QueryTestBuilder testBuilder()
   {
     return decoupledExtension.testBuilder();
+  }
+
+  @Test
+  public void testUnplannableUnnestUnsupportedOperator()
+  {
+    final String expectedError =
+        "Query could not be planned. A possible reason is [SQL query requires 'ITEM' operator that is not supported.]";
+
+    // In the array.
+    assertQueryIsUnplannable(
+        """
+            SELECT d
+            FROM foo
+            CROSS JOIN UNNEST(ARRAY[ARRAY[dim1, dim2][1]]) AS t(d)""",
+        expectedError
+    );
+    // In a filter on the unnested column, which becomes a part of the unnest datasource.
+    assertQueryIsUnplannable(
+        """
+            SELECT d
+            FROM foo
+            CROSS JOIN UNNEST(ARRAY[dim1, dim2]) AS t(d)
+            WHERE ARRAY[d, 'x'][1] = 'a'""",
+        expectedError
+    );
+  }
+
+  @Test
+  public void testUnplannableAggregationOfSortedSubquery()
+  {
+    // The subquery works, so the message must not blame its sort.
+    assertQueryIsUnplannable(
+        """
+            SELECT ARRAY_AGG(dim1 ORDER BY m1)
+            FROM (
+              SELECT *
+              FROM (SELECT * FROM foo LIMIT 10)
+              ORDER BY dim1
+              LIMIT 3
+            )""",
+        "Query could not be planned. A possible reason is [Aggregation [ARRAY_AGG("
+    );
   }
 }
