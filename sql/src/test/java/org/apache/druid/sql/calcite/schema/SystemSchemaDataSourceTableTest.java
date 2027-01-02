@@ -29,6 +29,8 @@ import org.easymock.EasyMock;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 public class SystemSchemaDataSourceTableTest
 {
   /**
@@ -98,6 +100,7 @@ public class SystemSchemaDataSourceTableTest
    * and the table has a native datasource.
    * Each case turns off one of these conditions.
    * The mocks are stubs, so the test doesn't depend on the order in which the conditions are checked.
+   * Another engine can opt in, see {@link #testOtherEngineOptsInWithoutFlag}.
    */
   @Test
   public void testSystemSchemaSelectsNativeTablesOnlyWhenEnabledForNativeEngine()
@@ -111,6 +114,10 @@ public class SystemSchemaDataSourceTableTest
     final PlannerContext enabledContext = EasyMock.createMock(PlannerContext.class);
     EasyMock.expect(nativeEngine.name()).andReturn(NativeSqlEngine.NAME).anyTimes();
     EasyMock.expect(bindableEngine.name()).andReturn("bindable").anyTimes();
+    EasyMock.expect(bindableEngine.supportsSystemTableDataSource(bindableContext, "server_properties"))
+            .andReturn(false)
+            .anyTimes();
+    EasyMock.expect(nativeTable.getQualifiedName()).andReturn(List.of("sys", "server_properties")).anyTimes();
     EasyMock.expect(disabledContext.useDruidEngineForSystemTables()).andReturn(false).anyTimes();
     EasyMock.expect(disabledContext.getEngine()).andReturn(nativeEngine).anyTimes();
     EasyMock.expect(bindableContext.useDruidEngineForSystemTables()).andReturn(true).anyTimes();
@@ -135,6 +142,34 @@ public class SystemSchemaDataSourceTableTest
     Assertions.assertFalse(SystemSchema.canUseSystemTableDataSource(nativeTable, bindableContext));
     Assertions.assertFalse(SystemSchema.canUseSystemTableDataSource(bindableOnlyTable, enabledContext));
     Assertions.assertTrue(SystemSchema.canUseSystemTableDataSource(nativeTable, enabledContext));
+  }
+
+  /**
+   * An engine other than the native engine opts in per table, whatever the flag says.
+   * Like the native engine, it can't read a table that offers no datasource, which is the case for every system table
+   * when {@code druid.query.enableDruidEngineForSystemTables} is off.
+   */
+  @Test
+  public void testOtherEngineOptsInWithoutFlag()
+  {
+    final RelOptTable enabledTable = EasyMock.createMock(RelOptTable.class);
+    final RelOptTable disabledTable = EasyMock.createMock(RelOptTable.class);
+    final SqlEngine engine = EasyMock.createMock(SqlEngine.class);
+    final PlannerContext plannerContext = EasyMock.createMock(PlannerContext.class);
+    EasyMock.expect(enabledTable.unwrap(SystemTableDataSourceTable.class))
+            .andReturn(ServerPropertiesDataSourceTable::new)
+            .anyTimes();
+    EasyMock.expect(enabledTable.getQualifiedName()).andReturn(List.of("sys", "server_properties")).anyTimes();
+    EasyMock.expect(disabledTable.unwrap(SystemTableDataSourceTable.class)).andReturn(() -> null).anyTimes();
+    EasyMock.expect(engine.name()).andReturn("other").anyTimes();
+    EasyMock.expect(engine.supportsSystemTableDataSource(plannerContext, "server_properties"))
+            .andReturn(true)
+            .anyTimes();
+    EasyMock.expect(plannerContext.getEngine()).andReturn(engine).anyTimes();
+    EasyMock.replay(enabledTable, disabledTable, engine, plannerContext);
+
+    Assertions.assertTrue(SystemSchema.canUseSystemTableDataSource(enabledTable, plannerContext));
+    Assertions.assertFalse(SystemSchema.canUseSystemTableDataSource(disabledTable, plannerContext));
   }
 
   private static SystemSchema.ServersTable serversTable(final boolean enableDruidEngineForSystemTables)
