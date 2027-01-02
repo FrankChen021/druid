@@ -20,9 +20,15 @@
 package org.apache.druid.sql.calcite;
 
 import com.google.common.collect.ImmutableList;
+import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.RegisterExtension;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTest
 {
@@ -36,6 +42,83 @@ public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTes
   protected QueryTestBuilder testBuilder()
   {
     return decoupledExtension.testBuilder();
+  }
+
+  @Test
+  public void testUnionAllOfManyNestedQueries()
+  {
+    skipVectorize();
+    String input =
+        """
+            SELECT dim1, m1
+            FROM foo""";
+    for (int i = 0; i < 10; i++) {
+      input = StringUtils.format(
+          """
+              SELECT dim1, m1 + 1 AS m1
+              FROM (%s)
+              WHERE m1 > %d""",
+          input,
+          i
+      );
+    }
+    // Window functions are only supported after a rule rewrote them, and other rules have to be applied more than 1,200 times before that.
+    final String arm = StringUtils.format(
+        """
+            SELECT ROW_NUMBER() OVER () AS r
+            FROM (%s)""",
+        input
+    );
+    testBuilder()
+        .sql(
+            StringUtils.format(
+                """
+                    SELECT SUM(r)
+                    FROM (%s)""",
+                String.join("\nUNION ALL\n", Collections.nCopies(60, arm))
+            )
+        )
+        .expectedResults(ImmutableList.of(new Object[]{1260L}))
+        .run();
+  }
+
+  @Test
+  @Timeout(20)
+  public void testUnionAllOfManyQueriesSortedByLabel()
+  {
+    skipVectorize();
+    final List<String> inputs = new ArrayList<>();
+    for (int i = 0; i < 100; i++) {
+      inputs.add(
+          StringUtils.format(
+              """
+                  SELECT 'source%d' AS source, dim1
+                  FROM foo
+                  WHERE m1 = 1""",
+              i
+          )
+      );
+    }
+    // Rules can undo each other if a sort key is a constant in the inputs of a union.
+    // The planner has to stop them early, because it searches the whole plan again after each rule application.
+    testBuilder()
+        .sql(
+            StringUtils.format(
+                """
+                    %s
+                    ORDER BY source
+                    LIMIT 3""",
+                String.join("\nUNION ALL\n", inputs)
+            )
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"source0", ""},
+                new Object[]{"source1", ""},
+                new Object[]{"source10", ""}
+            )
+        )
+        .run();
   }
 
   @Test
