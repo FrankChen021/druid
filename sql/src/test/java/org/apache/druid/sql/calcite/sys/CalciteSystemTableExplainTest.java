@@ -30,7 +30,7 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Tests that {@code EXPLAIN PLAN FOR} shows the Scan that the Broker sends to each service to fetch a system table.
- * The plans of more queries are in {@code systemTableFetch.iq}, which {@code SqlQuidemTest} runs.
+ * The plans of more queries are in {@code systemTableQueryPlan.iq}, which {@code SqlQuidemTest} runs.
  */
 public class CalciteSystemTableExplainTest extends BaseCalciteQueryTest
 {
