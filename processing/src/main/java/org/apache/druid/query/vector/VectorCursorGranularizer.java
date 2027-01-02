@@ -152,11 +152,13 @@ public class VectorCursorGranularizer
           startOffset++;
         }
 
-        // Find end of bucketInterval: the first row (from the back) whose timestamp is still within the bucket.
-        for (endOffset = vectorSize - 1;
-             endOffset >= startOffset && timestamps[endOffset] < timeStart;
-             endOffset--) {
-          // nothing needed, "for" is doing the work.
+        // Find end of bucketInterval: one past the last row whose timestamp is still within the bucket, or
+        // startOffset if no row of the vector is within the bucket.
+        if (startOffset < vectorSize && timestamps[vectorSize - 1] >= timeStart) {
+          // The rest of the vector is in the bucket. This is the common case when buckets are larger than vectors.
+          endOffset = vectorSize;
+        } else {
+          endOffset = findFirstBefore(timestamps, startOffset, vectorSize, timeStart);
         }
       } else {
         // Skip "offset" to start of bucketInterval.
@@ -164,17 +166,15 @@ public class VectorCursorGranularizer
           startOffset++;
         }
 
-        // Find end of bucketInterval.
-        for (endOffset = vectorSize - 1;
-             endOffset >= startOffset && timestamps[endOffset] >= timeEnd;
-             endOffset--) {
-          // nothing needed, "for" is doing the work.
+        // Find end of bucketInterval: one past the last row whose timestamp is still within the bucket, or
+        // startOffset if no row of the vector is within the bucket.
+        if (startOffset < vectorSize && timestamps[vectorSize - 1] < timeEnd) {
+          // The rest of the vector is in the bucket. This is the common case when buckets are larger than vectors.
+          endOffset = vectorSize;
+        } else {
+          endOffset = findFirstAtOrAfter(timestamps, startOffset, vectorSize, timeEnd);
         }
       }
-
-      // Adjust: endOffset is now pointing at the last row to aggregate, but we want it
-      // to be one _past_ the last row.
-      endOffset++;
     } else {
       endOffset = vectorSize;
     }
@@ -214,5 +214,47 @@ public class VectorCursorGranularizer
   public int getEndOffset()
   {
     return endOffset;
+  }
+
+  /**
+   * Binary search over timestamps that are in ascending order, as the ones of a time-ascending cursor are. Returns the
+   * first position in [from, to) whose timestamp is at or after "timestamp", or "to" if there is none.
+   */
+  private static int findFirstAtOrAfter(final long[] timestamps, final int from, final int to, final long timestamp)
+  {
+    int low = from;
+    int high = to;
+
+    while (low < high) {
+      final int mid = (low + high) >>> 1;
+      if (timestamps[mid] < timestamp) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+
+    return low;
+  }
+
+  /**
+   * Binary search over timestamps that are in descending order, as the ones of a time-descending cursor are. Returns
+   * the first position in [from, to) whose timestamp is before "timestamp", or "to" if there is none.
+   */
+  private static int findFirstBefore(final long[] timestamps, final int from, final int to, final long timestamp)
+  {
+    int low = from;
+    int high = to;
+
+    while (low < high) {
+      final int mid = (low + high) >>> 1;
+      if (timestamps[mid] >= timestamp) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+
+    return low;
   }
 }
