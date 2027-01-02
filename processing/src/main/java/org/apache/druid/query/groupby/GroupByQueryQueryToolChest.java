@@ -298,7 +298,8 @@ public class GroupByQueryQueryToolChest extends QueryToolChest<ResultRow, GroupB
             resource,
             groupingEngine.processSubqueryResult(
                 subquery,
-                query, resource,
+                GroupingEngine.withoutSubtotals(query),
+                resource,
                 finalizingResults,
                 false,
                 perQueryStats

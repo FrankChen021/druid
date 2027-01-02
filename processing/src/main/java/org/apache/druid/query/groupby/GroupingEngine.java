@@ -74,6 +74,7 @@ import org.apache.druid.query.groupby.epinephelinae.vector.VectorGroupByEngine;
 import org.apache.druid.query.groupby.orderby.DefaultLimitSpec;
 import org.apache.druid.query.groupby.orderby.LimitSpec;
 import org.apache.druid.query.groupby.orderby.NoopLimitSpec;
+import org.apache.druid.query.groupby.orderby.OrderByColumnSpec;
 import org.apache.druid.query.spec.MultipleIntervalSegmentSpec;
 import org.apache.druid.segment.AsyncCursorHolder;
 import org.apache.druid.segment.ColumnInspector;
@@ -712,15 +713,44 @@ public class GroupingEngine
   /**
    * Returns the query for the groups that the subtotals of the given query are computed from.
    *
-   * It has no limit.
+   * It only keeps the limit if {@link #subtotalsFollowTheirGroups}.
    * Otherwise, the limit would be pushed down, and the subtotals would miss the rows of all groups that it drops.
-   * The caller must apply the limit to the subtotals instead.
+   * In both cases, the caller must apply the limit to the subtotals.
    */
   public static GroupByQuery withoutSubtotals(final GroupByQuery query)
   {
     return query.withSubtotalsSpec(null)
-                .withLimitSpec(NoopLimitSpec.instance())
+                .withLimitSpec(subtotalsFollowTheirGroups(query) ? query.getLimitSpec() : NoopLimitSpec.instance())
                 .withOverriddenContext(QueryContext.ofMap(QueryContextParameters.FORCE_LIMIT_PUSH_DOWN, false));
+  }
+
+  /**
+   * Returns whether each subtotal comes after all groups that it is computed from.
+   *
+   * Then the limit can be pushed down: if a subtotal is among the first rows of the result, all of its groups are, too.
+   * Sort columns that aren't dimensions don't matter here, because they prevent the push down of the limit anyway.
+   */
+  private static boolean subtotalsFollowTheirGroups(final GroupByQuery query)
+  {
+    final List<List<String>> subtotals = query.getSubtotalsSpec();
+
+    // Rows that are equal for the limit spec stay in the order of the subtotals spec, so it must start with the groups.
+    if (subtotals.isEmpty()
+        || !query.getDimensions().stream().map(DimensionSpec::getOutputName).allMatch(subtotals.get(0)::contains)) {
+      return false;
+    }
+
+    // With sortByDimsFirst, the first groups of a pushed down limit can be others than the first ones of the result.
+    if (query.getContextSortByDimsFirst()) {
+      return false;
+    }
+
+    // A subtotal has NULL in all dimensions that it doesn't group by, and NULL only comes last in descending order.
+    return query.getLimitSpec() instanceof DefaultLimitSpec limitSpec
+           && limitSpec.getColumns().stream().allMatch(
+               column -> column.getDirection() == OrderByColumnSpec.Direction.DESCENDING
+                         || subtotals.stream().allMatch(subtotal -> subtotal.contains(column.getDimension()))
+           );
   }
 
   /**
@@ -757,8 +787,8 @@ public class GroupingEngine
       // baseSubtotalQuery is the original query with dimensions and aggregators rewritten to apply to the *results*
       // rather than *inputs* of that query. It has its virtual columns and dim filter removed, because those only
       // make sense when applied to inputs. Finally, it has subtotalsSpec removed, since we'll be computing them
-      // one-by-one soon enough. The limit is applied to all subtotals together at the end.
-      GroupByQuery baseSubtotalQuery = withoutSubtotals(query)
+      // one-by-one soon enough. It has no limit either, because that is applied to all subtotals together at the end.
+      GroupByQuery baseSubtotalQuery = query
           .withDimensionSpecs(query.getDimensions().stream().map(
               dimSpec -> new DefaultDimensionSpec(
                   dimSpec.getOutputName(),
@@ -774,8 +804,17 @@ public class GroupingEngine
           )
           .withVirtualColumns(VirtualColumns.EMPTY)
           .withDimFilter(null)
-          // timestampResult optimization is not for subtotal scenario, so disable it
-          .withOverriddenContext(QueryContext.ofMap(QueryContextParameters.TIMESTAMP_RESULT_FIELD, ""));
+          .withSubtotalsSpec(null)
+          .withLimitSpec(NoopLimitSpec.instance())
+          .withOverriddenContext(
+              QueryContext.ofMap(
+                  // timestampResult optimization is not for subtotal scenario, so disable it
+                  QueryContextParameters.TIMESTAMP_RESULT_FIELD,
+                  "",
+                  QueryContextParameters.FORCE_LIMIT_PUSH_DOWN,
+                  false
+              )
+          );
 
       resultSupplierOne = GroupByRowProcessor.process(
           baseSubtotalQuery,

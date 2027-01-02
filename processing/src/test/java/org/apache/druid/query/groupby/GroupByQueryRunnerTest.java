@@ -169,6 +169,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @ParameterizedClass
 
@@ -8945,6 +8946,108 @@ public class GroupByQueryRunnerTest extends InitializedNullHandlingTest
 
     final Iterable<ResultRow> results = GroupByQueryRunnerTestHelper.runQuery(factory, runner, query);
     TestHelper.assertExpectedObjects(expectedResults, results, "subtotal-forced-limit-on-dimensions");
+  }
+
+  @Test
+  public void testGroupByWithSubtotalsSpecAndForcedLimitPushdownOnSubquery()
+  {
+    final GroupByQuery subquery = makeQueryBuilder()
+        .setDataSource(QueryRunnerTestHelper.DATA_SOURCE)
+        .setQuerySegmentSpec(QueryRunnerTestHelper.FIRST_TO_THIRD)
+        .setDimensions(new DefaultDimensionSpec("quality", "quality"), new DefaultDimensionSpec("market", "market"))
+        .setGranularity(QueryRunnerTestHelper.ALL_GRAN)
+        .overrideContext(QueryContext.ofMap(QueryContextParameters.FORCE_LIMIT_PUSH_DOWN, false))
+        .build();
+    final DefaultLimitSpec limitSpec = DefaultLimitSpec.builder().limit(2).orderBy("alias", "market").build();
+    final GroupByQuery query = new GroupByQuery.Builder(makeQueryWithSubtotalsSpec(limitSpec))
+        .setDataSource(subquery)
+        .setSubtotalsSpec(ImmutableList.of(ImmutableList.of("alias", "market"), ImmutableList.of("alias"), ImmutableList.of()))
+        .overrideContext(QueryContext.ofMap(QueryContextParameters.FORCE_LIMIT_PUSH_DOWN, true))
+        .build();
+
+    final List<ResultRow> expectedResults = Arrays.asList(
+        makeRow(query, "2011-04-01", "alias", null, "market", null, "rows", 13L),
+        makeRow(query, "2011-04-01", "alias", "automotive", "market", null, "rows", 1L)
+    );
+
+    final Iterable<ResultRow> results = GroupByQueryRunnerTestHelper.runQuery(factory, runner, query);
+    TestHelper.assertExpectedObjects(expectedResults, results, "subtotal-forced-limit-on-subquery");
+  }
+
+  @Test
+  public void testGroupByWithSubtotalsSpecAndLimitAndOffsetInDescendingOrder()
+  {
+    final GroupByQuery query = makeQueryWithSubtotalsSpec(
+        DefaultLimitSpec.builder()
+                        .limit(3)
+                        .offset(5)
+                        .orderBy(OrderByColumnSpec.desc("alias"), OrderByColumnSpec.desc("market"))
+                        .build()
+    );
+
+    // The last row also counts the rows of the market upfront, which the offset skips.
+    final List<ResultRow> expectedResults = Arrays.asList(
+        makeRow(query, "2011-04-01", "alias", "premium", "market", "total_market", "rows", 2L),
+        makeRow(query, "2011-04-01", "alias", "premium", "market", "spot", "rows", 2L),
+        makeRow(query, "2011-04-01", "alias", "premium", "market", null, "rows", 6L)
+    );
+
+    final Iterable<ResultRow> results = GroupByQueryRunnerTestHelper.runQuery(factory, runner, query);
+    TestHelper.assertExpectedObjects(expectedResults, results, "subtotal-limit-in-descending-order");
+  }
+
+  /**
+   * The limit can only be pushed down if each subtotal comes after all groups that it is computed from.
+   */
+  @Test
+  public void testLimitPushDownWithSubtotalsSpec()
+  {
+    final GroupByQuery unordered = makeQueryWithSubtotalsSpec(DefaultLimitSpec.builder().limit(3).build());
+    final GroupByQuery descending = makeQueryWithSubtotalsSpec(
+        DefaultLimitSpec.builder().limit(3).orderBy(OrderByColumnSpec.desc("market")).build()
+    );
+    final GroupByQuery ascending = makeQueryWithSubtotalsSpec(
+        DefaultLimitSpec.builder().limit(3).orderBy(OrderByColumnSpec.asc("market")).build()
+    );
+
+    Assertions.assertTrue(isLimitPushedDown(unordered));
+    Assertions.assertTrue(isLimitPushedDown(descending));
+
+    // The subtotals without a market come first, unless there are none.
+    final List<String> groups = ImmutableList.of("alias", "market");
+    Assertions.assertFalse(isLimitPushedDown(ascending));
+    Assertions.assertTrue(
+        isLimitPushedDown(ascending.withSubtotalsSpec(ImmutableList.of(groups, ImmutableList.of("market"))))
+    );
+
+    // The subtotals spec starts with other rows than the groups.
+    Assertions.assertFalse(
+        isLimitPushedDown(unordered.withSubtotalsSpec(ImmutableList.of(ImmutableList.of("market"), groups)))
+    );
+
+    // The limit of the groups could have another order than the result.
+    Assertions.assertFalse(
+        isLimitPushedDown(
+            new GroupByQuery.Builder(unordered)
+                .setGranularity(QueryRunnerTestHelper.DAY_GRAN)
+                .overrideContext(QueryContext.ofMap(QueryContextParameters.SORT_BY_DIMS_FIRST, true))
+                .build()
+        )
+    );
+  }
+
+  private boolean isLimitPushedDown(final GroupByQuery query)
+  {
+    final AtomicBoolean isLimitPushedDown = new AtomicBoolean();
+    GroupByQueryRunnerTestHelper.runQuery(
+        factory,
+        (queryPlus, responseContext) -> {
+          isLimitPushedDown.set(((GroupByQuery) queryPlus.getQuery()).isApplyLimitPushDown());
+          return Sequences.empty();
+        },
+        query
+    );
+    return isLimitPushedDown.get();
   }
 
   /**
