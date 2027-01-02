@@ -129,8 +129,12 @@ public class DruidRelFieldTrimmer extends RelFieldTrimmer
   )
   {
     final int fieldCount = scan.getRowType().getFieldCount();
-    if (!trimExternalTables || !extraFields.isEmpty() || fieldsUsed.isEmpty() || fieldsUsed.cardinality() == fieldCount) {
+    if (!trimExternalTables || !extraFields.isEmpty() || fieldsUsed.cardinality() == fieldCount) {
       return makeIdentityMapping(scan);
+    }
+    if (fieldsUsed.isEmpty()) {
+      // Reads only a constant. The method of this class would keep all columns.
+      return super.dummyProject(fieldCount, scan);
     }
 
     relBuilder.push(scan);

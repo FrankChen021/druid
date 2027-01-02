@@ -179,6 +179,25 @@ public class CalciteExternalTableMSQTest extends BaseCalciteQueryTest
   }
 
   @ParameterizedTest
+  @MethodSource("plannersAndJoinAlgorithms")
+  public void testJoinWithoutUsedColumnsOnTheLeft(final PlannerStrategy plannerStrategy, final JoinAlgorithm joinAlgorithm)
+  {
+    testExternalQuery(
+        plannerStrategy,
+        joinAlgorithm,
+        StringUtils.format(
+            """
+                SELECT SUM(t2.v)
+                FROM %s AS t1
+                CROSS JOIN %s AS t2""",
+            TABLE_WITH_NULL_BYTE,
+            TABLE_2
+        ),
+        ImmutableList.<Object[]>of(new Object[]{120L})
+    );
+  }
+
+  @ParameterizedTest
   @EnumSource(PlannerStrategy.class)
   public void testSubqueryReadsOnlyUsedColumns(final PlannerStrategy plannerStrategy)
   {
