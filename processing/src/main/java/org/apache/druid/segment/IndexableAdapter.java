@@ -50,7 +50,7 @@ public interface IndexableAdapter
   /**
    * Returns names of dimension columns.
    *
-   * @param includeTime whether to include {@link ColumnHolder#TIME_COLUMN_NAME}.
+   * @param includeTime whether to include {@link ColumnHolder#TIME_COLUMN_NAME}, at its position in the sort order.
    */
   List<String> getDimensionNames(boolean includeTime);
 

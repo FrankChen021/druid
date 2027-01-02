@@ -993,7 +993,7 @@ public abstract class IndexMergerTestBase extends InitializedNullHandlingTest
     final List<DebugRow> rowList = RowIteratorHelper.toList(adapter.getRows());
 
     Assertions.assertEquals(
-        ImmutableList.of("__time", "dimA", "dimB", "dimC"),
+        ImmutableList.of("dimA", "dimB", "dimC", "__time"),
         ImmutableList.copyOf(adapter.getDimensionNames(true))
     );
     Assertions.assertEquals(ImmutableList.of("dimA", "dimB", "dimC"), ImmutableList.copyOf(adapter.getDimensionNames(false)));

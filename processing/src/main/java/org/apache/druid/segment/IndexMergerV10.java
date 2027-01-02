@@ -429,7 +429,11 @@ public class IndexMergerV10 extends IndexMergerBase
         // Per-group dimensions: derived from this group's adapters (not segment-wide), mirroring the projection
         // merge path. Columns missing from a group are simply absent from its bundle; the read side treats them
         // as nil columns.
-        final List<String> groupDimsWithTime = IndexMerger.getMergedDimensionsWithTime(groupAdapters, null);
+        final List<String> groupDimsWithTime = IndexMerger.getMergedDimensionsWithTime(
+            groupAdapters,
+            null,
+            clusterSchemas.get(0).getGroupOrdering()
+        );
         final List<String> groupDims = groupDimsWithTime.stream()
                                                         .filter(d -> !ColumnHolder.TIME_COLUMN_NAME.equals(d))
                                                         .collect(Collectors.toList());

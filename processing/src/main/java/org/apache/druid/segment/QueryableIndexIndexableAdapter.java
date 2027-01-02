@@ -108,7 +108,7 @@ public class QueryableIndexIndexableAdapter implements IndexableAdapter
       // Sort order is set, but does not contain __time. Indexable adapters involve all columns in TimeAndDimsPointer
       // comparators, so we need to put the __time column somewhere. Put it immediately after the ones in the
       // sort order.
-      this.timePositionForComparator = inputOrdering.size();
+      this.timePositionForComparator = i;
     }
   }
 
@@ -140,8 +140,8 @@ public class QueryableIndexIndexableAdapter implements IndexableAdapter
     }
     if (includeTime) {
       final List<String> retVal = new ArrayList<>(availableDimensions.size() + 1);
-      retVal.add(ColumnHolder.TIME_COLUMN_NAME);
       retVal.addAll(availableDimensions);
+      retVal.add(timePositionForComparator, ColumnHolder.TIME_COLUMN_NAME);
       return retVal;
     } else {
       return availableDimensions;
