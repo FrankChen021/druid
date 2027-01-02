@@ -74,6 +74,7 @@ import org.apache.druid.sql.calcite.rule.FilterDecomposeConcatRule;
 import org.apache.druid.sql.calcite.rule.FilterJoinExcludePushToChildRule;
 import org.apache.druid.sql.calcite.rule.FlattenConcatRule;
 import org.apache.druid.sql.calcite.rule.InlineValuesSubQueryRule;
+import org.apache.druid.sql.calcite.rule.JoinRightFilterPushdownRule;
 import org.apache.druid.sql.calcite.rule.ProjectAggregatePruneUnusedCallRule;
 import org.apache.druid.sql.calcite.rule.ReverseLookupRule;
 import org.apache.druid.sql.calcite.rule.RewriteFirstValueLastValueRule;
@@ -350,6 +351,9 @@ public class CalciteRulesManager
     // Apply FILTER_INTO_JOIN early, if using a join algorithm that requires subqueries anyway.
     if (plannerContext.getJoinAlgorithm().requiresSubquery()) {
       builder.addRuleInstance(CoreRules.FILTER_INTO_JOIN);
+    } else if (plannerContext.queryContext().getEnableJoinRightFilterPushDown()) {
+      // A broadcast join only needs a subquery for its right input, so push filters only there.
+      builder.addRuleCollection(JoinRightFilterPushdownRule.RULES);
     }
 
     // Apply SORT_PROJECT_TRANSPOSE to match the expected order of "sort" and "sortProject" in PartialDruidQuery.

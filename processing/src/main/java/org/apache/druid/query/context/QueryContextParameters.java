@@ -1032,6 +1032,19 @@ public final class QueryContextParameters
           )
           .build();
 
+  public static final QueryContextParameter<Boolean> ENABLE_JOIN_RIGHT_FILTER_PUSH_DOWN =
+      booleanParameter("enableJoinRightFilterPushDown")
+          .since("41.0.0").query(Query.SQL).engine(Engine.NATIVE, Engine.MSQ, Engine.DART)
+          .defaultValue(true)
+          .description(
+              """
+              If `true`, the SQL planner moves filters on the right input of a broadcast join into that input, when the input runs as a subquery anyway.
+              This reduces the rows that the subquery returns.
+              Filters on inputs that Druid can join directly, such as lookups, stay above the join.
+              """
+          )
+          .build();
+
   public static final QueryContextParameter<Integer> IN_SUB_QUERY_THRESHOLD =
       integerParameter("inSubQueryThreshold")
           .since("0.23.0").query(Query.SQL).engine(Engine.NATIVE, Engine.MSQ, Engine.DART)

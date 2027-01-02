@@ -39,6 +39,7 @@ The following query context parameters apply to Druid SQL only. See the [query c
 |Parameter|Description|Default|
 |---|---|---|
 |[`enableJoinLeftTableScanDirect`](query-context-reference.md#enablejoinlefttablescandirect)|If `true`, Druid pushes a join whose left child is a filtered scan down to the data servers, instead of running the scan as a query and joining on the Broker.|`false`|
+|[`enableJoinRightFilterPushDown`](query-context-reference.md#enablejoinrightfilterpushdown)|If `true`, the SQL planner moves filters on the right input of a broadcast join into that input, when the input runs as a subquery anyway.|`true`|
 |[`enableTimeBoundaryPlanning`](query-context-reference.md#enabletimeboundaryplanning)|If `true`, Druid converts SQL queries to [time boundary queries](../querying/timeboundaryquery.md) wherever possible.|`false`|
 |[`engine`](query-context-reference.md#engine)|SQL engine that runs the query through the `/druid/v2/sql` endpoint.|`native`|
 |[`inFunctionExprThreshold`](query-context-reference.md#infunctionexprthreshold)|At or beyond this threshold number of values, SQL `IN` is eligible for execution using the native function `scalar_in_array` rather than an <code>&#124;&#124;</code> of `==`, even if the number of values is below `inFunctionThreshold`.|`2`|

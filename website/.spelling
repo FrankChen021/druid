@@ -1942,6 +1942,7 @@ druid.historical.cache.populateCache
 druid.historical.cache.useCache
 enableParallelMerge
 enableJoinLeftTableScanDirect
+enableJoinRightFilterPushDown
 enableJoinFilterPushDown
 enableJoinFilterRewrite
 enableRewriteJoinToFilter
@@ -1968,6 +1969,7 @@ useCache
 useResultLevelCache
 vectorSize
 enableJoinLeftTableScanDirect
+enableJoinRightFilterPushDown
 enableJoinFilterPushDown
 enableJoinFilterRewrite
 enableJoinFilterRewriteValueColumnFilters

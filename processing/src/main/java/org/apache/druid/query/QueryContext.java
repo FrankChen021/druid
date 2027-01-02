@@ -740,6 +740,11 @@ public class QueryContext
     return getOrDefault(QueryContextParameters.ENABLE_JOIN_LEFT_TABLE_SCAN_DIRECT);
   }
 
+  public boolean getEnableJoinRightFilterPushDown()
+  {
+    return getOrDefault(QueryContextParameters.ENABLE_JOIN_RIGHT_FILTER_PUSH_DOWN);
+  }
+
   public int getInSubQueryThreshold()
   {
     return getOrDefault(QueryContextParameters.IN_SUB_QUERY_THRESHOLD);

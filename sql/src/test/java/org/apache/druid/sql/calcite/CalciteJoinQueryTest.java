@@ -27,7 +27,6 @@ import org.apache.druid.error.DruidExceptionMatcher;
 import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.Intervals;
 import org.apache.druid.java.util.common.JodaUtils;
-import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.java.util.common.granularity.Granularities;
 import org.apache.druid.java.util.common.granularity.PeriodGranularity;
 import org.apache.druid.java.util.common.guava.Comparators;
@@ -3948,6 +3947,7 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
                                 .setVirtualColumns(
                                     expressionVirtualColumn("v0", "concat(\"k\",'')", ColumnType.STRING)
                                 )
+                                .setDimFilter(notNull("v0"))
                                 .setDimensions(new DefaultDimensionSpec("v0", "d0"))
                                 .build()
                         ),
@@ -4003,6 +4003,7 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
                                 .setVirtualColumns(
                                     expressionVirtualColumn("v0", "concat(\"k\",'')", ColumnType.STRING)
                                 )
+                                .setDimFilter(equality("v0", "abc", ColumnType.STRING))
                                 .setDimensions(new DefaultDimensionSpec("v0", "d0"))
                                 .build()
                         ),
@@ -4011,13 +4012,12 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
                             DruidExpression.ofColumn(ColumnType.STRING, "dim1"),
                             DruidExpression.ofColumn(ColumnType.STRING, "j0.d0")
                         ),
-                        JoinType.LEFT
+                        JoinType.INNER
                     )
                 )
                 .intervals(querySegmentSpec(Filtration.eternity()))
                 .columns("dim1", "j0.d0")
                 .columnTypes(ColumnType.STRING, ColumnType.STRING)
-                .filters(equality("j0.d0", "abc", ColumnType.STRING))
                 .context(queryContext)
                 .build()
         ),
@@ -4204,20 +4204,14 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
                                 .setVirtualColumns(
                                     expressionVirtualColumn("v0", "concat(\"k\",'')", ColumnType.STRING)
                                 )
+                                .setDimFilter(equality("v0", "abc", ColumnType.STRING))
                                 .setDimensions(new DefaultDimensionSpec("v0", "d0"))
                                 .build()
                         ),
                         "j0.",
-                        StringUtils.format(
-                            "(%s && %s)",
-                            equalsCondition(
-                                DruidExpression.ofColumn(ColumnType.STRING, "dim1"),
-                                DruidExpression.ofColumn(ColumnType.STRING, "j0.d0")
-                            ),
-                            equalsCondition(
-                                DruidExpression.ofStringLiteral("abc"),
-                                DruidExpression.ofColumn(ColumnType.STRING, "j0.d0")
-                            )
+                        equalsCondition(
+                            DruidExpression.ofColumn(ColumnType.STRING, "dim1"),
+                            DruidExpression.ofColumn(ColumnType.STRING, "j0.d0")
                         ),
                         JoinType.INNER
                     )
@@ -6422,6 +6416,7 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
                                                            .setInterval(querySegmentSpec(Filtration.eternity()))
                                                            .setGranularity(Granularities.ALL)
                                                            .setDataSource(new TableDataSource(CalciteTests.DATASOURCE1))
+                                                           .setDimFilter(expressionFilter("(CAST(floor(100), 'DOUBLE') == \"m1\")"))
                                                            .setDimensions(
                                                                new DefaultDimensionSpec("m1", "d0", ColumnType.FLOAT)
                                                            )
@@ -6431,7 +6426,7 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
                                                            .build()
                                            ),
                                            "_j0.",
-                                           "(CAST(floor(100), 'DOUBLE') == \"_j0.d0\")",
+                                           "1",
                                            JoinType.LEFT
                                        )
                                    )
@@ -6461,6 +6456,52 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
         ImmutableList.of(
             new Object[]{6L}
         )
+    );
+  }
+
+  @DecoupledTestConfig(quidemReason = QuidemTestCaseReason.JOIN_FILTER_LOCATIONS)
+  @Test
+  public void testRightFilterPushDownDisabledBySetStatement()
+  {
+    // The filter on numfoo stays above the join.
+    msqIncompatible();
+    final Map<String, Object> context = QueryContexts.override(
+        QUERY_CONTEXT_DEFAULT,
+        QueryContext.ofMap(QueryContextParameters.ENABLE_JOIN_RIGHT_FILTER_PUSH_DOWN, false)
+    );
+    testQuery(
+        """
+        SET enableJoinRightFilterPushDown = FALSE;
+        SELECT f.dim1 FROM foo f JOIN numfoo n ON f.dim1 = n.dim1 WHERE n.dim4 = 'a'
+        """,
+        QUERY_CONTEXT_DEFAULT,
+        ImmutableList.of(
+            newScanQueryBuilder()
+                .dataSource(
+                    join(
+                        new TableDataSource(CalciteTests.DATASOURCE1),
+                        new QueryDataSource(
+                            newScanQueryBuilder()
+                                .dataSource(CalciteTests.DATASOURCE3)
+                                .intervals(querySegmentSpec(Filtration.eternity()))
+                                .columns("dim1", "dim4")
+                                .columnTypes(ColumnType.STRING, ColumnType.STRING)
+                                .context(context)
+                                .build()
+                        ),
+                        "j0.",
+                        "(\"dim1\" == \"j0.dim1\")",
+                        JoinType.INNER
+                    )
+                )
+                .intervals(querySegmentSpec(Filtration.eternity()))
+                .filters(equality("j0.dim4", "a", ColumnType.STRING))
+                .columns("dim1")
+                .columnTypes(ColumnType.STRING)
+                .context(context)
+                .build()
+        ),
+        ImmutableList.of(new Object[]{""}, new Object[]{"10.1"}, new Object[]{"2"})
     );
   }
 

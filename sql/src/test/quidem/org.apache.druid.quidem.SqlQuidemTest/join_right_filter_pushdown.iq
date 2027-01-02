@@ -1,0 +1,525 @@
+!use druidtest:///?numMergeBuffers=3
+!set outputformat mysql
+
+# A filter on the right table moves into its subquery, and the one on the left table stays above the join.
+SELECT f.dim1, n.dim4, COUNT(*)
+FROM foo f JOIN numfoo n ON f.dim1 = n.dim1
+WHERE f.dim2 = 'a' AND n.dim4 = 'a'
+GROUP BY 1, 2;
++------+------+--------+
+| dim1 | dim4 | EXPR$2 |
++------+------+--------+
+|      | a    |      1 |
++------+------+--------+
+(1 row)
+
+!ok
+{
+  "queryType" : "groupBy",
+  "dataSource" : {
+    "type" : "join",
+    "left" : {
+      "type" : "table",
+      "name" : "foo"
+    },
+    "right" : {
+      "type" : "query",
+      "query" : {
+        "queryType" : "scan",
+        "dataSource" : {
+          "type" : "table",
+          "name" : "numfoo"
+        },
+        "intervals" : {
+          "type" : "intervals",
+          "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+        },
+        "resultFormat" : "compactedList",
+        "filter" : {
+          "type" : "equals",
+          "column" : "dim4",
+          "matchValueType" : "STRING",
+          "matchValue" : "a"
+        },
+        "columns" : [ "dim1", "dim4" ],
+        "columnTypes" : [ "STRING", "STRING" ],
+        "granularity" : {
+          "type" : "all"
+        },
+        "legacy" : false
+      }
+    },
+    "rightPrefix" : "j0.",
+    "condition" : "(\"dim1\" == \"j0.dim1\")",
+    "joinType" : "INNER"
+  },
+  "intervals" : {
+    "type" : "intervals",
+    "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+  },
+  "filter" : {
+    "type" : "equals",
+    "column" : "dim2",
+    "matchValueType" : "STRING",
+    "matchValue" : "a"
+  },
+  "granularity" : {
+    "type" : "all"
+  },
+  "dimensions" : [ {
+    "type" : "default",
+    "dimension" : "dim1",
+    "outputName" : "d0",
+    "outputType" : "STRING"
+  } ],
+  "aggregations" : [ {
+    "type" : "count",
+    "name" : "a0"
+  } ],
+  "postAggregations" : [ {
+    "type" : "expression",
+    "name" : "p0",
+    "expression" : "'a'",
+    "outputType" : "STRING"
+  } ],
+  "limitSpec" : {
+    "type" : "NoopLimitSpec"
+  }
+}
+!nativePlan
+
+# The same filter in the ON clause gives the same plan.
+SELECT f.dim1, n.dim4, COUNT(*)
+FROM foo f JOIN numfoo n ON f.dim1 = n.dim1 AND n.dim4 = 'a'
+WHERE f.dim2 = 'a'
+GROUP BY 1, 2;
++------+------+--------+
+| dim1 | dim4 | EXPR$2 |
++------+------+--------+
+|      | a    |      1 |
++------+------+--------+
+(1 row)
+
+!ok
+{
+  "queryType" : "groupBy",
+  "dataSource" : {
+    "type" : "join",
+    "left" : {
+      "type" : "table",
+      "name" : "foo"
+    },
+    "right" : {
+      "type" : "query",
+      "query" : {
+        "queryType" : "scan",
+        "dataSource" : {
+          "type" : "table",
+          "name" : "numfoo"
+        },
+        "intervals" : {
+          "type" : "intervals",
+          "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+        },
+        "resultFormat" : "compactedList",
+        "filter" : {
+          "type" : "equals",
+          "column" : "dim4",
+          "matchValueType" : "STRING",
+          "matchValue" : "a"
+        },
+        "columns" : [ "dim1", "dim4" ],
+        "columnTypes" : [ "STRING", "STRING" ],
+        "granularity" : {
+          "type" : "all"
+        },
+        "legacy" : false
+      }
+    },
+    "rightPrefix" : "j0.",
+    "condition" : "(\"dim1\" == \"j0.dim1\")",
+    "joinType" : "INNER"
+  },
+  "intervals" : {
+    "type" : "intervals",
+    "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+  },
+  "filter" : {
+    "type" : "equals",
+    "column" : "dim2",
+    "matchValueType" : "STRING",
+    "matchValue" : "a"
+  },
+  "granularity" : {
+    "type" : "all"
+  },
+  "dimensions" : [ {
+    "type" : "default",
+    "dimension" : "dim1",
+    "outputName" : "d0",
+    "outputType" : "STRING"
+  } ],
+  "aggregations" : [ {
+    "type" : "count",
+    "name" : "a0"
+  } ],
+  "postAggregations" : [ {
+    "type" : "expression",
+    "name" : "p0",
+    "expression" : "'a'",
+    "outputType" : "STRING"
+  } ],
+  "limitSpec" : {
+    "type" : "NoopLimitSpec"
+  }
+}
+!nativePlan
+
+# A LEFT join keeps unmatched left rows when the filter is in the ON clause.
+SELECT f.dim1, n.dim4
+FROM foo f LEFT JOIN numfoo n ON f.dim1 = n.dim1 AND n.dim4 = 'a';
++------+------+
+| dim1 | dim4 |
++------+------+
+|      | a    |
+| 1    |      |
+| 10.1 | a    |
+| 2    | a    |
+| abc  |      |
+| def  |      |
++------+------+
+(6 rows)
+
+!ok
+{
+  "queryType" : "scan",
+  "dataSource" : {
+    "type" : "join",
+    "left" : {
+      "type" : "table",
+      "name" : "foo"
+    },
+    "right" : {
+      "type" : "query",
+      "query" : {
+        "queryType" : "scan",
+        "dataSource" : {
+          "type" : "table",
+          "name" : "numfoo"
+        },
+        "intervals" : {
+          "type" : "intervals",
+          "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+        },
+        "resultFormat" : "compactedList",
+        "filter" : {
+          "type" : "equals",
+          "column" : "dim4",
+          "matchValueType" : "STRING",
+          "matchValue" : "a"
+        },
+        "columns" : [ "dim1", "dim4" ],
+        "columnTypes" : [ "STRING", "STRING" ],
+        "granularity" : {
+          "type" : "all"
+        },
+        "legacy" : false
+      }
+    },
+    "rightPrefix" : "j0.",
+    "condition" : "(\"dim1\" == \"j0.dim1\")",
+    "joinType" : "LEFT"
+  },
+  "intervals" : {
+    "type" : "intervals",
+    "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+  },
+  "resultFormat" : "compactedList",
+  "columns" : [ "dim1", "j0.dim4" ],
+  "columnTypes" : [ "STRING", "STRING" ],
+  "granularity" : {
+    "type" : "all"
+  },
+  "legacy" : false
+}
+!nativePlan
+
+# A filter that accepts nulls can't move below a LEFT join.
+SELECT f.dim1, n.dim4
+FROM foo f LEFT JOIN numfoo n ON f.dim1 = n.dim1 AND n.dim4 = 'a'
+WHERE n.dim4 IS NULL;
++------+------+
+| dim1 | dim4 |
++------+------+
+| 1    |      |
+| abc  |      |
+| def  |      |
++------+------+
+(3 rows)
+
+!ok
+{
+  "queryType" : "scan",
+  "dataSource" : {
+    "type" : "join",
+    "left" : {
+      "type" : "table",
+      "name" : "foo"
+    },
+    "right" : {
+      "type" : "query",
+      "query" : {
+        "queryType" : "scan",
+        "dataSource" : {
+          "type" : "table",
+          "name" : "numfoo"
+        },
+        "intervals" : {
+          "type" : "intervals",
+          "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+        },
+        "resultFormat" : "compactedList",
+        "filter" : {
+          "type" : "equals",
+          "column" : "dim4",
+          "matchValueType" : "STRING",
+          "matchValue" : "a"
+        },
+        "columns" : [ "dim1", "dim4" ],
+        "columnTypes" : [ "STRING", "STRING" ],
+        "granularity" : {
+          "type" : "all"
+        },
+        "legacy" : false
+      }
+    },
+    "rightPrefix" : "j0.",
+    "condition" : "(\"dim1\" == \"j0.dim1\")",
+    "joinType" : "LEFT"
+  },
+  "intervals" : {
+    "type" : "intervals",
+    "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+  },
+  "virtualColumns" : [ {
+    "type" : "expression",
+    "name" : "v0",
+    "expression" : "null",
+    "outputType" : "STRING"
+  } ],
+  "resultFormat" : "compactedList",
+  "filter" : {
+    "type" : "null",
+    "column" : "j0.dim4"
+  },
+  "columns" : [ "dim1", "v0" ],
+  "columnTypes" : [ "STRING", "STRING" ],
+  "granularity" : {
+    "type" : "all"
+  },
+  "legacy" : false
+}
+!nativePlan
+
+# Each filter moves into its own right table.
+SELECT COUNT(*)
+FROM foo f
+JOIN numfoo n ON f.dim1 = n.dim1
+JOIN foo g ON f.dim1 = g.dim1
+WHERE n.dim4 = 'b' AND g.dim2 = 'abc';
++--------+
+| EXPR$0 |
++--------+
+|      1 |
++--------+
+(1 row)
+
+!ok
+{
+  "queryType" : "timeseries",
+  "dataSource" : {
+    "type" : "join",
+    "left" : {
+      "type" : "join",
+      "left" : {
+        "type" : "table",
+        "name" : "foo"
+      },
+      "right" : {
+        "type" : "query",
+        "query" : {
+          "queryType" : "scan",
+          "dataSource" : {
+            "type" : "table",
+            "name" : "numfoo"
+          },
+          "intervals" : {
+            "type" : "intervals",
+            "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+          },
+          "resultFormat" : "compactedList",
+          "filter" : {
+            "type" : "equals",
+            "column" : "dim4",
+            "matchValueType" : "STRING",
+            "matchValue" : "b"
+          },
+          "columns" : [ "dim1", "dim4" ],
+          "columnTypes" : [ "STRING", "STRING" ],
+          "granularity" : {
+            "type" : "all"
+          },
+          "legacy" : false
+        }
+      },
+      "rightPrefix" : "j0.",
+      "condition" : "(\"dim1\" == \"j0.dim1\")",
+      "joinType" : "INNER"
+    },
+    "right" : {
+      "type" : "query",
+      "query" : {
+        "queryType" : "scan",
+        "dataSource" : {
+          "type" : "table",
+          "name" : "foo"
+        },
+        "intervals" : {
+          "type" : "intervals",
+          "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+        },
+        "resultFormat" : "compactedList",
+        "filter" : {
+          "type" : "equals",
+          "column" : "dim2",
+          "matchValueType" : "STRING",
+          "matchValue" : "abc"
+        },
+        "columns" : [ "dim1", "dim2" ],
+        "columnTypes" : [ "STRING", "STRING" ],
+        "granularity" : {
+          "type" : "all"
+        },
+        "legacy" : false
+      }
+    },
+    "rightPrefix" : "_j0.",
+    "condition" : "(\"dim1\" == \"_j0.dim1\")",
+    "joinType" : "INNER"
+  },
+  "intervals" : {
+    "type" : "intervals",
+    "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+  },
+  "granularity" : {
+    "type" : "all"
+  },
+  "aggregations" : [ {
+    "type" : "count",
+    "name" : "a0"
+  } ]
+}
+!nativePlan
+
+# A lookup is joined directly, so its filter stays above the join.
+SELECT f.dim1, l.v
+FROM foo f JOIN lookup.lookyloo l ON f.dim2 = l.k
+WHERE l.v = 'xa';
++------+----+
+| dim1 | v  |
++------+----+
+|      | xa |
+| 1    | xa |
++------+----+
+(2 rows)
+
+!ok
+{
+  "queryType" : "scan",
+  "dataSource" : {
+    "type" : "join",
+    "left" : {
+      "type" : "table",
+      "name" : "foo"
+    },
+    "right" : {
+      "type" : "lookup",
+      "lookup" : "lookyloo"
+    },
+    "rightPrefix" : "j0.",
+    "condition" : "(\"dim2\" == \"j0.k\")",
+    "joinType" : "INNER"
+  },
+  "intervals" : {
+    "type" : "intervals",
+    "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+  },
+  "virtualColumns" : [ {
+    "type" : "expression",
+    "name" : "v0",
+    "expression" : "'xa'",
+    "outputType" : "STRING"
+  } ],
+  "resultFormat" : "compactedList",
+  "filter" : {
+    "type" : "equals",
+    "column" : "j0.v",
+    "matchValueType" : "STRING",
+    "matchValue" : "xa"
+  },
+  "columns" : [ "dim1", "v0" ],
+  "columnTypes" : [ "STRING", "STRING" ],
+  "granularity" : {
+    "type" : "all"
+  },
+  "legacy" : false
+}
+!nativePlan
+
+# A broadcast table is joined directly too.
+SELECT COUNT(*)
+FROM foo f JOIN "broadcast" b ON f.dim2 = b.dim4
+WHERE b.dim4 = 'a';
++--------+
+| EXPR$0 |
++--------+
+|      6 |
++--------+
+(1 row)
+
+!ok
+{
+  "queryType" : "timeseries",
+  "dataSource" : {
+    "type" : "join",
+    "left" : {
+      "type" : "table",
+      "name" : "foo"
+    },
+    "right" : {
+      "type" : "globalTable",
+      "name" : "broadcast"
+    },
+    "rightPrefix" : "j0.",
+    "condition" : "(\"dim2\" == \"j0.dim4\")",
+    "joinType" : "INNER"
+  },
+  "intervals" : {
+    "type" : "intervals",
+    "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+  },
+  "filter" : {
+    "type" : "equals",
+    "column" : "j0.dim4",
+    "matchValueType" : "STRING",
+    "matchValue" : "a"
+  },
+  "granularity" : {
+    "type" : "all"
+  },
+  "aggregations" : [ {
+    "type" : "count",
+    "name" : "a0"
+  } ]
+}
+!nativePlan
