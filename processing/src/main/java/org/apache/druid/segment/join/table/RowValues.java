@@ -35,21 +35,19 @@ import java.util.List;
 class RowValues
 {
   private final boolean isString;
-  private final boolean canHaveLists;
 
   RowValues(@Nullable final ColumnType columnType)
   {
     this.isString = columnType == null || columnType.is(ValueType.STRING);
-    // In columns of other types, such as arrays, a list is one value.
-    this.canHaveLists = columnType == null || columnType.isPrimitive();
   }
 
   /**
    * Returns whether a row has a list of values.
+   * Only string columns can be multi-value columns. In others, such as arrays, a list is one value.
    */
   boolean isList(@Nullable final Object row)
   {
-    return (row instanceof List || row instanceof Object[]) && canHaveLists;
+    return isString && (row instanceof List || row instanceof Object[]);
   }
 
   /**
@@ -62,12 +60,12 @@ class RowValues
 
   /**
    * Returns the number of keys by which a join finds a row.
-   * These are its values, and for a list of strings also the whole list as one string.
+   * These are its values, and for a list also the whole list as one string.
    * A later join of the same query reads that string, if this column is on its left-hand side.
    */
   int countKeys(@Nullable final Object row)
   {
-    return isList(row) && isString ? countValues(row) + 1 : countValues(row);
+    return isList(row) ? countValues(row) + 1 : 1;
   }
 
   /**

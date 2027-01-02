@@ -144,11 +144,7 @@ public class RowBasedIndexBuilder
   {
     final boolean nonNullKeysUnique = index.size() == nonNullKeys;
 
-    if (keyType.is(ValueType.LONG)
-        && nonNullKeysUnique
-        && !index.isEmpty()
-        && nullIndex == null
-        && !hasMultipleValuesPerRow) {
+    if (keyType.is(ValueType.LONG) && nonNullKeysUnique && !index.isEmpty() && nullIndex == null) {
       // May be a good candidate for UniqueLongArrayIndex. Check the range of values as compared to min and max.
       long range;
 

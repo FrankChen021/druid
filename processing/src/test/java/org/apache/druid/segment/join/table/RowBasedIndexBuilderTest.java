@@ -21,6 +21,7 @@ package org.apache.druid.segment.join.table;
 
 import it.unimi.dsi.fastutil.ints.IntAVLTreeSet;
 import it.unimi.dsi.fastutil.ints.IntSortedSet;
+import org.apache.druid.java.util.common.parsers.ParseException;
 import org.apache.druid.segment.column.ColumnType;
 import org.hamcrest.MatcherAssert;
 import org.hamcrest.Matchers;
@@ -301,25 +302,12 @@ public class RowBasedIndexBuilderTest
   }
 
   @Test
-  public void test_longKey_multipleValues()
+  public void test_longKey_listOfValues()
   {
-    final IndexedTable.Index index =
-        new RowBasedIndexBuilder(ColumnType.LONG)
-            .add(new Object[]{1L, 5L})
-            .add(2L)
-            .build();
+    final RowBasedIndexBuilder builder = new RowBasedIndexBuilder(ColumnType.LONG);
 
-    MatcherAssert.assertThat(index, Matchers.instanceOf(MapIndex.class));
-    Assertions.assertTrue(index.hasMultipleValuesPerRow());
-    Assertions.assertTrue(index.areKeysUnique(false));
-
-    Assertions.assertEquals(intSet(0), index.find(1L));
-    Assertions.assertEquals(intSet(0), index.find(5L));
-    Assertions.assertEquals(intSet(1), index.find(2L));
-
-    Assertions.assertEquals(0, index.findUniqueLong(1L));
-    Assertions.assertEquals(0, index.findUniqueLong(5L));
-    Assertions.assertEquals(1, index.findUniqueLong(2L));
+    // Filters above the join can't check several values of a numeric column, so they would lose this row silently.
+    Assertions.assertThrows(ParseException.class, () -> builder.add(new Object[]{1L, 5L}));
   }
 
   public IntSortedSet intSet(final int... ints)
