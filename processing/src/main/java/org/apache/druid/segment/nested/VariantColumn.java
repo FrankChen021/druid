@@ -72,6 +72,7 @@ import java.nio.ByteBuffer;
 import java.util.BitSet;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.function.Function;
@@ -857,8 +858,35 @@ public class VariantColumn<TStringDictionary extends Indexed<ByteBuffer>>
     throw DruidException.defensive("Cannot make vector value selector for variant typed [%s] column", variantTypes);
   }
 
+  /**
+   * Returns true if some rows can be strings or numbers, false if it is known that all rows are arrays or null.
+   */
+  public boolean hasScalars()
+  {
+    if (variantTypes == null) {
+      return false;
+    }
+    final Set<ColumnType> types = FieldTypeInfo.convertToSet(variantTypes.getByteValue());
+    // columns of projections are stored without their types
+    return types.isEmpty() || types.stream().anyMatch(x -> !x.isArray());
+  }
+
   @Override
   public VectorObjectSelector makeVectorObjectSelector(ReadableVectorOffset offset)
+  {
+    return makeVectorObjectSelector(offset, false);
+  }
+
+  /**
+   * Like {@link #makeVectorObjectSelector(ReadableVectorOffset)}, but strings and numbers are null,
+   * instead of being coerced to arrays with a single element. Use this to select elements of the arrays.
+   */
+  public VectorObjectSelector makeVectorArraySelector(ReadableVectorOffset offset)
+  {
+    return makeVectorObjectSelector(offset, true);
+  }
+
+  private VectorObjectSelector makeVectorObjectSelector(ReadableVectorOffset offset, boolean arraysOnly)
   {
     return new VariantVectorObjectSelector(
         offset,
@@ -885,7 +913,7 @@ public class VariantColumn<TStringDictionary extends Indexed<ByteBuffer>>
       @Override
       public Object lookupScalarValueAndCast(int dictionaryId)
       {
-        return VariantColumn.this.lookupScalarValueAndCast(dictionaryId);
+        return arraysOnly ? null : VariantColumn.this.lookupScalarValueAndCast(dictionaryId);
       }
     };
   }
