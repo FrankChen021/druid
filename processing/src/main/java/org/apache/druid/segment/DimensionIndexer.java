@@ -293,6 +293,18 @@ public interface DimensionIndexer<
   int getUnsortedEncodedKeyComponentHashCode(@Nullable EncodedKeyComponentType key);
 
   /**
+   * Whether every other row value array for which {@link #compareUnsortedEncodedKeyComponents} returns 0 has the same hashcode as this one.
+   * If not, rollup searches for the key with the comparator, which is slower than by hashcode.
+   *
+   * @param key dimension value array from a Row key
+   * @return the same value for all arrays that compare as equal
+   */
+  default boolean isHashCodeConsistentWithCompare(@Nullable EncodedKeyComponentType key)
+  {
+    return false;
+  }
+
+  /**
    * Given a row value array from a Row key, as described in the documentation for
    * {@link #compareUnsortedEncodedKeyComponents}, convert the unsorted encoded values to a list of actual values.
    *

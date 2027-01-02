@@ -25,6 +25,7 @@ import com.fasterxml.jackson.databind.ObjectWriter;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.google.common.base.Preconditions;
 import com.google.common.primitives.Longs;
+import it.unimi.dsi.fastutil.HashCommon;
 import net.jpountz.xxhash.XXHash64;
 import net.jpountz.xxhash.XXHashFactory;
 import org.apache.druid.java.util.common.guava.Comparators;
@@ -204,9 +205,22 @@ public class StructuredData implements Comparable<StructuredData>
     return Objects.equals(value, that.value);
   }
 
+  /**
+   * Strings and numbers for which {@link #compareTo} returns 0 have the same hash code,
+   * also when {@link #equals} is false for them, like 1L and 1.0.
+   */
   @Override
   public int hashCode()
   {
+    if (isNull()) {
+      return 0;
+    }
+    if (isString()) {
+      return asString().hashCode();
+    }
+    if (isNumber()) {
+      return (int) HashCommon.murmurHash3(Double.doubleToLongBits(asNumber().doubleValue()));
+    }
     return Longs.hashCode(hash.getAsLong());
   }
 

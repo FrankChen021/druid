@@ -24,6 +24,8 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Iterators;
 import com.google.common.collect.Maps;
+import com.google.errorprone.annotations.concurrent.GuardedBy;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectAVLTreeSet;
 import org.apache.druid.data.input.InputRow;
 import org.apache.druid.data.input.MapBasedRow;
@@ -64,7 +66,8 @@ import javax.annotation.Nullable;
 import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Collection;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
@@ -76,14 +79,13 @@ import java.util.Objects;
 import java.util.SortedSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
-import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ConcurrentNavigableMap;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 /**
  *
@@ -93,7 +95,10 @@ public class OnheapIncrementalIndex extends IncrementalIndex
   private static final Logger log = new Logger(OnheapIncrementalIndex.class);
 
   /**
-   * overhead per {@link ConcurrentSkipListMap.Node} object in facts table
+   * overhead per {@link ConcurrentSkipListMap.Node} object in facts table.
+   * With compressed references, a node and its index nodes take about 36 bytes, but rows only get them once they are read.
+   * {@link SortOnReadFactsHolder} needs 4 to 6 bytes per row for its list,
+   * and {@link RollupFactsHolder} another 11 to 21 bytes for its hash map.
    */
   static final int ROUGH_OVERHEAD_PER_MAP_ENTRY = Long.BYTES * 5 + Integer.BYTES;
 
@@ -863,31 +868,76 @@ public class OnheapIncrementalIndex extends IncrementalIndex
     }
   }
 
-  static final class RollupFactsHolder implements FactsHolder
+  /**
+   * Keeps rows in the order they were added, and sorts them only when a reader asks for an order.
+   * Adding a row is a plain append, because finding its position among the rows added so far is much more expensive.
+   */
+  private abstract static class SortOnReadFactsHolder implements FactsHolder
   {
-    // Can't use Set because we need to be able to get from collection
-    private final ConcurrentNavigableMap<IncrementalIndexRow, IncrementalIndexRow> facts;
-    private final List<DimensionDesc> dimensionDescsList;
-    private final boolean timeOrdered;
+    final Comparator<IncrementalIndexRow> incrementalIndexRowComparator;
+    /**
+     * The rows of all {@link #append} calls, in the order they were added.
+     */
+    @GuardedBy("rows")
+    private final List<IncrementalIndexRow> rows = new ArrayList<>();
+    /**
+     * Held while the subclass adds rows to its sorted collection. Always taken before the lock of {@link #rows}.
+     */
+    private final Object sortLock = new Object();
+    /**
+     * Number of elements at the start of {@link #rows} that are in the sorted collection of the subclass.
+     */
+    @GuardedBy("sortLock")
+    private int numSortedRows = 0;
+    /**
+     * Result of the last {@link #persistIterable()} call, because persisting an index calls it more than once.
+     */
+    @Nullable
+    private volatile List<IncrementalIndexRow> rowsToPersist = null;
     private volatile long minTime = DateTimes.MAX.getMillis();
     private volatile long maxTime = DateTimes.MIN.getMillis();
 
-    RollupFactsHolder(
-        Comparator<IncrementalIndexRow> incrementalIndexRowComparator,
-        List<DimensionDesc> dimensionDescsList,
-        boolean timeOrdered
-    )
+    private SortOnReadFactsHolder(Comparator<IncrementalIndexRow> incrementalIndexRowComparator)
     {
-      this.facts = new ConcurrentSkipListMap<>(incrementalIndexRowComparator);
-      this.dimensionDescsList = dimensionDescsList;
-      this.timeOrdered = timeOrdered;
+      this.incrementalIndexRowComparator = incrementalIndexRowComparator;
     }
 
-    @Override
-    public int getPriorIndex(IncrementalIndexRow key)
+    /**
+     * Must be called before adding the key to any collection, for visibility of rowIndex from concurrent readers.
+     */
+    final void setRowIndex(IncrementalIndexRow key, int rowIndex)
     {
-      IncrementalIndexRow row = facts.get(key);
-      return row == null ? IncrementalIndexRow.EMPTY_ROW_INDEX : row.getRowIndex();
+      key.setRowIndex(rowIndex);
+      minTime = Math.min(minTime, key.timestamp);
+      maxTime = Math.max(maxTime, key.timestamp);
+    }
+
+    final void append(IncrementalIndexRow key)
+    {
+      synchronized (rows) {
+        rows.add(key);
+      }
+    }
+
+    /**
+     * Passes the rows that were appended since the last call to a consumer, which adds them to a sorted collection.
+     * Neighbours in the given order are neighbours in that collection, which makes adding them in this order cheap.
+     * Rows that are equal in this order are passed in the order they were added.
+     */
+    final void sortNewRows(Comparator<IncrementalIndexRow> order, Consumer<IncrementalIndexRow> consumer)
+    {
+      synchronized (sortLock) {
+        final IncrementalIndexRow[] newRows;
+        // Hold this lock only for the copy, because adding a row needs it too.
+        synchronized (rows) {
+          newRows = rows.subList(numSortedRows, rows.size()).toArray(new IncrementalIndexRow[0]);
+        }
+        Arrays.sort(newRows, order);
+        for (IncrementalIndexRow row : newRows) {
+          consumer.accept(row);
+        }
+        numSortedRows += newRows.length;
+      }
     }
 
     @Override
@@ -903,74 +953,178 @@ public class OnheapIncrementalIndex extends IncrementalIndex
     }
 
     @Override
+    public Iterable<IncrementalIndexRow> keySet()
+    {
+      return () -> iterator(false);
+    }
+
+    @Override
+    public Iterable<IncrementalIndexRow> persistIterable()
+    {
+      final List<IncrementalIndexRow> previous = rowsToPersist;
+      final IncrementalIndexRow[] sorted;
+      synchronized (rows) {
+        if (previous != null && previous.size() == rows.size()) {
+          return previous;
+        }
+        sorted = rows.toArray(new IncrementalIndexRow[0]);
+      }
+      Arrays.sort(sorted, incrementalIndexRowComparator);
+      final List<IncrementalIndexRow> result = Collections.unmodifiableList(Arrays.asList(sorted));
+      rowsToPersist = result;
+      return result;
+    }
+
+    @Override
+    public void clear()
+    {
+      synchronized (sortLock) {
+        synchronized (rows) {
+          rows.clear();
+        }
+        numSortedRows = 0;
+        rowsToPersist = null;
+      }
+    }
+  }
+
+  static final class RollupFactsHolder extends SortOnReadFactsHolder
+  {
+    /**
+     * The rows that are not in {@link #rowsByHash}, and those of its rows that the last {@link #getFacts()} call has added.
+     * Can't use Set because we need to be able to get from collection.
+     */
+    private final ConcurrentNavigableMap<IncrementalIndexRow, IncrementalIndexRow> facts;
+    /**
+     * All rows for which {@link IncrementalIndexRow#isHashCodeConsistentWithCompare()} is true, by their hash code.
+     * If another row has that hash code already, the row is at the next free number, see {@link #findHash}.
+     * It is not thread-safe, so only the thread that adds rows may use it. Readers must use {@link #getFacts()}.
+     */
+    private final Int2ObjectOpenHashMap<IncrementalIndexRow> rowsByHash = new Int2ObjectOpenHashMap<>();
+    private final List<DimensionDesc> dimensionDescsList;
+    private final boolean timeOrdered;
+
+    RollupFactsHolder(
+        Comparator<IncrementalIndexRow> incrementalIndexRowComparator,
+        List<DimensionDesc> dimensionDescsList,
+        boolean timeOrdered
+    )
+    {
+      super(incrementalIndexRowComparator);
+      this.facts = new ConcurrentSkipListMap<>(incrementalIndexRowComparator);
+      this.dimensionDescsList = dimensionDescsList;
+      this.timeOrdered = timeOrdered;
+    }
+
+    @Override
+    public int getPriorIndex(IncrementalIndexRow key)
+    {
+      final IncrementalIndexRow row =
+          key.isHashCodeConsistentWithCompare() ? rowsByHash.get(findHash(key)) : facts.get(key);
+      return row == null ? IncrementalIndexRow.EMPTY_ROW_INDEX : row.getRowIndex();
+    }
+
+    @Override
+    public int putIfAbsent(IncrementalIndexRow key, int rowIndex)
+    {
+      setRowIndex(key, rowIndex);
+      final IncrementalIndexRow prev;
+      if (key.isHashCodeConsistentWithCompare()) {
+        prev = rowsByHash.putIfAbsent(findHash(key), key);
+        if (prev == null) {
+          append(key);
+        }
+      } else {
+        prev = facts.putIfAbsent(key, key);
+      }
+      return prev == null ? IncrementalIndexRow.EMPTY_ROW_INDEX : prev.getRowIndex();
+    }
+
+    /**
+     * Returns the number at which {@link #rowsByHash} has the row that is equal to the key, or would have it.
+     * Rows are equal when the comparator says so. {@link IncrementalIndexRow#equals} is stricter,
+     * and would miss a prior row that only differs in, for example, trailing null dimensions.
+     */
+    private int findHash(IncrementalIndexRow key)
+    {
+      int hash = key.hashCode();
+      IncrementalIndexRow row = rowsByHash.get(hash);
+      while (row != null && incrementalIndexRowComparator.compare(row, key) != 0) {
+        hash++;
+        row = rowsByHash.get(hash);
+      }
+      return hash;
+    }
+
+    /**
+     * Returns {@link #facts} after adding the rows of {@link #rowsByHash} that arrived since the last call.
+     */
+    private ConcurrentNavigableMap<IncrementalIndexRow, IncrementalIndexRow> getFacts()
+    {
+      sortNewRows(incrementalIndexRowComparator, row -> facts.put(row, row));
+      return facts;
+    }
+
+    @Override
     public Iterator<IncrementalIndexRow> iterator(boolean descending)
     {
-      if (descending) {
-        return facts.descendingMap()
-                    .keySet()
-                    .iterator();
-      }
-      return keySet().iterator();
+      return iterator(getFacts(), descending);
+    }
+
+    private static Iterator<IncrementalIndexRow> iterator(
+        final ConcurrentNavigableMap<IncrementalIndexRow, IncrementalIndexRow> facts,
+        final boolean descending
+    )
+    {
+      return (descending ? facts.descendingMap() : facts).keySet().iterator();
     }
 
     @Override
     public Iterable<IncrementalIndexRow> timeRangeIterable(boolean descending, long timeStart, long timeEnd)
     {
       if (timeOrdered) {
-        IncrementalIndexRow start = new IncrementalIndexRow(timeStart, new Object[]{}, dimensionDescsList);
-        IncrementalIndexRow end = new IncrementalIndexRow(timeEnd, new Object[]{}, dimensionDescsList);
-        ConcurrentNavigableMap<IncrementalIndexRow, IncrementalIndexRow> subMap = facts.subMap(start, end);
-        ConcurrentMap<IncrementalIndexRow, IncrementalIndexRow> rangeMap = descending ? subMap.descendingMap() : subMap;
-        return rangeMap.keySet();
+        final IncrementalIndexRow start = new IncrementalIndexRow(timeStart, new Object[]{}, dimensionDescsList);
+        final IncrementalIndexRow end = new IncrementalIndexRow(timeEnd, new Object[]{}, dimensionDescsList);
+        return () -> iterator(getFacts().subMap(start, end), descending);
       } else {
         return Iterables.filter(
-            facts.keySet(),
+            keySet(),
             row -> row.timestamp >= timeStart && row.timestamp < timeEnd
         );
       }
     }
 
     @Override
-    public Iterable<IncrementalIndexRow> keySet()
-    {
-      return facts.keySet();
-    }
-
-    @Override
     public Iterable<IncrementalIndexRow> persistIterable()
     {
-      // with rollup, facts are already pre-sorted so just return keyset
-      return keySet();
-    }
-
-    @Override
-    public int putIfAbsent(IncrementalIndexRow key, int rowIndex)
-    {
-      // setRowIndex() must be called before facts.putIfAbsent() for visibility of rowIndex from concurrent readers.
-      key.setRowIndex(rowIndex);
-      minTime = Math.min(minTime, key.timestamp);
-      maxTime = Math.max(maxTime, key.timestamp);
-      IncrementalIndexRow prev = facts.putIfAbsent(key, key);
-      return prev == null ? IncrementalIndexRow.EMPTY_ROW_INDEX : prev.getRowIndex();
+      // Sorting all rows is cheaper than adding them to the map, but if the map has rows already, some may be only there.
+      return facts.isEmpty() ? super.persistIterable() : keySet();
     }
 
     @Override
     public void clear()
     {
+      super.clear();
       facts.clear();
+      rowsByHash.clear();
+      rowsByHash.trim();
     }
   }
 
-  static final class PlainTimeOrderedFactsHolder implements FactsHolder
+  static final class PlainTimeOrderedFactsHolder extends SortOnReadFactsHolder
   {
-    private final ConcurrentNavigableMap<Long, Deque<IncrementalIndexRow>> facts;
+    private static final Comparator<IncrementalIndexRow> TIME_COMPARATOR =
+        Comparator.comparingLong(IncrementalIndexRow::getTimestamp);
 
-    private final Comparator<IncrementalIndexRow> incrementalIndexRowComparator;
+    /**
+     * The rows that were added before the last {@link #getRowsByTime()} call, grouped by timestamp.
+     * Rows with the same timestamp are in the order they were added.
+     */
+    private final ConcurrentNavigableMap<Long, Deque<IncrementalIndexRow>> rowsByTime = new ConcurrentSkipListMap<>();
 
     public PlainTimeOrderedFactsHolder(Comparator<IncrementalIndexRow> incrementalIndexRowComparator)
     {
-      this.facts = new ConcurrentSkipListMap<>();
-      this.incrementalIndexRowComparator = incrementalIndexRowComparator;
+      super(incrementalIndexRowComparator);
     }
 
     @Override
@@ -981,81 +1135,47 @@ public class OnheapIncrementalIndex extends IncrementalIndex
     }
 
     @Override
-    public long getMinTimeMillis()
-    {
-      return facts.firstKey();
-    }
-
-    @Override
-    public long getMaxTimeMillis()
-    {
-      return facts.lastKey();
-    }
-
-    @Override
     public Iterator<IncrementalIndexRow> iterator(boolean descending)
     {
-      if (descending) {
-        return timeOrderedConcat(facts.descendingMap().values(), true).iterator();
-      }
-      return timeOrderedConcat(facts.values(), false).iterator();
+      return timeOrderedIterator(getRowsByTime(), descending);
     }
 
     @Override
     public Iterable<IncrementalIndexRow> timeRangeIterable(boolean descending, long timeStart, long timeEnd)
     {
-      ConcurrentNavigableMap<Long, Deque<IncrementalIndexRow>> subMap = facts.subMap(timeStart, timeEnd);
-      final ConcurrentMap<Long, Deque<IncrementalIndexRow>> rangeMap = descending ? subMap.descendingMap() : subMap;
-      return timeOrderedConcat(rangeMap.values(), descending);
+      return () -> timeOrderedIterator(getRowsByTime().subMap(timeStart, timeEnd), descending);
     }
 
-    private Iterable<IncrementalIndexRow> timeOrderedConcat(
-        final Iterable<Deque<IncrementalIndexRow>> iterable,
+    /**
+     * Returns {@link #rowsByTime} after adding the rows that arrived since the last call.
+     */
+    private ConcurrentNavigableMap<Long, Deque<IncrementalIndexRow>> getRowsByTime()
+    {
+      sortNewRows(
+          TIME_COMPARATOR,
+          row -> rowsByTime.computeIfAbsent(row.getTimestamp(), time -> new ConcurrentLinkedDeque<>()).add(row)
+      );
+      return rowsByTime;
+    }
+
+    private static Iterator<IncrementalIndexRow> timeOrderedIterator(
+        final ConcurrentNavigableMap<Long, Deque<IncrementalIndexRow>> rowsByTime,
         final boolean descending
     )
     {
-      return () -> Iterators.concat(
+      return Iterators.concat(
           Iterators.transform(
-              iterable.iterator(),
+              (descending ? rowsByTime.descendingMap() : rowsByTime).values().iterator(),
               input -> descending ? input.descendingIterator() : input.iterator()
           )
       );
     }
 
-    private Stream<IncrementalIndexRow> timeAndDimsOrderedConcat(
-        final Collection<Deque<IncrementalIndexRow>> rowGroups
-    )
-    {
-      return rowGroups.stream()
-                      .flatMap(Collection::stream)
-                      .sorted(incrementalIndexRowComparator);
-    }
-
-    @Override
-    public Iterable<IncrementalIndexRow> keySet()
-    {
-      return timeOrderedConcat(facts.values(), false);
-    }
-
-    @Override
-    public Iterable<IncrementalIndexRow> persistIterable()
-    {
-      return () -> timeAndDimsOrderedConcat(facts.values()).iterator();
-    }
-
     @Override
     public int putIfAbsent(IncrementalIndexRow key, int rowIndex)
     {
-      Long time = key.getTimestamp();
-      Deque<IncrementalIndexRow> rows = facts.get(time);
-      if (rows == null) {
-        facts.putIfAbsent(time, new ConcurrentLinkedDeque<>());
-        // in race condition, rows may be put by other thread, so always get latest status from facts
-        rows = facts.get(time);
-      }
-      // setRowIndex() must be called before rows.add() for visibility of rowIndex from concurrent readers.
-      key.setRowIndex(rowIndex);
-      rows.add(key);
+      setRowIndex(key, rowIndex);
+      append(key);
       // always return EMPTY_ROW_INDEX to indicate that we always add new row
       return IncrementalIndexRow.EMPTY_ROW_INDEX;
     }
@@ -1063,7 +1183,8 @@ public class OnheapIncrementalIndex extends IncrementalIndex
     @Override
     public void clear()
     {
-      facts.clear();
+      super.clear();
+      rowsByTime.clear();
     }
   }
 

@@ -21,6 +21,8 @@ package org.apache.druid.benchmark.indexing;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import org.apache.druid.data.input.InputRow;
+import org.apache.druid.data.input.MapBasedInputRow;
+import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.logger.Logger;
 import org.apache.druid.query.aggregation.hyperloglog.HyperUniquesSerde;
 import org.apache.druid.segment.generator.DataGenerator;
@@ -29,6 +31,7 @@ import org.apache.druid.segment.generator.GeneratorSchemaInfo;
 import org.apache.druid.segment.incremental.AppendableIndexSpec;
 import org.apache.druid.segment.incremental.IncrementalIndex;
 import org.apache.druid.segment.incremental.IncrementalIndexCreator;
+import org.apache.druid.segment.incremental.IncrementalIndexRow;
 import org.apache.druid.segment.incremental.IncrementalIndexSchema;
 import org.apache.druid.segment.serde.ComplexMetrics;
 import org.openjdk.jmh.annotations.Benchmark;
@@ -47,7 +50,9 @@ import org.openjdk.jmh.annotations.Warmup;
 import org.openjdk.jmh.infra.Blackhole;
 
 import java.util.List;
+import java.util.Random;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 @State(Scope.Benchmark)
 @Fork(value = 1)
@@ -70,8 +75,17 @@ public class IndexIngestionBenchmark
   @Param({"onheap", "offheap"})
   private String indexType;
 
+  /**
+   * "generated" keeps the ascending timestamps of the generator, one second apart.
+   * "random" spreads the rows over one day in random order, so that nearly every row has its own millisecond.
+   */
+  @Param({"generated", "random"})
+  private String timestamps;
+
   private static final Logger log = new Logger(IndexIngestionBenchmark.class);
   private static final int RNG_SEED = 9999;
+  private static final long DAY_MILLIS = TimeUnit.DAYS.toMillis(1);
+  private static final int NUM_QUERIES = 100;
 
   private AppendableIndexSpec appendableIndexSpec;
   private IncrementalIndex incIndex;
@@ -98,6 +112,17 @@ public class IndexIngestionBenchmark
     );
 
     rows = gen.toList(rowsPerSegment);
+    if ("random".equals(timestamps)) {
+      final Random random = new Random(RNG_SEED);
+      final long start = schemaInfo.getDataInterval().getStartMillis();
+      rows = rows.stream()
+                 .map(row -> new MapBasedInputRow(
+                     DateTimes.utc(start + random.nextLong(DAY_MILLIS)),
+                     row.getDimensions(),
+                     ((MapBasedInputRow) row).getEvent()
+                 ))
+                 .collect(Collectors.toList());
+    }
   }
 
   @Setup(Level.Invocation)
@@ -136,6 +161,43 @@ public class IndexIngestionBenchmark
       InputRow row = rows.get(i);
       int rv = incIndex.add(row).getRowCount();
       blackhole.consume(rv);
+    }
+  }
+
+  /**
+   * Adds all rows, then reads them twice in persist order, like persisting the index does.
+   */
+  @Benchmark
+  @BenchmarkMode(Mode.AverageTime)
+  @OutputTimeUnit(TimeUnit.MICROSECONDS)
+  public void addRowsThenReadForPersist(Blackhole blackhole) throws Exception
+  {
+    addRows(blackhole);
+    for (int pass = 0; pass < 2; pass++) {
+      for (IncrementalIndexRow row : incIndex.getFacts().persistIterable()) {
+        blackhole.consume(row);
+      }
+    }
+  }
+
+  /**
+   * Adds all rows, and reads a time range of one minute after every 1% of them, like realtime queries do.
+   */
+  @Benchmark
+  @BenchmarkMode(Mode.AverageTime)
+  @OutputTimeUnit(TimeUnit.MICROSECONDS)
+  public void addRowsWithTimeRangeReads(Blackhole blackhole) throws Exception
+  {
+    final long rangeStart = schemaInfo.getDataInterval().getStartMillis() + DAY_MILLIS / 2;
+    final long rangeEnd = rangeStart + TimeUnit.MINUTES.toMillis(1);
+    final int rowsPerQuery = Math.max(1, rowsPerSegment / NUM_QUERIES);
+    for (int i = 0; i < rowsPerSegment; i++) {
+      blackhole.consume(incIndex.add(rows.get(i)).getRowCount());
+      if ((i + 1) % rowsPerQuery == 0) {
+        for (IncrementalIndexRow row : incIndex.getFacts().timeRangeIterable(false, rangeStart, rangeEnd)) {
+          blackhole.consume(row);
+        }
+      }
     }
   }
 }

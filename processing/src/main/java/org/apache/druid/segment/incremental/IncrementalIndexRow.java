@@ -21,6 +21,7 @@ package org.apache.druid.segment.incremental;
 
 import com.google.common.base.Function;
 import com.google.common.collect.Lists;
+import it.unimi.dsi.fastutil.HashCommon;
 import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.segment.DimensionIndexer;
 
@@ -180,14 +181,41 @@ public final class IncrementalIndexRow
     return true;
   }
 
+  /**
+   * If {@link #isHashCodeConsistentWithCompare()},
+   * rows for which {@link IncrementalIndex.IncrementalIndexRowComparator} returns 0 have the same hash code,
+   * also when {@link #equals} is false for them.
+   */
   @Override
   public int hashCode()
   {
-    int hash = (int) timestamp;
-    for (int i = 0; i < dims.length; i++) {
-      final DimensionIndexer indexer = dimensionDescsList.get(i).getIndexer();
-      hash = 31 * hash + indexer.getUnsortedEncodedKeyComponentHashCode(dims[i]);
+    int hash = 0;
+    // Starting at the last dimension keeps the hash at 0 for trailing nulls, which the comparator ignores.
+    for (int i = dims.length - 1; i >= 0; i--) {
+      hash = HashCommon.mix(hash);
+      if (dims[i] != null) {
+        final DimensionIndexer indexer = dimensionDescsList.get(i).getIndexer();
+        // The constant distinguishes null from values with hash code 0, like 0.0.
+        hash += 31 + indexer.getUnsortedEncodedKeyComponentHashCode(dims[i]);
+      }
     }
-    return hash;
+    // The outer call keeps rows with consecutive timestamps from having consecutive hash codes.
+    return HashCommon.mix(HashCommon.mix(hash) + Long.hashCode(timestamp));
+  }
+
+  /**
+   * See {@link DimensionIndexer#isHashCodeConsistentWithCompare}. Rows that compare as equal have the same result.
+   */
+  boolean isHashCodeConsistentWithCompare()
+  {
+    for (int i = 0; i < dims.length; i++) {
+      if (dims[i] != null) {
+        final DimensionIndexer indexer = dimensionDescsList.get(i).getIndexer();
+        if (!indexer.isHashCodeConsistentWithCompare(dims[i])) {
+          return false;
+        }
+      }
+    }
+    return true;
   }
 }

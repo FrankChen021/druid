@@ -188,6 +188,12 @@ public class FloatDimensionIndexer implements DimensionIndexer<Float, Float, Flo
   }
 
   @Override
+  public boolean isHashCodeConsistentWithCompare(@Nullable Float key)
+  {
+    return true;
+  }
+
+  @Override
   public Object convertUnsortedEncodedKeyComponentToActualList(Float key)
   {
     return key;
