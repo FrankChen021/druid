@@ -30,9 +30,16 @@ public class SingleValueStringCardinalityVectorProcessor implements CardinalityV
 {
   private final SingleValueDimensionVectorSelector selector;
 
+  /**
+   * Cache of hashes by dictionary id, or null if the selector does not have a dictionary that is known in advance.
+   */
+  @Nullable
+  private final StringCardinalityHashCache hashCache;
+
   public SingleValueStringCardinalityVectorProcessor(final SingleValueDimensionVectorSelector selector)
   {
     this.selector = selector;
+    this.hashCache = StringCardinalityHashCache.create(selector);
   }
 
   @Override
@@ -50,10 +57,15 @@ public class SingleValueStringCardinalityVectorProcessor implements CardinalityV
 
       final HyperLogLogCollector collector = HyperLogLogCollector.makeCollector(buf);
 
-
-      for (int i = startRow; i < endRow; i++) {
-        final String value = selector.lookupName(vector[i]);
-        StringCardinalityAggregatorColumnSelectorStrategy.addStringToCollector(collector, value);
+      if (hashCache != null) {
+        for (int i = startRow; i < endRow; i++) {
+          hashCache.addToCollector(collector, vector[i]);
+        }
+      } else {
+        for (int i = startRow; i < endRow; i++) {
+          final String value = selector.lookupName(vector[i]);
+          StringCardinalityAggregatorColumnSelectorStrategy.addStringToCollector(collector, value);
+        }
       }
     }
     finally {
@@ -72,14 +84,27 @@ public class SingleValueStringCardinalityVectorProcessor implements CardinalityV
     try {
       final int[] vector = selector.getRowVector();
 
-      for (int i = 0; i < numRows; i++) {
-        final String s = selector.lookupName(vector[rows != null ? rows[i] : i]);
-        if (s != null) {
-          final int position = positions[i] + positionOffset;
-          buf.limit(position + HyperLogLogCollector.getLatestNumBytesForDenseStorage());
-          buf.position(position);
-          final HyperLogLogCollector collector = HyperLogLogCollector.makeCollector(buf);
-          StringCardinalityAggregatorColumnSelectorStrategy.addStringToCollector(collector, s);
+      if (hashCache != null) {
+        for (int i = 0; i < numRows; i++) {
+          final int hash = hashCache.get(vector[rows != null ? rows[i] : i]);
+          if (hash != StringCardinalityHashCache.NULL_VALUE) {
+            final int position = positions[i] + positionOffset;
+            buf.limit(position + HyperLogLogCollector.getLatestNumBytesForDenseStorage());
+            buf.position(position);
+            final HyperLogLogCollector collector = HyperLogLogCollector.makeCollector(buf);
+            collector.add(StringCardinalityHashCache.bucket(hash), StringCardinalityHashCache.positionOf1(hash));
+          }
+        }
+      } else {
+        for (int i = 0; i < numRows; i++) {
+          final String s = selector.lookupName(vector[rows != null ? rows[i] : i]);
+          if (s != null) {
+            final int position = positions[i] + positionOffset;
+            buf.limit(position + HyperLogLogCollector.getLatestNumBytesForDenseStorage());
+            buf.position(position);
+            final HyperLogLogCollector collector = HyperLogLogCollector.makeCollector(buf);
+            StringCardinalityAggregatorColumnSelectorStrategy.addStringToCollector(collector, s);
+          }
         }
       }
     }

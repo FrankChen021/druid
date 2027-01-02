@@ -363,7 +363,11 @@ public class SqlBenchmark extends SqlBaseQueryBenchmark
       // 40: EARLIEST aggregator float
       "SELECT EARLIEST(float3) FROM druid.expressions",
       // 41: nested OR filter
-      "SELECT dimSequential, COUNT(*) from druid.basic WHERE dimSequential = '1' AND (dimMultivalEnumerated IN ('Hello', 'World', 'druid.basic', 'Bar', 'Baz') OR sumLongSequential = 1) GROUP BY 1"
+      "SELECT dimSequential, COUNT(*) from druid.basic WHERE dimSequential = '1' AND (dimMultivalEnumerated IN ('Hello', 'World', 'druid.basic', 'Bar', 'Baz') OR sumLongSequential = 1) GROUP BY 1",
+      // 42, 43, 44: more approximate count distinct of strings: high cardinality, grouped, multi-value
+      "SELECT APPROX_COUNT_DISTINCT_BUILTIN(dimUniform) FROM druid.basic",
+      "SELECT dimZipf, APPROX_COUNT_DISTINCT_BUILTIN(dimSequential) FROM druid.basic GROUP BY 1",
+      "SELECT APPROX_COUNT_DISTINCT_BUILTIN(dimMultivalEnumerated) FROM druid.basic"
   );
 
   @Param({
@@ -408,7 +412,10 @@ public class SqlBenchmark extends SqlBaseQueryBenchmark
       "38",
       "39",
       "40",
-      "41"
+      "41",
+      "42",
+      "43",
+      "44"
   })
   private String query;
 
