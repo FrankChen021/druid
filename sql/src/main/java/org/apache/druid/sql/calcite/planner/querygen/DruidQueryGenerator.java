@@ -525,20 +525,24 @@ public class DruidQueryGenerator
           return Optional.empty();
         }
 
-        final DruidProject sortProject = DruidProject.create(
+        final DruidProject sortProject = new DruidProject(
+            project.getCluster(),
+            project.getCluster().traitSetOf(project.getConvention()),
             project.getInput(),
             beforeSort,
             RexUtil.createStructType(rexBuilder.getTypeFactory(), beforeSort, null, null)
         );
-        final PartialDruidQuery sortQuery = partialDruidQuery.withSortProject(sortProject);
-        return Optional.of(
-            createVertex(
-                stack,
-                PartialDruidQuery.createOuterQuery(sortQuery, plannerContext)
-                                 .withSelectProject(DruidProject.create(sortProject, afterSort, project.getRowType())),
-                ImmutableList.of(createVertex(stack, sortQuery, inputs))
-            )
+        final DruidProject nextProject = new DruidProject(
+            project.getCluster(),
+            project.getTraitSet(),
+            sortProject,
+            afterSort,
+            project.getRowType()
         );
+        final PartialDruidQuery sortQuery = partialDruidQuery.withSortProject(sortProject);
+        final PartialDruidQuery nextQuery =
+            PartialDruidQuery.createOuterQuery(sortQuery, plannerContext).withSelectProject(nextProject);
+        return Optional.of(createVertex(stack, nextQuery, ImmutableList.of(createVertex(stack, sortQuery, inputs))));
       }
 
       /**
