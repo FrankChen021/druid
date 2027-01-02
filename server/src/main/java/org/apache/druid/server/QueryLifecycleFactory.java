@@ -25,14 +25,17 @@ import org.apache.druid.client.BrokerViewOfBrokerConfig;
 import org.apache.druid.guice.LazySingleton;
 import org.apache.druid.java.util.emitter.service.ServiceEmitter;
 import org.apache.druid.query.GenericQueryMetricsFactory;
+import org.apache.druid.query.Query;
 import org.apache.druid.query.QueryConfigProvider;
 import org.apache.druid.query.QueryRunnerFactoryConglomerate;
 import org.apache.druid.query.QuerySegmentWalker;
+import org.apache.druid.query.SystemTableDataSource;
 import org.apache.druid.query.policy.PolicyEnforcer;
 import org.apache.druid.server.broker.QueryConfigSnapshot;
 import org.apache.druid.server.log.RequestLogger;
 import org.apache.druid.server.security.AuthConfig;
 import org.apache.druid.server.security.AuthorizerMapper;
+import org.apache.druid.server.system.query.SystemTableFetchPlanner;
 import org.apache.druid.server.system.table.SystemTableDescriptor;
 
 import javax.annotation.Nullable;
@@ -141,5 +144,17 @@ public class QueryLifecycleFactory
         System.currentTimeMillis(),
         System.nanoTime()
     );
+  }
+
+  /**
+   * Returns the query that {@code EXPLAIN PLAN FOR} shows.
+   * If the query reads system tables, it has the Scans that the Broker sends to other services to fetch them.
+   */
+  public Query<?> explainQuery(final Query<?> query)
+  {
+    if (!SystemTableDataSource.readsSystemTable(query.getDataSource())) {
+      return query;
+    }
+    return new SystemTableFetchPlanner(systemTableDescriptors).explain(query);
   }
 }

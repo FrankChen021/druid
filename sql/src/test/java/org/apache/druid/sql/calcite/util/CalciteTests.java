@@ -79,6 +79,7 @@ import org.apache.druid.server.security.Authorizer;
 import org.apache.druid.server.security.AuthorizerMapper;
 import org.apache.druid.server.security.Escalator;
 import org.apache.druid.server.security.NoopEscalator;
+import org.apache.druid.server.system.module.SystemTableModule;
 import org.apache.druid.sql.SqlStatementFactory;
 import org.apache.druid.sql.calcite.BaseCalciteQueryTest;
 import org.apache.druid.sql.calcite.aggregation.SqlAggregationModule;
@@ -403,6 +404,11 @@ public class CalciteTests
       }
     };
 
+    // Lets tests plan system tables on the Druid engine by setting the query context parameter
+    // useDruidEngineForSystemTables, which is off by default.
+    final Properties properties = new Properties();
+    properties.setProperty(SystemTableModule.ENABLE_DRUID_ENGINE_FOR_SYSTEM_TABLES_PROPERTY, "true");
+
     return new SystemSchemaProvider(
         segmentMetadataCache,
         new MetadataSegmentView(
@@ -422,7 +428,7 @@ public class CalciteTests
         () -> new SqlEngineRegistry(Collections.emptySet()),
         plannerConfig,
         new DefaultQueryConfig(null),
-        new Properties(),
+        properties,
         new AuthConfig()
     );
   }

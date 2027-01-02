@@ -24,6 +24,7 @@ import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeFactory;
 import org.apache.calcite.tools.ValidationException;
 import org.apache.druid.error.DruidException;
+import org.apache.druid.query.Query;
 import org.apache.druid.query.QueryContext;
 import org.apache.druid.server.QueryScheduler;
 import org.apache.druid.server.security.AuthenticationResult;
@@ -176,6 +177,15 @@ public interface SqlEngine
   )
   {
     return null;
+  }
+
+  /**
+   * Returns the query that {@code EXPLAIN PLAN FOR} shows for a native query from the planner.
+   * An engine that changes native queries before running them can return the changed query.
+   */
+  default Query<?> explainQuery(final Query<?> query)
+  {
+    return query;
   }
 
   /**

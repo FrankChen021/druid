@@ -19,7 +19,6 @@
 
 package org.apache.druid.server.system.query;
 
-import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Iterables;
 import com.google.inject.Inject;
@@ -38,11 +37,9 @@ import org.apache.druid.java.util.common.guava.Sequences;
 import org.apache.druid.java.util.common.guava.Yielder;
 import org.apache.druid.java.util.common.guava.Yielders;
 import org.apache.druid.query.DataSource;
-import org.apache.druid.query.Druids;
 import org.apache.druid.query.InlineDataSource;
 import org.apache.druid.query.Query;
 import org.apache.druid.query.QueryContext;
-import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.QueryInterruptedException;
 import org.apache.druid.query.QueryPlus;
 import org.apache.druid.query.QueryRunner;
@@ -53,21 +50,8 @@ import org.apache.druid.query.SystemTableAccess;
 import org.apache.druid.query.SystemTableDataSource;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.context.ResponseContext;
-import org.apache.druid.query.filter.AndDimFilter;
-import org.apache.druid.query.filter.BoundDimFilter;
-import org.apache.druid.query.filter.DimFilter;
-import org.apache.druid.query.filter.EqualityFilter;
-import org.apache.druid.query.filter.InDimFilter;
-import org.apache.druid.query.filter.LikeDimFilter;
-import org.apache.druid.query.filter.NotDimFilter;
-import org.apache.druid.query.filter.NullFilter;
-import org.apache.druid.query.filter.OrDimFilter;
-import org.apache.druid.query.filter.RangeFilter;
-import org.apache.druid.query.filter.SelectorDimFilter;
-import org.apache.druid.query.filter.TypedInFilter;
 import org.apache.druid.query.scan.ScanQuery;
 import org.apache.druid.query.scan.ScanResultValue;
-import org.apache.druid.query.union.UnionQuery;
 import org.apache.druid.segment.Segment;
 import org.apache.druid.segment.SegmentWrangler;
 import org.apache.druid.segment.column.RowSignature;
@@ -76,7 +60,6 @@ import org.apache.druid.server.QueryScheduler;
 import org.apache.druid.server.SetAndVerifyContextQueryRunner;
 import org.apache.druid.server.coordination.ServerType;
 import org.apache.druid.server.initialization.ServerConfig;
-import org.apache.druid.server.system.table.SystemTableColumnSelection;
 import org.apache.druid.server.system.table.SystemTableDescriptor;
 import org.apache.druid.utils.CloseableUtils;
 
@@ -94,7 +77,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
@@ -118,6 +100,7 @@ public class SystemTableQueryClient
   private final SegmentWrangler segmentWrangler;
   private final QueryRunnerFactoryConglomerate conglomerate;
   private final Map<String, SystemTableDescriptor> tableDescriptors;
+  private final SystemTableFetchPlanner fetchPlanner;
   private final ServerConfig serverConfig;
   private final DruidNode selfNode;
 
@@ -139,6 +122,7 @@ public class SystemTableQueryClient
     this.segmentWrangler = segmentWrangler;
     this.conglomerate = conglomerate;
     this.tableDescriptors = tableDescriptors;
+    this.fetchPlanner = new SystemTableFetchPlanner(tableDescriptors);
     this.serverConfig = serverConfig;
     this.selfNode = selfNode;
   }
@@ -155,10 +139,10 @@ public class SystemTableQueryClient
         .withTimeoutAndMaxScatterGatherBytes(query, serverConfig);
     final NodeSequencesCloser nodeSequencesCloser = new NodeSequencesCloser(queryScheduler);
     try {
-      final DataSource resolvedDataSource = resolveDataSource(
-          limitedQuery.getDataSource(),
+      final DataSource resolvedDataSource = fetchPlanner.replaceFetchedTables(
           limitedQuery,
-          nodeSequencesCloser
+          SystemTableQueryClient::withGuardrails,
+          (systemTable, owningQuery) -> resolveSystemTableDataSource(systemTable, owningQuery, nodeSequencesCloser)
       );
       return new ResolvedQuery<>(limitedQuery.withDataSource(resolvedDataSource), nodeSequencesCloser);
     }
@@ -175,66 +159,6 @@ public class SystemTableQueryClient
    */
   public record ResolvedQuery<T>(Query<T> query, Closeable closer)
   {
-  }
-
-  private DataSource resolveDataSource(
-      final DataSource dataSource,
-      final Query<?> owningQuery,
-      final NodeSequencesCloser nodeSequencesCloser
-  )
-  {
-    if (dataSource instanceof SystemTableDataSource systemTableDataSource) {
-      if (systemTableDataSource.getScope() != SystemTableDataSource.Scope.CLUSTER) {
-        return systemTableDataSource;
-      }
-      final SystemTableDescriptor descriptor = tableDescriptors.get(systemTableDataSource.getTable());
-      if (descriptor != null && descriptor.isLocalOnly()) {
-        // This Broker serves the whole table, so read its own rows rather than gathering them from every service.
-        return systemTableDataSource.withScope(SystemTableDataSource.Scope.LOCAL);
-      }
-      return resolveSystemTableDataSource(
-          systemTableDataSource,
-          owningQuery,
-          nodeSequencesCloser
-      );
-    }
-
-    final Query<?> childOwningQuery;
-    final DataSource resolvedParent;
-    if (dataSource instanceof QueryDataSource queryDataSource) {
-      final Query<?> childQuery = queryDataSource.getQuery();
-      // An inner query may tighten the outer guardrails, but must not discard them before node fanout.
-      childOwningQuery = withGuardrails(childQuery, owningQuery);
-      if (childQuery instanceof UnionQuery unionQuery) {
-        // Each child of a union is the datasource of one of its queries, which owns that child. Guard the original
-        // queries: the guarded union has given every query the union's limits, losing any tighter limits of its own.
-        final List<Query<?>> resolvedArms = new ArrayList<>();
-        for (final Query<?> arm : unionQuery.getQueries()) {
-          final Query<?> guardedArm = withGuardrails(arm, childOwningQuery);
-          resolvedArms.add(
-              guardedArm.withDataSource(
-                  resolveDataSource(guardedArm.getDataSource(), guardedArm, nodeSequencesCloser)
-              )
-          );
-        }
-        return new QueryDataSource(new UnionQuery(resolvedArms, childOwningQuery.getContext()));
-      }
-      resolvedParent = new QueryDataSource(childOwningQuery);
-    } else {
-      childOwningQuery = owningQuery;
-      resolvedParent = dataSource;
-    }
-    final List<DataSource> resolvedChildren = new ArrayList<>();
-    for (final DataSource child : dataSource.getChildren()) {
-      resolvedChildren.add(
-          resolveDataSource(
-              child,
-              childOwningQuery,
-              nodeSequencesCloser
-          )
-      );
-    }
-    return resolvedParent.withChildren(resolvedChildren);
   }
 
   /**
@@ -315,16 +239,8 @@ public class SystemTableQueryClient
   {
     // The node endpoint always returns plain ScanResultValue objects. bySegment belongs to the user-facing query and
     // would make DirectDruidClient deserialize this private transport using an incompatible result type.
-    return Druids.newScanQueryBuilder()
-                 .dataSource(dataSource)
-                 .eternityInterval()
-                 .resultFormat(ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST)
-                 .limit(Long.MAX_VALUE)
-                 .filters(getNodeScanFilter(dataSource, descriptor, owningQuery))
-                 .columns(getNodeScanColumns(dataSource, descriptor, owningQuery))
-                 .context(owningQuery.withOverriddenContext(makeNodeContextOverrides(descriptor, owningQuery))
-                                     .getContext())
-                 .build();
+    return SystemTableFetchPlanner.makeFetchScan(dataSource, descriptor, owningQuery)
+                                  .withOverriddenContext(makeNodeContextOverrides(descriptor, owningQuery));
   }
 
   private Map<String, Object> makeNodeContextOverrides(
@@ -583,39 +499,6 @@ public class SystemTableQueryClient
       }
       return tableRow;
     });
-  }
-
-  /**
-   * Returns the columns to read on each node, with their types, in the table's order.
-   * They are the columns of the table that the query reads, and the columns that the table's row authorizer reads,
-   * since the gathered rows are authorized on the Broker.
-   * Every column is read when the query reads the table through another datasource, such as a join, a union datasource
-   * or an unnest, whose columns can't be attributed to the table, or when the query can't say which columns it reads.
-   * A subquery owns the table it reads, so its own columns are read.
-   */
-  private static RowSignature getNodeScanColumns(
-      final SystemTableDataSource dataSource,
-      final SystemTableDescriptor descriptor,
-      final Query<?> query
-  )
-  {
-    final RowSignature signature = descriptor.getRowSignature();
-    final Set<String> requiredColumns = dataSource.equals(query.getDataSource()) ? query.getRequiredColumns() : null;
-    final SystemTableColumnSelection columns =
-        SystemTableColumnSelection.of(signature, requiredColumns, descriptor.getAuthorizationColumns());
-    final RowSignature.Builder nodeScanColumns = RowSignature.builder();
-    boolean anyColumn = false;
-    for (int column = 0; column < signature.size(); column++) {
-      if (columns.isRead(column)) {
-        nodeScanColumns.add(signature.getColumnName(column), signature.getColumnType(column).orElse(null));
-        anyColumn = true;
-      }
-    }
-    if (!anyColumn) {
-      // A Scan without columns reads every column, so read one column when the query reads none, as COUNT(*) does.
-      nodeScanColumns.add(signature.getColumnName(0), signature.getColumnType(0).orElse(null));
-    }
-    return nodeScanColumns.build();
   }
 
   private static long getNodeFailTime(final Query<?> query)
@@ -900,85 +783,6 @@ public class SystemTableQueryClient
 
   private record NodeQuerySequence(SystemTableNode node, Sequence<ScanResultValue> sequence)
   {
-  }
-
-  /**
-   * Returns the filter to put on the Scan sent to each node, or null: the part of the query filter that the nodes can
-   * apply themselves. It doesn't choose which nodes are queried; {@link SystemTableNodeLocator} does. Filtering on the
-   * nodes only reduces the rows they return: the resolved query applies its whole filter to the gathered rows.
-   *
-   * <p>Only conjuncts that read columns of the table are pushed down, and only for a query that reads the table
-   * directly. Virtual columns are never pushed down: a virtual column can replace a column of the table, and the
-   * gathered rows must hold the table's own values, which are authorized after they are gathered.</p>
-   *
-   * <p>For example, take a Scan on {@code sys.server_properties} with the virtual column
-   * {@code v0 = upper("property")} and this filter:</p>
-   *
-   * <pre>
-   * AND(
-   *   service_name == 'druid/broker',   // reads service_name, a column of the table: pushed down
-   *   v0 == 'DRUID.HOST'                // reads v0, a virtual column: not pushed down
-   * )
-   * </pre>
-   *
-   * <p>The node scans get only {@code service_name == 'druid/broker'}, and return every column of the matching rows.
-   * The resolved query then applies the whole filter, including {@code v0 == 'DRUID.HOST'}, to the gathered rows.</p>
-   *
-   * <p>Likewise, if the query defines a virtual column named {@code server}, a filter on {@code server} reads that
-   * virtual column rather than the table's column, so it isn't pushed down. A filter on the root of a join of two
-   * system tables isn't pushed into either table.</p>
-   */
-  @Nullable
-  private static DimFilter getNodeScanFilter(
-      final SystemTableDataSource dataSource,
-      final SystemTableDescriptor descriptor,
-      final Query<?> query
-  )
-  {
-    // A filter on a join or another composite datasource can't be attributed to one of its system tables.
-    if (!dataSource.equals(query.getDataSource()) || query.getFilter() == null) {
-      return null;
-    }
-
-    final List<DimFilter> conjuncts = query.getFilter() instanceof AndDimFilter andFilter
-                                      ? andFilter.getFields()
-                                      : List.of(query.getFilter());
-    final RowSignature tableSignature = descriptor.getRowSignature();
-    final List<DimFilter> nodeConjuncts = new ArrayList<>();
-    for (final DimFilter conjunct : conjuncts) {
-      final Set<String> requiredColumns = conjunct.getRequiredColumns();
-      if (requiredColumns.stream().allMatch(tableSignature::contains)
-          && requiredColumns.stream().noneMatch(query.getVirtualColumns()::exists)
-          && (!descriptor.hasRowLevelAuthorization() || canPushToNode(conjunct))) {
-        nodeConjuncts.add(conjunct);
-      }
-    }
-    if (nodeConjuncts.isEmpty()) {
-      return null;
-    }
-    return nodeConjuncts.size() == 1 ? nodeConjuncts.getFirst() : new AndDimFilter(nodeConjuncts);
-  }
-
-  /**
-   * Whether a filter may be pushed to the node scans of a table with row-level authorization.
-   * Those scans run with the Broker's escalated identity, so the filter is evaluated on rows the caller can't see.
-   * Only filters that compare raw column values with literals are pushed, since evaluating them on a row can't fail or
-   * have effects that depend on the row, and so can't reveal hidden rows.
-   */
-  @VisibleForTesting
-  static boolean canPushToNode(final DimFilter filter)
-  {
-    return switch (filter) {
-      case SelectorDimFilter selector -> selector.getExtractionFn() == null;
-      case InDimFilter in -> in.getExtractionFn() == null;
-      case BoundDimFilter bound -> bound.getExtractionFn() == null;
-      case LikeDimFilter like -> like.getExtractionFn() == null;
-      case EqualityFilter _, TypedInFilter _, NullFilter _, RangeFilter _ -> true;
-      case AndDimFilter and -> and.getFields().stream().allMatch(SystemTableQueryClient::canPushToNode);
-      case OrDimFilter or -> or.getFields().stream().allMatch(SystemTableQueryClient::canPushToNode);
-      case NotDimFilter not -> canPushToNode(not.getField());
-      default -> false;
-    };
   }
 
   private static DruidServer toDruidServer(final DiscoveryDruidNode discoveryNode)

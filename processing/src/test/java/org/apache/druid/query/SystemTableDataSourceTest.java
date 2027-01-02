@@ -30,6 +30,7 @@ import org.apache.druid.segment.TestHelper;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -73,6 +74,43 @@ public class SystemTableDataSourceTest
     Assertions.assertEquals(dataSource, deserialized);
     Assertions.assertFalse(deserialized.isProcessable());
     Assertions.assertTrue(attached.isProcessable());
+  }
+
+  /**
+   * The services that a table is fetched from are written for {@code EXPLAIN PLAN FOR}, but never read from JSON, so a
+   * client can't choose them.
+   */
+  @Test
+  public void testFetchTargetIsWrittenButNotRead() throws Exception
+  {
+    final ObjectMapper mapper = TestHelper.makeJsonMapper();
+    final String json = mapper.writeValueAsString(dataSource.withFetchTarget(List.of("overlord"), "LEADER_ONLY"));
+
+    Assertions.assertEquals(
+        mapper.readTree(
+            """
+            {
+              "type": "systemTable",
+              "table": "server_properties",
+              "nodeRoles": ["overlord"],
+              "targetNodes": "LEADER_ONLY"
+            }
+            """
+        ),
+        mapper.readTree(json)
+    );
+    Assertions.assertEquals(dataSource, mapper.readValue(json, DataSource.class));
+    Assertions.assertEquals(
+        mapper.readTree(
+            """
+            {
+              "type": "systemTable",
+              "table": "server_properties"
+            }
+            """
+        ),
+        mapper.readTree(mapper.writeValueAsString(dataSource))
+    );
   }
 
   /**

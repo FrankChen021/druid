@@ -44,6 +44,7 @@ import org.apache.druid.server.log.NoopRequestLogger;
 import org.apache.druid.server.metrics.NoopServiceEmitter;
 import org.apache.druid.server.security.AuthConfig;
 import org.apache.druid.server.security.AuthorizerMapper;
+import org.apache.druid.server.system.table.ServerPropertiesTableDescriptor;
 import org.apache.druid.sql.DirectStatement;
 import org.apache.druid.sql.PreparedStatement;
 import org.apache.druid.sql.SqlLifecycleManager;
@@ -103,7 +104,8 @@ public class QueryFrameworkUtils
         NoopPolicyEnforcer.instance(),
         authorizerMapper,
         new DefaultQueryConfig(Map.of()),
-        Map.of(),
+        // Descriptors of the system tables by name, which EXPLAIN PLAN FOR needs to show how the tables are fetched.
+        Map.of(ServerPropertiesTableDescriptor.TABLE_NAME, new ServerPropertiesTableDescriptor()),
         null  // BrokerConfigManager - null for tests
     );
   }

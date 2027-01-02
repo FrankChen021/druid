@@ -340,6 +340,12 @@ public class NativeSqlEngine implements SqlEngine
   }
 
   @Override
+  public Query<?> explainQuery(final Query<?> query)
+  {
+    return queryLifecycleFactory.explainQuery(query);
+  }
+
+  @Override
   public void cancelQuery(PlannerContext plannerContext, QueryScheduler queryScheduler)
   {
     final CopyOnWriteArrayList<String> nativeQueryIds = plannerContext.getNativeQueryIds();
