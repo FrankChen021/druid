@@ -7495,6 +7495,13 @@ public class DrillWindowQueryTest extends BaseCalciteQueryTest
     windowQueryTest();
   }
 
+  @DrillTest("druid_queries/nested_windows/top_rows_per_partition")
+  @Test
+  public void test_nested_windows_top_rows_per_partition()
+  {
+    windowQueryTest();
+  }
+
   @DrillTest("druid_queries/shuffle_columns/wikipedia_query_1")
   @Test
   public void test_shuffle_columns_wikipedia_query_1()
