@@ -74,6 +74,7 @@ import org.apache.druid.query.groupby.epinephelinae.vector.VectorGroupByEngine;
 import org.apache.druid.query.groupby.orderby.DefaultLimitSpec;
 import org.apache.druid.query.groupby.orderby.LimitSpec;
 import org.apache.druid.query.groupby.orderby.NoopLimitSpec;
+import org.apache.druid.query.groupby.orderby.OrderByColumnSpec;
 import org.apache.druid.query.spec.MultipleIntervalSegmentSpec;
 import org.apache.druid.segment.AsyncCursorHolder;
 import org.apache.druid.segment.ColumnInspector;
@@ -98,11 +99,9 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BinaryOperator;
 import java.util.stream.Collectors;
@@ -712,6 +711,49 @@ public class GroupingEngine
   }
 
   /**
+   * Returns the query for the groups that the subtotals of the given query are computed from.
+   *
+   * It only keeps the limit if {@link #subtotalsFollowTheirGroups}.
+   * Otherwise, the limit would be pushed down, and the subtotals would miss the rows of all groups that it drops.
+   * In both cases, the caller must apply the limit to the subtotals.
+   */
+  public static GroupByQuery withoutSubtotals(final GroupByQuery query)
+  {
+    return query.withSubtotalsSpec(null)
+                .withLimitSpec(subtotalsFollowTheirGroups(query) ? query.getLimitSpec() : NoopLimitSpec.instance())
+                .withOverriddenContext(QueryContext.ofMap(QueryContextParameters.FORCE_LIMIT_PUSH_DOWN, false));
+  }
+
+  /**
+   * Returns whether each subtotal comes after all groups that it is computed from.
+   *
+   * Then the limit can be pushed down: if a subtotal is among the first rows of the result, all of its groups are, too.
+   * Sort columns that aren't dimensions don't matter here, because they prevent the push down of the limit anyway.
+   */
+  private static boolean subtotalsFollowTheirGroups(final GroupByQuery query)
+  {
+    final List<List<String>> subtotals = query.getSubtotalsSpec();
+
+    // Rows that are equal for the limit spec stay in the order of the subtotals spec, so it must start with the groups.
+    if (subtotals.isEmpty()
+        || !query.getDimensions().stream().map(DimensionSpec::getOutputName).allMatch(subtotals.get(0)::contains)) {
+      return false;
+    }
+
+    // With sortByDimsFirst, the first groups of a pushed down limit can be others than the first ones of the result.
+    if (query.getContextSortByDimsFirst()) {
+      return false;
+    }
+
+    // A subtotal has NULL in all dimensions that it doesn't group by, and NULL only comes last in descending order.
+    return query.getLimitSpec() instanceof DefaultLimitSpec limitSpec
+           && limitSpec.getColumns().stream().allMatch(
+               column -> column.getDirection() == OrderByColumnSpec.Direction.DESCENDING
+                         || subtotals.stream().allMatch(subtotal -> subtotal.contains(column.getDimension()))
+           );
+  }
+
+  /**
    * Called by {@link GroupByQueryQueryToolChest#mergeResults(QueryRunner)} when it needs to generate subtotals.
    *
    * @param query       query that has a "subtotalsSpec"
@@ -745,7 +787,7 @@ public class GroupingEngine
       // baseSubtotalQuery is the original query with dimensions and aggregators rewritten to apply to the *results*
       // rather than *inputs* of that query. It has its virtual columns and dim filter removed, because those only
       // make sense when applied to inputs. Finally, it has subtotalsSpec removed, since we'll be computing them
-      // one-by-one soon enough.
+      // one-by-one soon enough. It has no limit either, because that is applied to all subtotals together at the end.
       GroupByQuery baseSubtotalQuery = query
           .withDimensionSpecs(query.getDimensions().stream().map(
               dimSpec -> new DefaultDimensionSpec(
@@ -763,8 +805,16 @@ public class GroupingEngine
           .withVirtualColumns(VirtualColumns.EMPTY)
           .withDimFilter(null)
           .withSubtotalsSpec(null)
-          // timestampResult optimization is not for subtotal scenario, so disable it
-          .withOverriddenContext(QueryContext.ofMap(QueryContextParameters.TIMESTAMP_RESULT_FIELD, ""));
+          .withLimitSpec(NoopLimitSpec.instance())
+          .withOverriddenContext(
+              QueryContext.ofMap(
+                  // timestampResult optimization is not for subtotal scenario, so disable it
+                  QueryContextParameters.TIMESTAMP_RESULT_FIELD,
+                  "",
+                  QueryContextParameters.FORCE_LIMIT_PUSH_DOWN,
+                  false
+              )
+          );
 
       resultSupplierOne = GroupByRowProcessor.process(
           baseSubtotalQuery,
@@ -780,12 +830,6 @@ public class GroupingEngine
       );
 
       List<String> queryDimNamesInOrder = baseSubtotalQuery.getDimensionNamesInOrder();
-
-      // Only needed to make LimitSpec.filterColumns(..) call later in case base query has a non default LimitSpec.
-      Set<String> aggsAndPostAggs = null;
-      if (!(baseSubtotalQuery.getLimitSpec() instanceof NoopLimitSpec)) {
-        aggsAndPostAggs = getAggregatorAndPostAggregatorNames(baseSubtotalQuery);
-      }
 
       List<List<String>> subtotals = query.getSubtotalsSpec();
       List<Sequence<ResultRow>> subtotalsResults = new ArrayList<>(subtotals.size());
@@ -803,24 +847,12 @@ public class GroupingEngine
           }
         }
 
-        // Create appropriate LimitSpec for subtotal query
-        LimitSpec subtotalQueryLimitSpec = NoopLimitSpec.instance();
-        if (!(baseSubtotalQuery.getLimitSpec() instanceof NoopLimitSpec)) {
-          Set<String> columns = new HashSet<>(aggsAndPostAggs);
-          columns.addAll(subtotalSpec);
-
-          subtotalQueryLimitSpec = baseSubtotalQuery.getLimitSpec().filterColumns(columns);
-        }
-
-        GroupByQuery subtotalQuery = baseSubtotalQuery
-            .withLimitSpec(subtotalQueryLimitSpec);
-
         final GroupByRowProcessor.ResultSupplier resultSupplierOneFinal = resultSupplierOne;
         if (Utils.isPrefix(subtotalSpec, queryDimNamesInOrder)) {
           // Since subtotalSpec is a prefix of base query dimensions, so results from base query are also sorted
           // by subtotalSpec as needed by stream merging.
           subtotalsResults.add(
-              processSubtotalsResultAndOptionallyClose(() -> resultSupplierOneFinal, subTotalDimensionSpec, subtotalQuery, false)
+              processSubtotalsResultAndOptionallyClose(() -> resultSupplierOneFinal, subTotalDimensionSpec, baseSubtotalQuery, false)
           );
         } else {
           // Since subtotalSpec is not a prefix of base query dimensions, so results from base query are not sorted
@@ -831,7 +863,7 @@ public class GroupingEngine
           // merge buffers for processing subtotal.
           Supplier<GroupByRowProcessor.ResultSupplier> resultSupplierTwo = () -> GroupByRowProcessor.process(
               baseSubtotalQuery,
-              subtotalQuery,
+              baseSubtotalQuery,
               resultSupplierOneFinal.results(subTotalDimensionSpec),
               configSupplier.get(),
               processingConfig,
@@ -843,7 +875,7 @@ public class GroupingEngine
           );
 
           subtotalsResults.add(
-              processSubtotalsResultAndOptionallyClose(resultSupplierTwo, subTotalDimensionSpec, subtotalQuery, true)
+              processSubtotalsResultAndOptionallyClose(resultSupplierTwo, subTotalDimensionSpec, baseSubtotalQuery, true)
           );
         }
       }
@@ -914,24 +946,6 @@ public class GroupingEngine
     for (int i = timestampResultFieldIndexInAfterRow + 1; i < before.length() + expectedDimensionStartInAfterRow; i++) {
       after.set(i, before.get(i - expectedDimensionStartInAfterRow));
     }
-  }
-
-  private Set<String> getAggregatorAndPostAggregatorNames(GroupByQuery query)
-  {
-    Set<String> aggsAndPostAggs = new HashSet();
-    if (query.getAggregatorSpecs() != null) {
-      for (AggregatorFactory af : query.getAggregatorSpecs()) {
-        aggsAndPostAggs.add(af.getName());
-      }
-    }
-
-    if (query.getPostAggregatorSpecs() != null) {
-      for (PostAggregator pa : query.getPostAggregatorSpecs()) {
-        aggsAndPostAggs.add(pa.getName());
-      }
-    }
-
-    return aggsAndPostAggs;
   }
 
   public static CursorBuildSpec makeCursorBuildSpec(GroupByQuery query, @Nullable QueryMetrics<?> queryMetrics)

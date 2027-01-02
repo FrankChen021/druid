@@ -13115,6 +13115,86 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testGroupingSetsWithOrderByDimensionWithLimit()
+  {
+    msqIncompatible();
+    testQuery(
+        """
+            SELECT dim1, COUNT(*)
+            FROM foo
+            GROUP BY GROUPING SETS ((dim1), ())
+            ORDER BY dim1
+            LIMIT 3""",
+        ImmutableList.of(
+            GroupByQuery.builder()
+                        .setDataSource(CalciteTests.DATASOURCE1)
+                        .setInterval(querySegmentSpec(Filtration.eternity()))
+                        .setGranularity(Granularities.ALL)
+                        .setDimensions(dimensions(new DefaultDimensionSpec("dim1", "d0")))
+                        .setAggregatorSpecs(aggregators(new CountAggregatorFactory("a0")))
+                        .setSubtotalsSpec(ImmutableList.of(ImmutableList.of("d0"), ImmutableList.of()))
+                        .setLimitSpec(
+                            new DefaultLimitSpec(
+                                ImmutableList.of(new OrderByColumnSpec("d0", Direction.ASCENDING, StringComparators.LEXICOGRAPHIC)),
+                                3
+                            )
+                        )
+                        .setContext(QUERY_CONTEXT_DEFAULT)
+                        .build()
+        ),
+        ImmutableList.of(
+            // The grand total counts all rows, not only those of the groups below the limit.
+            new Object[]{null, 6L},
+            new Object[]{"", 1L},
+            new Object[]{"1", 1L}
+        )
+    );
+  }
+
+  @Test
+  public void testRollupWithOrderByOtherDimensionWithLimitAndOffset()
+  {
+    msqIncompatible();
+    testQuery(
+        """
+            SELECT dim1, dim2, COUNT(*)
+            FROM foo
+            GROUP BY ROLLUP (dim1, dim2)
+            ORDER BY dim2 DESC, dim1
+            LIMIT 2
+            OFFSET 1""",
+        ImmutableList.of(
+            GroupByQuery.builder()
+                        .setDataSource(CalciteTests.DATASOURCE1)
+                        .setInterval(querySegmentSpec(Filtration.eternity()))
+                        .setGranularity(Granularities.ALL)
+                        .setDimensions(dimensions(new DefaultDimensionSpec("dim1", "d0"), new DefaultDimensionSpec("dim2", "d1")))
+                        .setAggregatorSpecs(aggregators(new CountAggregatorFactory("a0")))
+                        .setSubtotalsSpec(
+                            ImmutableList.of(ImmutableList.of("d0", "d1"), ImmutableList.of("d0"), ImmutableList.of())
+                        )
+                        .setLimitSpec(
+                            DefaultLimitSpec
+                                .builder()
+                                .orderBy(
+                                    new OrderByColumnSpec("d1", Direction.DESCENDING, StringComparators.LEXICOGRAPHIC),
+                                    new OrderByColumnSpec("d0", Direction.ASCENDING, StringComparators.LEXICOGRAPHIC)
+                                )
+                                .limit(2)
+                                .offset(1)
+                                .build()
+                        )
+                        .setContext(QUERY_CONTEXT_DEFAULT)
+                        .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"", "a", 1L},
+            new Object[]{"1", "a", 1L}
+        )
+    );
+  }
+
+  @Test
   public void testGroupingSetsWithSingleValueFilter()
   {
     msqIncompatible();

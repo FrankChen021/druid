@@ -26,8 +26,6 @@ import org.apache.druid.java.util.common.guava.Sequence;
 import org.apache.druid.query.groupby.GroupByQuery;
 import org.apache.druid.query.groupby.ResultRow;
 
-import java.util.Set;
-
 /**
  *
  */
@@ -51,12 +49,6 @@ public final class NoopLimitSpec implements LimitSpec
   public Function<Sequence<ResultRow>, Sequence<ResultRow>> build(GroupByQuery query)
   {
     return Functions.identity();
-  }
-
-  @Override
-  public LimitSpec filterColumns(Set<String> names)
-  {
-    return this;
   }
 
   @Override
