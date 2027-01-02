@@ -2837,7 +2837,11 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   public void testHavingOnFloatSum()
   {
     testQuery(
-        "SELECT dim1, CAST(SUM(m1) AS FLOAT) AS m1_sum FROM druid.foo GROUP BY dim1 HAVING CAST(SUM(m1) AS FLOAT) > 1",
+        """
+            SELECT dim1, CAST(SUM(m1) AS FLOAT) AS m1_sum
+            FROM druid.foo
+            GROUP BY dim1
+            HAVING CAST(SUM(m1) AS FLOAT) > 1""",
         ImmutableList.of(
             GroupByQuery.builder()
                         .setDataSource(CalciteTests.DATASOURCE1)
@@ -2897,6 +2901,33 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
             new Object[]{"2", 3.0f, 3.0},
             new Object[]{"abc", 6.0f, 6.0},
             new Object[]{"def", 5.0f, 5.0}
+        )
+    );
+  }
+
+  @Test
+  public void testGroupKeyAsFloatAndDouble()
+  {
+    testQuery(
+        """
+            SELECT f1, CAST(f1 AS DOUBLE)
+            FROM numfoo
+            GROUP BY f1""",
+        ImmutableList.of(
+            GroupByQuery.builder()
+                        .setDataSource(CalciteTests.DATASOURCE3)
+                        .setInterval(querySegmentSpec(Filtration.eternity()))
+                        .setGranularity(Granularities.ALL)
+                        .setDimensions(dimensions(new DefaultDimensionSpec("f1", "d0", ColumnType.FLOAT)))
+                        .setPostAggregatorSpecs(expressionPostAgg("p0", "\"d0\"", ColumnType.DOUBLE))
+                        .setContext(QUERY_CONTEXT_DEFAULT)
+                        .build()
+        ),
+        ImmutableList.of(
+            new Object[]{null, null},
+            new Object[]{0.0f, 0.0},
+            new Object[]{0.1f, (double) 0.1f},
+            new Object[]{1.0f, 1.0}
         )
     );
   }
