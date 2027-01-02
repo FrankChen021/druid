@@ -63,6 +63,7 @@ import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.segment.column.ValueType;
 import org.apache.druid.segment.filter.AndFilter;
+import org.apache.druid.segment.filter.NotFilter;
 import org.apache.druid.segment.filter.OrFilter;
 import org.apache.druid.segment.incremental.IncrementalIndexSchema;
 import org.apache.druid.segment.index.BitmapColumnIndex;
@@ -618,6 +619,20 @@ class QueryableIndexCursorFactoryClusteredTest extends InitializedNullHandlingTe
   }
 
   @Test
+  void testRangeFilterOnClusteringColumnOfSegmentsWithDifferentRowCounts()
+  {
+    // The indexes of the fabricated clustering columns cover as many rows as the group has according to the metadata.
+    // Both segments have the same tenants and are loaded at the same time, but each must use its own row counts.
+    final Filter filter = new RangeFilter("tenant", ColumnType.STRING, "b", null, false, false, null);
+    try (QueryableIndex smallIndex = buildTwoTenantSegment(1); QueryableIndex largeIndex = buildTwoTenantSegment(3)) {
+      assertRegions(List.of("globex-0"), smallIndex, filter);
+      assertRegions(List.of("acme-0"), smallIndex, new NotFilter(filter));
+      assertRegions(List.of("globex-0", "globex-1", "globex-2"), largeIndex, filter);
+      assertRegions(List.of("acme-0", "acme-1", "acme-2"), largeIndex, new NotFilter(filter));
+    }
+  }
+
+  @Test
   void testReportedOrderingIsTheFullSegmentOrderingRegardlessOfGroupPruning()
   {
     // A clustered segment must advertise the SAME ordering whether a filter prunes to one group or many — otherwise
@@ -1153,6 +1168,38 @@ class QueryableIndexCursorFactoryClusteredTest extends InitializedNullHandlingTe
         row("acme", "2025-01-01T01:00:00", "us-west-2"),
         row("globex", "2025-01-01T00:30:00", "eu-west-1")
     ));
+  }
+
+  /**
+   * Segment with the tenants acme and globex, the regions of which are numbered: acme-0, acme-1, and so on.
+   */
+  private QueryableIndex buildTwoTenantSegment(int rowsPerTenant)
+  {
+    final List<InputRow> rows = new ArrayList<>();
+    for (int i = 0; i < rowsPerTenant; i++) {
+      final String time = INTERVAL.getStart().plusHours(i).toString();
+      rows.add(row("acme", time, "acme-" + i));
+      rows.add(row("globex", time, "globex-" + i));
+    }
+    return buildSegment(rows);
+  }
+
+  /**
+   * Checks the regions of the rows that match the filter, with and without vectorization.
+   */
+  private static void assertRegions(List<String> expected, QueryableIndex index, Filter filter)
+  {
+    final QueryableIndexCursorFactory factory = new QueryableIndexCursorFactory(
+        index,
+        QueryableIndexTimeBoundaryInspector.create(index)
+    );
+    try (CursorHolder holder = factory.makeCursorHolder(specWith(filter))) {
+      Assertions.assertEquals(expected, collectDimension(holder.asCursor(), "region"));
+    }
+    try (CursorHolder holder = factory.makeCursorHolder(specWith(filter))) {
+      Assertions.assertTrue(holder.canVectorize());
+      Assertions.assertEquals(expected, collectObjectVector(holder.asVectorCursor(), "region"));
+    }
   }
 
   private static Druids.TimeseriesQueryBuilder newTimeseries()

@@ -36,6 +36,7 @@ import org.apache.druid.java.util.common.concurrent.Execs;
 import org.apache.druid.java.util.common.granularity.Granularities;
 import org.apache.druid.query.dimension.DefaultDimensionSpec;
 import org.apache.druid.query.filter.EqualityFilter;
+import org.apache.druid.query.filter.RangeFilter;
 import org.apache.druid.query.metadata.SegmentAnalyzer;
 import org.apache.druid.query.metadata.metadata.ColumnAnalysis;
 import org.apache.druid.query.metadata.metadata.SegmentMetadataQuery;
@@ -94,7 +95,18 @@ class PartialQueryableIndexCursorFactoryClusteredTest extends PartialQueryableIn
   private static File mixedSegmentDir;
 
   @BeforeAll
-  static void buildSegment() throws IOException
+  static void buildSegments() throws IOException
+  {
+    // ingest out of clustering order; the writer sorts groups by clustering value
+    segmentDir = buildSegment(List.of(
+        row(T0 + 2, "globex", "eu-west-1"),
+        row(T0, "acme", "us-east-1"),
+        row(T0 + 1, "acme", "us-west-2")
+    ));
+    mixedSegmentDir = buildMixedSegment();
+  }
+
+  private static File buildSegment(List<InputRow> rows) throws IOException
   {
     final ClusteredValueGroupsBaseTableProjectionSpec clusterSpec =
         ClusteredValueGroupsBaseTableProjectionSpec.builder()
@@ -115,20 +127,14 @@ class PartialQueryableIndexCursorFactoryClusteredTest extends PartialQueryableIn
                               .withClusterSpec(clusterSpec)
                               .build();
     final File tmpDir = SHARED_TEMPORARY_FOLDER.newFolder("build_" + ThreadLocalRandom.current().nextInt());
-    segmentDir = IndexBuilder.create()
-                             .useV10()
-                             .tmpDir(tmpDir)
-                             .segmentWriteOutMediumFactory(OffHeapMemorySegmentWriteOutMediumFactory.instance())
-                             .schema(schema)
-                             .indexSpec(IndexSpec.builder().withMetadataCompression(CompressionStrategy.NONE).build())
-                             // ingest out of clustering order; the writer sorts groups by clustering value
-                             .rows(List.of(
-                                 row(T0 + 2, "globex", "eu-west-1"),
-                                 row(T0, "acme", "us-east-1"),
-                                 row(T0 + 1, "acme", "us-west-2")
-                             ))
-                             .buildMMappedIndexFile();
-    mixedSegmentDir = buildMixedSegment();
+    return IndexBuilder.create()
+                       .useV10()
+                       .tmpDir(tmpDir)
+                       .segmentWriteOutMediumFactory(OffHeapMemorySegmentWriteOutMediumFactory.instance())
+                       .schema(schema)
+                       .indexSpec(IndexSpec.builder().withMetadataCompression(CompressionStrategy.NONE).build())
+                       .rows(rows)
+                       .buildMMappedIndexFile();
   }
 
   /**
@@ -279,6 +285,47 @@ class PartialQueryableIndexCursorFactoryClusteredTest extends PartialQueryableIn
         final Set<String> downloaded = opened.mapper().getDownloadedFiles();
         Assertions.assertTrue(downloaded.contains(ACME_BUNDLE + "/region"), "got: " + downloaded);
         Assertions.assertTrue(downloaded.contains(GLOBEX_BUNDLE + "/region"), "got: " + downloaded);
+      }
+    }
+  }
+
+  @Test
+  void testRangeFilterOnClusteringColumnOfSegmentsWithDifferentRowCounts() throws IOException
+  {
+    // same tenants as the shared segment, but acme has fewer rows and globex has more
+    final File otherSegmentDir = buildSegment(List.of(
+        row(T0, "acme", "us-east-1"),
+        row(T0, "globex", "eu-west-1"),
+        row(T0 + 1, "globex", "eu-west-2")
+    ));
+    final CursorBuildSpec spec =
+        CursorBuildSpec.builder()
+                       .setFilter(new RangeFilter("tenant", ColumnType.STRING, "a", null, false, false, null))
+                       .build();
+    // both segments are mounted at the same time, but each must use its own row counts
+    try (IndexAndMapper opened = openIndex(new CountingRangeReader(segmentDir), "range_filter");
+         IndexAndMapper other = openIndex(new CountingRangeReader(otherSegmentDir), "range_filter_other")) {
+      try (AsyncCursorHolder asyncHolder = factory(opened.index()).makeCursorHolderAsync(spec);
+           CursorHolder holder = asyncHolder.release()) {
+        Assertions.assertEquals(
+            List.of(
+                List.of("acme", "us-east-1"),
+                List.of("acme", "us-west-2"),
+                List.of("globex", "eu-west-1")
+            ),
+            scanTenantRegion(holder)
+        );
+      }
+      try (AsyncCursorHolder asyncHolder = factory(other.index()).makeCursorHolderAsync(spec);
+           CursorHolder holder = asyncHolder.release()) {
+        Assertions.assertEquals(
+            List.of(
+                List.of("acme", "us-east-1"),
+                List.of("globex", "eu-west-1"),
+                List.of("globex", "eu-west-2")
+            ),
+            scanTenantRegion(holder)
+        );
       }
     }
   }
