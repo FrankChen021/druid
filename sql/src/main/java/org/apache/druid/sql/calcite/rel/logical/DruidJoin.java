@@ -35,6 +35,7 @@ import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.QueryUtils;
 import org.apache.druid.sql.calcite.planner.querygen.SourceDescProducer;
 import org.apache.druid.sql.calcite.rel.DruidJoinQueryRel;
+import org.apache.druid.sql.calcite.run.NativeSqlEngine;
 
 import java.util.List;
 import java.util.Set;
@@ -81,6 +82,10 @@ public class DruidJoin extends Join implements DruidLogicalNode, SourceDescProdu
 
   public JoinAlgorithm getJoinAlgorithm(PlannerContext plannerContext)
   {
+    if (NativeSqlEngine.NAME.equals(plannerContext.getEngine().name())) {
+      // Native queries only have broadcast joins, so they ignore a join hint that asks for another algorithm.
+      return JoinAlgorithm.BROADCAST;
+    }
     return QueryUtils.getJoinAlgorithm(this, plannerContext);
   }
 }

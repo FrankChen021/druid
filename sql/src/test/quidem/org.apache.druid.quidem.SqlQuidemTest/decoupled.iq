@@ -94,3 +94,51 @@ DruidAggregate(group=[{0}], cnt=[COUNT($1) FILTER $2], aall=[COUNT()], druid=[lo
 }
 !nativePlan
 
+# Native queries only have broadcast joins, so the hint has no effect.
+# A subquery for the left input would make the Broker keep all rows of the table in memory.
+select /*+ sort_merge */ l.dim1, r.v
+from foo l
+left join lookup.lookyloo r on l.dim1 = r.k;
++------+------+
+| dim1 | v    |
++------+------+
+|      |      |
+| 1    |      |
+| 10.1 |      |
+| 2    |      |
+| abc  | xabc |
+| def  |      |
++------+------+
+(6 rows)
+
+!ok
+{
+  "queryType" : "scan",
+  "dataSource" : {
+    "type" : "join",
+    "left" : {
+      "type" : "table",
+      "name" : "foo"
+    },
+    "right" : {
+      "type" : "lookup",
+      "lookup" : "lookyloo"
+    },
+    "rightPrefix" : "j0.",
+    "condition" : "(\"dim1\" == \"j0.k\")",
+    "joinType" : "LEFT",
+    "joinAlgorithm" : "sortMerge"
+  },
+  "intervals" : {
+    "type" : "intervals",
+    "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+  },
+  "resultFormat" : "compactedList",
+  "columns" : [ "dim1", "j0.v" ],
+  "columnTypes" : [ "STRING", "STRING" ],
+  "granularity" : {
+    "type" : "all"
+  },
+  "legacy" : false
+}
+!nativePlan
