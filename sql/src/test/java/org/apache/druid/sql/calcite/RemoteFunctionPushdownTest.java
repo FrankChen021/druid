@@ -23,8 +23,10 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import org.apache.calcite.sql.parser.SqlParser;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.java.util.common.StringUtils;
+import org.apache.druid.sql.calcite.parser.DruidSqlParser;
 import org.apache.druid.sql.calcite.util.CalciteTests;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -192,6 +194,20 @@ public class RemoteFunctionPushdownTest extends CalciteIngestionDmlTest
     // Nothing is left to evaluate on the target.
     Assertions.assertTrue(query.path("filter").isMissingNode(), query.toString());
     Assertions.assertTrue(query.path("virtualColumns").isEmpty(), query.toString());
+  }
+
+  @Test
+  public void testFloatLiteralsKeepTheirType()
+  {
+    // Calcite keeps the values of IN and the bounds of a range in one literal, which cannot be cast as a whole.
+    final String select = """
+        SELECT __time, CAST(5 AS FLOAT) AS lit FROM (SELECT __time, CAST(m AS FLOAT) AS f FROM %s)
+        WHERE f IN (CAST(1 AS FLOAT), CAST(2 AS FLOAT), CAST(3 AS FLOAT))
+          OR (f >= CAST(7 AS FLOAT) AND f < CAST(9 AS FLOAT))
+        """;
+    final String sql = remoteInputSource(explainInsert(select, "").path("dataSource")).path("sql").asText();
+    Assertions.assertTrue(sql.contains("CAST(5.0E0 AS FLOAT) AS \"lit\""), sql);
+    Assertions.assertTrue(sql.contains(" = 3.0E0 OR ") && sql.contains(" >= 7.0E0 AND "), sql);
   }
 
   @Test
@@ -525,6 +541,112 @@ public class RemoteFunctionPushdownTest extends CalciteIngestionDmlTest
   }
 
   @Test
+  public void testFramesNeedNoResultEncodings()
+  {
+    // Frames have typed values, so timestamps and multi-value strings are read as they are.
+    final JsonNode query =
+        explainInsert("SELECT __time, a, m * 2 AS m2 FROM %s WHERE m > 3", ", transferFormat => 'frames'");
+    final JsonNode inputSource = remoteInputSource(query.path("dataSource"));
+    Assertions.assertEquals("frames", inputSource.path("transferFormat").asText());
+    Assertions.assertEquals(
+        """
+        SELECT "__time", "a", CAST("m" AS BIGINT) * 2 AS "m2"
+        FROM "events"
+        WHERE TIMESTAMP_TO_MILLIS("__time") >= ? AND TIMESTAMP_TO_MILLIS("__time") < ? AND CAST("m" AS BIGINT) > 3\
+        """,
+        inputSource.path("sql").asText()
+    );
+    Assertions.assertFalse(inputSource.path("context").path("sqlFinalizeOuterSketches").asBoolean(true));
+  }
+
+  @Test
+  public void testRejectsInvalidTransferFormats()
+  {
+    skipVectorize();
+    for (final Map.Entry<String, String> invalid : Map.of(
+        "transferFormat => 'binary')) EXTEND (__time BIGINT)",
+        "transferFormat must be one of",
+        "transferFormat => 'json')) EXTEND (__time BIGINT, j TYPE('COMPLEX<json>'))",
+        "Complex types require transferFormat => 'frames'."
+    ).entrySet()) {
+      final DruidException e = Assertions.assertThrows(
+          DruidException.class,
+          () -> explain(
+              "INSERT INTO dst SELECT * FROM TABLE(REMOTE(endpoint => 'https://source.example',"
+              + " dataSource => 'events', " + invalid.getKey() + " PARTITIONED BY DAY"
+          )
+      );
+      Assertions.assertTrue(e.getMessage().contains(invalid.getValue()), e.getMessage());
+    }
+    didTest = true;
+  }
+
+  @Test
+  public void testComplexColumnsAndAggregationsArePushedDown()
+  {
+    final String from = """
+         FROM TABLE(REMOTE(endpoint => 'https://source.example', dataSource => 'events', transferFormat => 'frames'))
+          EXTEND (__time BIGINT, a VARCHAR, u TYPE('COMPLEX<hyperUnique>'), j TYPE('COMPLEX<json>'))
+        """;
+    final JsonNode copy = explain("INSERT INTO dst SELECT * " + from + " PARTITIONED BY DAY");
+    final JsonNode inputSource = remoteInputSource(copy.path("dataSource"));
+    Assertions.assertTrue(
+        inputSource.path("sql").asText().startsWith("SELECT \"__time\", \"a\", \"u\", \"j\"\nFROM \"events\""),
+        inputSource.toString()
+    );
+    Assertions.assertEquals("COMPLEX<hyperUnique>", inputSource.path("signature").path(2).path("type").asText());
+    Assertions.assertEquals("COMPLEX<json>", inputSource.path("signature").path(3).path("type").asText());
+
+    final JsonNode aggregation = explain(
+        "INSERT INTO dst SELECT TIME_FLOOR(__time, 'P1D') AS __time, APPROX_COUNT_DISTINCT_BUILTIN(u) AS n"
+        + from + " GROUP BY 1 PARTITIONED BY DAY"
+    );
+    final String sql = remoteInputSource(aggregation.path("dataSource")).path("sql").asText();
+    Assertions.assertTrue(sql.contains("APPROX_COUNT_DISTINCT_BUILTIN(\"u\") AS \"n\""), sql);
+
+    // With frames, only aggregations that output a complex type, such as DS_HLL, may run unfinalized on the source.
+    // This one outputs an estimate, so it is still rejected.
+    final DruidException e = Assertions.assertThrows(
+        DruidException.class,
+        () -> explain(
+            "INSERT INTO dst SELECT TIME_FLOOR(__time, 'P1D') AS __time, APPROX_COUNT_DISTINCT_BUILTIN(u) AS n"
+            + from + " GROUP BY 1 PARTITIONED BY DAY",
+            ImmutableMap.of("sqlQueryId", "dummy", "finalizeAggregations", false)
+        )
+    );
+    Assertions.assertTrue(e.getMessage().contains("finalizeAggregations of false is not supported now"), e.getMessage());
+  }
+
+  @Test
+  public void testPushedDownJsonFunctionsCanBeParsed() throws Exception
+  {
+    final JsonNode plan = explain(
+        """
+        INSERT INTO dst
+        SELECT
+          __time,
+          JSON_VALUE(j, '$.a') AS v,
+          JSON_VALUE(j, '$.b' RETURNING BIGINT) AS n,
+          JSON_QUERY(j, '$.c') AS q,
+          JSON_OBJECT(KEY 'k' VALUE j, KEY 'n' VALUE 1) AS o,
+          JSON_KEYS(j, '$.') AS ks,
+          JSON_PATHS(j) AS ps,
+          JSON_MERGE(j, j) AS m
+        FROM TABLE(REMOTE(endpoint => 'https://source.example', dataSource => 'events', transferFormat => 'frames'))
+          EXTEND (__time BIGINT, j TYPE('COMPLEX<json>'))
+        PARTITIONED BY DAY"""
+    );
+    final String sql = remoteInputSource(plan.path("dataSource")).path("sql").asText();
+    SqlParser.create(sql, DruidSqlParser.PARSER_CONFIG).parseQuery();
+    for (final String expected : List.of(
+        "JSON_QUERY(\"j\", '$.c') AS \"q\"",
+        "JSON_OBJECT(KEY 'k' VALUE \"j\", KEY 'n' VALUE 1 NULL ON NULL) AS \"o\""
+    )) {
+      Assertions.assertTrue(sql.contains(expected), sql);
+    }
+  }
+
+  @Test
   public void testExternRemoteTableRequiresSupportedColumns()
   {
     // EXTERN tables are checked as REMOTE tables are.
@@ -542,7 +664,7 @@ public class RemoteFunctionPushdownTest extends CalciteIngestionDmlTest
             """
         )
     );
-    Assertions.assertTrue(e.getMessage().contains("supports only primitive and primitive-array columns"), e.getMessage());
+    Assertions.assertTrue(e.getMessage().contains("does not support type[COMPLEX<hyperUnique>] of column[u]. Complex types require"), e.getMessage());
     didTest = true;
   }
 }

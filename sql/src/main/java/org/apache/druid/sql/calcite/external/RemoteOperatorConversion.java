@@ -87,15 +87,20 @@ public class RemoteOperatorConversion extends DruidUserDefinedTableMacroConversi
   /**
    * Checks that a remote table has the columns that remote reads support.
    */
-  static void validateSignature(final RowSignature signature)
+  static void validateSignature(final RowSignature signature, final RemoteInputSource source)
   {
     if (!ColumnType.LONG.equals(signature.getColumnType(ColumnHolder.TIME_COLUMN_NAME).orElse(null))) {
       throw InvalidInput.exception("A remote table requires an __time column of type BIGINT");
     }
     for (final String name : signature.getColumnNames()) {
       final ColumnType type = signature.getColumnType(name).orElse(null);
-      if (type == null || !(type.isPrimitive() || type.isPrimitiveArray())) {
-        throw InvalidInput.exception("A remote table supports only primitive and primitive-array columns, but [%s] is not", name);
+      if (!source.supportsType(type)) {
+        throw InvalidInput.exception(
+            "A remote table does not support type[%s] of column[%s]. %s",
+            type,
+            name,
+            source.unsupportedTypeHint(type)
+        );
       }
     }
   }
@@ -186,7 +191,8 @@ public class RemoteOperatorConversion extends DruidUserDefinedTableMacroConversi
           new Parameter("maxRetries", ParameterType.BIGINT, true),
           new Parameter("engine", ParameterType.VARCHAR, true),
           new Parameter("splitDuration", ParameterType.VARCHAR, true),
-          new Parameter("includeSegmentSource", ParameterType.VARCHAR, true)
+          new Parameter("includeSegmentSource", ParameterType.VARCHAR, true),
+          new Parameter("transferFormat", ParameterType.VARCHAR, true)
       ));
       this.config = config;
       this.tlsContext = tlsContext;
@@ -270,6 +276,7 @@ public class RemoteOperatorConversion extends DruidUserDefinedTableMacroConversi
             CatalogUtils.getString(args, "engine"),
             splitDuration,
             CatalogUtils.getString(args, "includeSegmentSource"),
+            CatalogUtils.getString(args, "transferFormat"),
             columns != null,
             config,
             jsonMapper
@@ -293,7 +300,7 @@ public class RemoteOperatorConversion extends DruidUserDefinedTableMacroConversi
           throw discoveryFailure(e);
         }
       }
-      validateSignature(signature);
+      validateSignature(signature, source);
       return new ExternalTableSpec(source, null, signature, source::getTypes);
     }
 

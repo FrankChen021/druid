@@ -33,6 +33,7 @@ import org.apache.druid.data.input.impl.DimensionsSpec;
 import org.apache.druid.data.input.impl.InlineInputSource;
 import org.apache.druid.data.input.impl.LocalInputSource;
 import org.apache.druid.data.input.impl.TimestampSpec;
+import org.apache.druid.data.input.impl.remote.RemoteInputSource;
 import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.FileUtils;
 import org.apache.druid.java.util.common.Intervals;
@@ -136,6 +137,20 @@ public class ExternalInputSliceReader implements InputSliceReader
       final Consumer<Throwable> warningPublisher
   )
   {
+    final String description = StringUtils.format("external[%s]", inputSource.toString());
+    final SegmentDescriptor descriptor = new SegmentDescriptor(Intervals.ETERNITY, "0", 0);
+
+    if (inputSource instanceof RemoteInputSource remote
+        && RemoteInputSource.TRANSFER_FORMAT_FRAMES.equals(remote.getTransferFormat())) {
+      // Frames are read as the source wrote them, without converting their rows to input rows.
+      return AdaptedLoadableSegment.fromUnmanagedSegment(
+          new RemoteFrameSegment(remote, signature),
+          descriptor,
+          description,
+          channelCounters
+      );
+    }
+
     final InputRowSchema schema = inputRowSchema(signature);
 
     // Some extern sources will need to download the source files to the specified temporaryDirectory.
@@ -147,8 +162,6 @@ public class ExternalInputSliceReader implements InputSliceReader
       throw new RuntimeException(e);
     }
 
-    final String description = StringUtils.format("external[%s]", inputSource.toString());
-    final SegmentDescriptor descriptor = new SegmentDescriptor(Intervals.ETERNITY, "0", 0);
     final List<InputFilePointer> filePointers = inputSource.asFilePointers();
 
     if (filePointers != null && backgroundFetchExternalFiles) {
