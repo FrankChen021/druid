@@ -17501,6 +17501,167 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   }
 
   /**
+   * The rows of a VALUES list are part of the query, so native queries can sort them by any column.
+   * They can't do that with the rows of a table, see {@link #testUnplannableScanOrderByNonTime}.
+   */
+  @Test
+  public void testScanAndSortValues()
+  {
+    final RowSignature signature = RowSignature.builder().add("x", ColumnType.STRING).build();
+    testBuilder()
+        .sql(
+            """
+                SELECT x
+                FROM (VALUES ('b'), ('a'), ('c')) t(x)
+                ORDER BY x"""
+        )
+        .expectedQuery(
+            WindowOperatorQueryBuilder.builder()
+                .setDataSource(
+                    InlineDataSource.fromIterable(
+                        ImmutableList.of(new Object[]{"b"}, new Object[]{"a"}, new Object[]{"c"}),
+                        signature
+                    )
+                )
+                .setSignature(signature)
+                .setOperators(
+                    OperatorFactoryBuilders.naiveSortOperator("x", ColumnWithDirection.Direction.ASC)
+                )
+                .setLeafOperators(
+                    OperatorFactoryBuilders.scanOperatorFactoryBuilder()
+                        .setOffsetLimit(0, Long.MAX_VALUE)
+                        .setProjectedColumns("x")
+                        .build()
+                )
+                .build()
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"a"},
+                new Object[]{"b"},
+                new Object[]{"c"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The sort reads a column that the query doesn't return, and the limit applies to the sorted rows.
+   */
+  @Test
+  public void testScanAndSortValuesWithLimitAndOffset()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT y
+                FROM (VALUES (3, 'c'), (NULL, 'd'), (1, 'a'), (2, 'b')) t(x, y)
+                ORDER BY x DESC
+                LIMIT 2 OFFSET 2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"a"},
+                new Object[]{"d"}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testScanAndSortValuesByExpressionAndColumn()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT UPPER(x), y
+                FROM (VALUES ('b', 1), ('a', 2), ('B', 3), ('c', 4)) t(x, y)
+                WHERE y < 4
+                ORDER BY UPPER(x), y DESC"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"A", 2},
+                new Object[]{"B", 3},
+                new Object[]{"B", 1}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The rows of a VALUES list aren't in segments, so a scan can't return them in time order.
+   */
+  @Test
+  public void testScanAndSortValuesByTime()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT __time, x
+                FROM (VALUES (TIMESTAMP '2000-01-02', 'a'), (TIMESTAMP '2000-01-01', 'b')) t(__time, x)
+                ORDER BY __time"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{timestamp("2000-01-01"), "b"},
+                new Object[]{timestamp("2000-01-02"), "a"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * A join reads the rows of its leftmost input, here those of the VALUES list.
+   */
+  @Test
+  public void testScanAndSortJoinOfValues()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT t.x, l.v
+                FROM (VALUES ('abc'), ('a'), ('b')) t(x)
+                LEFT JOIN lookup.lookyloo l ON t.x = l.k
+                ORDER BY t.x"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"a", "xa"},
+                new Object[]{"abc", "xabc"},
+                new Object[]{"b", null}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testScanAndSortValuesInSubquery()
+  {
+    // The GROUP BY over the window query cannot vectorize.
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT x, COUNT(*)
+                FROM (
+                  SELECT x
+                  FROM (VALUES ('b'), ('a'), ('c'), ('a')) t(x)
+                  ORDER BY x
+                  LIMIT 3
+                )
+                GROUP BY x"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"a", 2L},
+                new Object[]{"b", 1L}
+            )
+        )
+        .run();
+  }
+
+  /**
    * The sort column is not in the output of the sorted subquery, but the sort must still read it.
    */
   @Test

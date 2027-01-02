@@ -51,6 +51,7 @@ import org.apache.druid.java.util.common.granularity.Granularities;
 import org.apache.druid.java.util.common.granularity.Granularity;
 import org.apache.druid.query.DataSource;
 import org.apache.druid.query.FilteredDataSource;
+import org.apache.druid.query.InlineDataSource;
 import org.apache.druid.query.JoinDataSource;
 import org.apache.druid.query.Order;
 import org.apache.druid.query.OrderBy;
@@ -928,6 +929,15 @@ public class DruidQuery
   }
 
   /**
+   * Whether the rows that the given datasource reads are part of the query, such as those of a VALUES list.
+   * In a join, this is about the leftmost input.
+   */
+  private static boolean readsInlineRows(final DataSource dataSource)
+  {
+    return ExecutionVertex.ofDataSource(dataSource).getBaseDataSource() instanceof InlineDataSource;
+  }
+
+  /**
    * Whether the provided combination of dataSource, filtration, and queryGranularity is safe to use in queries.
    * <p>
    * Necessary because some combinations are unsafe, mainly because they would lead to the creation of too many
@@ -1581,8 +1591,8 @@ public class DruidQuery
       return null;
     }
 
-    if (dataSource.isProcessable()) {
-      // Currently only non-time orderings of subqueries are allowed.
+    if (dataSource.isProcessable() && !readsInlineRows(dataSource)) {
+      // Currently only non-time orderings of subqueries and of inline rows are allowed.
       setPlanningErrorOrderByNonTimeIsUnsupported();
       return null;
     }
@@ -1730,6 +1740,12 @@ public class DruidQuery
     }
 
     if (!plannerContext.featureAvailable(EngineFeature.SCAN_ORDER_BY_NON_TIME) && !orderByColumns.isEmpty()) {
+      if (readsInlineRows(dataSource)) {
+        // A scan can only return rows in time order while it reads segments, but inline rows aren't in segments.
+        // toScanAndSortQuery sorts them, by any column.
+        return null;
+      }
+
       if (orderByColumns.size() > 1
           || orderByColumns.stream().anyMatch(orderBy -> !orderBy.getColumnName().equals(ColumnHolder.TIME_COLUMN_NAME))) {
         if (!plannerContext.queryContext().isDecoupledMode()) {
