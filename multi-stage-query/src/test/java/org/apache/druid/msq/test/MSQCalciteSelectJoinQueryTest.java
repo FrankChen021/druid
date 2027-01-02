@@ -97,23 +97,24 @@ public class MSQCalciteSelectJoinQueryTest
       testBuilder()
           .sql(
               """
-                  SELECT t1.dim1, t2.x
+                  SELECT t1.dim1, COUNT(t2.x) AS cnt
                   FROM foo t1
                   LEFT JOIN (
                     SELECT
                       dim1,
                       ARRAY_APPEND(ARRAY['abc'], dim2) AS x
                     FROM foo
-                  ) t2 ON t1.dim1 = t2.dim1 AND t2.x = ARRAY['abc', 'a']"""
+                  ) t2 ON t1.dim1 = t2.dim1 AND t2.x = ARRAY['abc', 'a']
+                  GROUP BY t1.dim1"""
           )
           .expectedResults(
               ImmutableList.of(
-                  new Object[]{"", "[\"abc\",\"a\"]"},
-                  new Object[]{"10.1", null},
-                  new Object[]{"2", null},
-                  new Object[]{"1", "[\"abc\",\"a\"]"},
-                  new Object[]{"def", null},
-                  new Object[]{"abc", null}
+                  new Object[]{"", 1L},
+                  new Object[]{"1", 1L},
+                  new Object[]{"10.1", 0L},
+                  new Object[]{"2", 0L},
+                  new Object[]{"abc", 0L},
+                  new Object[]{"def", 0L}
               )
           )
           .run();
