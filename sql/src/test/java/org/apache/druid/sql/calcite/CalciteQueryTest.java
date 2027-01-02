@@ -1217,6 +1217,128 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
     );
   }
 
+  @Test
+  public void testEarliestLatestAndAnyOnStringsCastToNumbers()
+  {
+    testQuery(
+        """
+            SELECT
+              dim1,
+              EARLIEST(CAST(dim1 AS BIGINT)),
+              LATEST(CAST(dim1 AS DOUBLE)),
+              ANY_VALUE(CAST(dim1 AS FLOAT)),
+              EARLIEST_BY(CAST(dim1 AS DOUBLE), __time),
+              LATEST_BY(CAST(dim1 AS BIGINT), __time)
+            FROM foo
+            WHERE dim1 IN ('10.1', '2', 'abc')
+            GROUP BY dim1""",
+        ImmutableList.of(
+            GroupByQuery.builder()
+                        .setDataSource(CalciteTests.DATASOURCE1)
+                        .setInterval(querySegmentSpec(Filtration.eternity()))
+                        .setGranularity(Granularities.ALL)
+                        .setVirtualColumns(
+                            expressionVirtualColumn("v0", "CAST(\"dim1\", 'LONG')", ColumnType.LONG),
+                            expressionVirtualColumn("v1", "CAST(\"dim1\", 'DOUBLE')", ColumnType.DOUBLE),
+                            expressionVirtualColumn("v2", "CAST(\"dim1\", 'DOUBLE')", ColumnType.FLOAT)
+                        )
+                        .setDimFilter(in("dim1", ImmutableList.of("10.1", "2", "abc")))
+                        .setDimensions(dimensions(new DefaultDimensionSpec("dim1", "d0")))
+                        .setAggregatorSpecs(
+                            aggregators(
+                                new LongFirstAggregatorFactory("a0", "v0", null),
+                                new DoubleLastAggregatorFactory("a1", "v1", null),
+                                new FloatAnyAggregatorFactory("a2", "v2"),
+                                new DoubleFirstAggregatorFactory("a3", "v1", "__time"),
+                                new LongLastAggregatorFactory("a4", "v0", "__time")
+                            )
+                        )
+                        .setContext(QUERY_CONTEXT_DEFAULT)
+                        .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"10.1", 10L, 10.1D, 10.1F, 10.1D, 10L},
+            new Object[]{"2", 2L, 2.0D, 2.0F, 2.0D, 2L},
+            new Object[]{"abc", null, null, null, null, null}
+        )
+    );
+  }
+
+  @Test
+  public void testLatestAndAnyOnStringsCastToBoolean()
+  {
+    testQuery(
+        """
+            SELECT
+              isRobot,
+              LATEST(CAST(isRobot AS BOOLEAN)),
+              ANY_VALUE(CAST(isRobot AS BOOLEAN))
+            FROM wikipedia
+            GROUP BY isRobot""",
+        ImmutableList.of(
+            GroupByQuery.builder()
+                        .setDataSource(CalciteTests.WIKIPEDIA)
+                        .setInterval(querySegmentSpec(Filtration.eternity()))
+                        .setGranularity(Granularities.ALL)
+                        .setDimensions(dimensions(new DefaultDimensionSpec("isRobot", "d0")))
+                        .setAggregatorSpecs(
+                            aggregators(
+                                new StringLastAggregatorFactory("a0", "isRobot", null, 1024),
+                                new StringAnyAggregatorFactory("a1", "isRobot", 1024, true)
+                            )
+                        )
+                        .setContext(QUERY_CONTEXT_DEFAULT)
+                        .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"false", "false", "false"},
+            new Object[]{"true", "true", "true"}
+        )
+    );
+  }
+
+  @Test
+  public void testEarliestByAndLatestByWithTimeFromString()
+  {
+    testQuery(
+        """
+            SELECT
+              EARLIEST_BY(dim1, MILLIS_TO_TIMESTAMP(CAST(dim1 AS BIGINT))),
+              LATEST_BY(m1, MILLIS_TO_TIMESTAMP(CAST(dim1 AS BIGINT)))
+            FROM foo""",
+        ImmutableList.of(
+            Druids.newTimeseriesQueryBuilder()
+                  .dataSource(CalciteTests.DATASOURCE1)
+                  .intervals(querySegmentSpec(Filtration.eternity()))
+                  .granularity(Granularities.ALL)
+                  .virtualColumns(expressionVirtualColumn("v0", "CAST(\"dim1\", 'LONG')", ColumnType.LONG))
+                  .aggregators(
+                      aggregators(
+                          new StringFirstAggregatorFactory("a0", "dim1", "v0", 1024),
+                          new FloatLastAggregatorFactory("a1", "m1", "v0")
+                      )
+                  )
+                  .context(QUERY_CONTEXT_DEFAULT)
+                  .build()
+        ),
+        ImmutableList.of(new Object[]{"1", 2.0F})
+    );
+  }
+
+  @Test
+  public void testLatestByOnStringCastToNumberAboveSubquery()
+  {
+    skipVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT LATEST_BY(CAST(dim1 AS BIGINT), __time)
+                FROM (SELECT dim1, __time FROM foo WHERE dim1 IN ('1', '2') LIMIT 5)"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{1L}))
+        .run();
+  }
+
   // This test the on-heap version of the AnyAggregator (Double/Float/Long) against numeric columns
   // that have null values (when run in SQL compatible null mode)
   @Test
