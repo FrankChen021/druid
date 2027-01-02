@@ -690,7 +690,13 @@ public class CalciteReplaceDmlTest extends CalciteIngestionDmlTest
     skipVectorize();
 
     final String query = StringUtils.format(
-        "EXPLAIN PLAN FOR REPLACE INTO dst OVERWRITE ALL SELECT * FROM %s PARTITIONED BY ALL TIME",
+        """
+            EXPLAIN PLAN FOR
+            REPLACE INTO dst
+            OVERWRITE ALL
+            SELECT *
+            FROM %s
+            PARTITIONED BY ALL TIME""",
         externSql(externalDataSource)
     );
 
@@ -702,7 +708,10 @@ public class CalciteReplaceDmlTest extends CalciteIngestionDmlTest
         .columnTypes(ColumnType.STRING, ColumnType.STRING, ColumnType.LONG)
         .context(
             queryJsonMapper.readValue(
-                "{\"defaultTimeout\":300000,\"maxScatterGatherBytes\":9223372036854775807,\"sqlCurrentTimestamp\":\"2000-01-01T00:00:00Z\",\"sqlInsertSegmentGranularity\":\"{\\\"type\\\":\\\"all\\\"}\",\"sqlQueryId\":\"dummy\",\"sqlReplaceTimeChunks\":\"all\",\"vectorize\":\"false\",\"vectorizeVirtualColumns\":\"false\"}",
+                """
+                    {"defaultTimeout":300000,"maxScatterGatherBytes":9223372036854775807,"sqlCurrentTimestamp":"2000-01-01T00:00:00Z",\
+                    "sqlInsertSegmentGranularity":"{\\"type\\":\\"all\\"}","sqlQueryId":"dummy","sqlReplaceTimeChunks":"all","vectorize":"false",\
+                    "vectorizeVirtualColumns":"false"}""",
                 JacksonUtils.TYPE_REFERENCE_MAP_STRING_OBJECT
             )
         )
@@ -710,13 +719,38 @@ public class CalciteReplaceDmlTest extends CalciteIngestionDmlTest
         .build();
 
     final String legacyExplanation =
-        "DruidQueryRel(query=["
-        + queryJsonMapper.writeValueAsString(expectedQuery)
-        + "], signature=[{x:STRING, y:STRING, z:LONG}])\n";
+        testBuilder().isDecoupledMode()
+        ? StringUtils.format(
+            """
+                DruidExternalTableScan(dataSource=[%s], druid=[logical])
+                """,
+            queryJsonMapper.writeValueAsString(externalDataSource)
+        )
+        : StringUtils.format(
+            """
+                DruidQueryRel(query=[%s], signature=[{x:STRING, y:STRING, z:LONG}])
+                """,
+            queryJsonMapper.writeValueAsString(expectedQuery)
+        );
 
-    final String explanation = "[{\"query\":{\"queryType\":\"scan\",\"dataSource\":{\"type\":\"external\",\"inputSource\":{\"type\":\"inline\",\"data\":\"a,b,1\\nc,d,2\\n\"},\"inputFormat\":{\"type\":\"csv\",\"columns\":[\"x\",\"y\",\"z\"]},\"signature\":[{\"name\":\"x\",\"type\":\"STRING\"},{\"name\":\"y\",\"type\":\"STRING\"},{\"name\":\"z\",\"type\":\"LONG\"}]},\"intervals\":{\"type\":\"intervals\",\"intervals\":[\"-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z\"]},\"resultFormat\":\"compactedList\",\"columns\":[\"x\",\"y\",\"z\"],\"context\":{\"defaultTimeout\":300000,\"maxScatterGatherBytes\":9223372036854775807,\"sqlCurrentTimestamp\":\"2000-01-01T00:00:00Z\",\"sqlInsertSegmentGranularity\":\"{\\\"type\\\":\\\"all\\\"}\",\"sqlQueryId\":\"dummy\",\"sqlReplaceTimeChunks\":\"all\",\"vectorize\":\"false\",\"vectorizeVirtualColumns\":\"false\"},\"columnTypes\":[\"STRING\",\"STRING\",\"LONG\"],\"granularity\":{\"type\":\"all\"},\"legacy\":false},\"signature\":[{\"name\":\"x\",\"type\":\"STRING\"},{\"name\":\"y\",\"type\":\"STRING\"},{\"name\":\"z\",\"type\":\"LONG\"}],\"columnMappings\":[{\"queryColumn\":\"x\",\"outputColumn\":\"x\"},{\"queryColumn\":\"y\",\"outputColumn\":\"y\"},{\"queryColumn\":\"z\",\"outputColumn\":\"z\"}]}]";
-    final String resources = "[{\"name\":\"EXTERNAL\",\"type\":\"EXTERNAL\"},{\"name\":\"dst\",\"type\":\"DATASOURCE\"}]";
-    final String attributes = "{\"statementType\":\"REPLACE\",\"targetDataSource\":\"dst\",\"partitionedBy\":{\"type\":\"all\"},\"replaceTimeChunks\":\"all\"}";
+    final String explanation =
+        """
+            [{"query":{"queryType":"scan",\
+            "dataSource":{"type":"external","inputSource":{"type":"inline","data":"a,b,1\\nc,d,2\\n"},"inputFormat":{"type":"csv","columns":["x","y","z"]},\
+            "signature":[{"name":"x","type":"STRING"},{"name":"y","type":"STRING"},{"name":"z","type":"LONG"}]},\
+            "intervals":{"type":"intervals","intervals":["-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z"]},"resultFormat":"compactedList",\
+            "columns":["x","y","z"],\
+            "context":{"defaultTimeout":300000,"maxScatterGatherBytes":9223372036854775807,"sqlCurrentTimestamp":"2000-01-01T00:00:00Z",\
+            "sqlInsertSegmentGranularity":"{\\"type\\":\\"all\\"}","sqlQueryId":"dummy","sqlReplaceTimeChunks":"all","vectorize":"false",\
+            "vectorizeVirtualColumns":"false"},"columnTypes":["STRING","STRING","LONG"],"granularity":{"type":"all"},"legacy":false},\
+            "signature":[{"name":"x","type":"STRING"},{"name":"y","type":"STRING"},{"name":"z","type":"LONG"}],\
+            "columnMappings":[{"queryColumn":"x","outputColumn":"x"},{"queryColumn":"y","outputColumn":"y"},{"queryColumn":"z","outputColumn":"z"}]}]""";
+    final String resources =
+        """
+            [{"name":"EXTERNAL","type":"EXTERNAL"},{"name":"dst","type":"DATASOURCE"}]""";
+    final String attributes =
+        """
+            {"statementType":"REPLACE","targetDataSource":"dst","partitionedBy":{"type":"all"},"replaceTimeChunks":"all"}""";
 
     // Use testQuery for EXPLAIN (not testIngestionQuery).
     testQuery(
@@ -777,26 +811,60 @@ public class CalciteReplaceDmlTest extends CalciteIngestionDmlTest
         .columnTypes(LONG, STRING, STRING, STRING, LONG, FLOAT, DOUBLE, ofComplex("hyperUnique"))
         .context(
             queryJsonMapper.readValue(
-                "{\"defaultTimeout\":300000,\"maxScatterGatherBytes\":9223372036854775807,\"sqlCurrentTimestamp\":\"2000-01-01T00:00:00Z\",\"sqlInsertSegmentGranularity\":\"\\\"DAY\\\"\",\"sqlQueryId\":\"dummy\",\"sqlReplaceTimeChunks\":\"2000-01-01T00:00:00.000Z/2000-01-02T00:00:00.000Z\",\"vectorize\":\"false\",\"vectorizeVirtualColumns\":\"false\"}",
+                """
+                    {"defaultTimeout":300000,"maxScatterGatherBytes":9223372036854775807,"sqlCurrentTimestamp":"2000-01-01T00:00:00Z",\
+                    "sqlInsertSegmentGranularity":"\\"DAY\\"","sqlQueryId":"dummy","sqlReplaceTimeChunks":"2000-01-01T00:00:00.000Z/2000-01-02T00:00:00.000Z",\
+                    "vectorize":"false","vectorizeVirtualColumns":"false"}""",
                 JacksonUtils.TYPE_REFERENCE_MAP_STRING_OBJECT
             )
         )
         .build();
 
     final String legacyExplanation =
-        "DruidQueryRel(query=["
-        + queryJsonMapper.writeValueAsString(expectedQuery)
-        + "], signature=[{__time:LONG, dim1:STRING, dim2:STRING, dim3:STRING, cnt:LONG, m1:FLOAT, m2:DOUBLE, unique_dim1:COMPLEX<hyperUnique>}])\n";
+        testBuilder().isDecoupledMode()
+        ? """
+            DruidSort(sort0=[$1], dir0=[ASC], druid=[logical])
+              DruidTableScan(table=[[druid, foo]], druid=[logical])
+            """
+        : StringUtils.format(
+            """
+                DruidQueryRel(query=[%s], signature=[{__time:LONG, dim1:STRING, dim2:STRING, dim3:STRING, cnt:LONG, m1:FLOAT, m2:DOUBLE, unique_dim1:COMPLEX<hyperUnique>}])
+                """,
+            queryJsonMapper.writeValueAsString(expectedQuery)
+        );
 
 
-    final String explanation = "[{\"query\":{\"queryType\":\"scan\",\"dataSource\":{\"type\":\"table\",\"name\":\"foo\"},\"intervals\":{\"type\":\"intervals\",\"intervals\":[\"-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z\"]},\"resultFormat\":\"compactedList\",\"orderBy\":[{\"columnName\":\"dim1\",\"order\":\"ascending\"}],\"columns\":[\"__time\",\"dim1\",\"dim2\",\"dim3\",\"cnt\",\"m1\",\"m2\",\"unique_dim1\"],\"context\":{\"defaultTimeout\":300000,\"maxScatterGatherBytes\":9223372036854775807,\"sqlCurrentTimestamp\":\"2000-01-01T00:00:00Z\",\"sqlInsertSegmentGranularity\":\"\\\"DAY\\\"\",\"sqlQueryId\":\"dummy\",\"sqlReplaceTimeChunks\":\"2000-01-01T00:00:00.000Z/2000-01-02T00:00:00.000Z\",\"vectorize\":\"false\",\"vectorizeVirtualColumns\":\"false\"},\"columnTypes\":[\"LONG\",\"STRING\",\"STRING\",\"STRING\",\"LONG\",\"FLOAT\",\"DOUBLE\",\"COMPLEX<hyperUnique>\"],\"granularity\":{\"type\":\"all\"},\"legacy\":false},\"signature\":[{\"name\":\"__time\",\"type\":\"LONG\"},{\"name\":\"dim1\",\"type\":\"STRING\"},{\"name\":\"dim2\",\"type\":\"STRING\"},{\"name\":\"dim3\",\"type\":\"STRING\"},{\"name\":\"cnt\",\"type\":\"LONG\"},{\"name\":\"m1\",\"type\":\"FLOAT\"},{\"name\":\"m2\",\"type\":\"DOUBLE\"},{\"name\":\"unique_dim1\",\"type\":\"COMPLEX<hyperUnique>\"}],\"columnMappings\":[{\"queryColumn\":\"__time\",\"outputColumn\":\"__time\"},{\"queryColumn\":\"dim1\",\"outputColumn\":\"dim1\"},{\"queryColumn\":\"dim2\",\"outputColumn\":\"dim2\"},{\"queryColumn\":\"dim3\",\"outputColumn\":\"dim3\"},{\"queryColumn\":\"cnt\",\"outputColumn\":\"cnt\"},{\"queryColumn\":\"m1\",\"outputColumn\":\"m1\"},{\"queryColumn\":\"m2\",\"outputColumn\":\"m2\"},{\"queryColumn\":\"unique_dim1\",\"outputColumn\":\"unique_dim1\"}]}]";
-    final String resources = "[{\"name\":\"dst\",\"type\":\"DATASOURCE\"},{\"name\":\"foo\",\"type\":\"DATASOURCE\"}]";
-    final String attributes = "{\"statementType\":\"REPLACE\",\"targetDataSource\":\"dst\",\"partitionedBy\":\"DAY\",\"clusteredBy\":[\"dim1\"],\"replaceTimeChunks\":\"2000-01-01T00:00:00.000Z/2000-01-02T00:00:00.000Z\"}";
+    final String explanation =
+        """
+            [{"query":{"queryType":"scan","dataSource":{"type":"table","name":"foo"},\
+            "intervals":{"type":"intervals","intervals":["-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z"]},"resultFormat":"compactedList",\
+            "orderBy":[{"columnName":"dim1","order":"ascending"}],"columns":["__time","dim1","dim2","dim3","cnt","m1","m2","unique_dim1"],\
+            "context":{"defaultTimeout":300000,"maxScatterGatherBytes":9223372036854775807,"sqlCurrentTimestamp":"2000-01-01T00:00:00Z",\
+            "sqlInsertSegmentGranularity":"\\"DAY\\"","sqlQueryId":"dummy","sqlReplaceTimeChunks":"2000-01-01T00:00:00.000Z/2000-01-02T00:00:00.000Z",\
+            "vectorize":"false","vectorizeVirtualColumns":"false"},\
+            "columnTypes":["LONG","STRING","STRING","STRING","LONG","FLOAT","DOUBLE","COMPLEX<hyperUnique>"],"granularity":{"type":"all"},"legacy":false},\
+            "signature":[{"name":"__time","type":"LONG"},{"name":"dim1","type":"STRING"},{"name":"dim2","type":"STRING"},{"name":"dim3","type":"STRING"},\
+            {"name":"cnt","type":"LONG"},{"name":"m1","type":"FLOAT"},{"name":"m2","type":"DOUBLE"},{"name":"unique_dim1","type":"COMPLEX<hyperUnique>"}],\
+            "columnMappings":[{"queryColumn":"__time","outputColumn":"__time"},{"queryColumn":"dim1","outputColumn":"dim1"},\
+            {"queryColumn":"dim2","outputColumn":"dim2"},{"queryColumn":"dim3","outputColumn":"dim3"},{"queryColumn":"cnt","outputColumn":"cnt"},\
+            {"queryColumn":"m1","outputColumn":"m1"},{"queryColumn":"m2","outputColumn":"m2"},{"queryColumn":"unique_dim1","outputColumn":"unique_dim1"}]}]""";
+    final String resources =
+        """
+            [{"name":"dst","type":"DATASOURCE"},{"name":"foo","type":"DATASOURCE"}]""";
+    final String attributes =
+        """
+            {"statementType":"REPLACE","targetDataSource":"dst","partitionedBy":"DAY","clusteredBy":["dim1"],\
+            "replaceTimeChunks":"2000-01-01T00:00:00.000Z/2000-01-02T00:00:00.000Z"}""";
 
-    final String sql = "EXPLAIN PLAN FOR"
-                       + " REPLACE INTO dst"
-                       + " OVERWRITE WHERE __time >= TIMESTAMP '2000-01-01 00:00:00' AND __time < TIMESTAMP '2000-01-02 00:00:00' "
-                       + "SELECT * FROM foo PARTITIONED BY DAY CLUSTERED BY dim1 ASC";
+    final String sql =
+        """
+            EXPLAIN PLAN FOR
+            REPLACE INTO dst
+            OVERWRITE WHERE __time >= TIMESTAMP '2000-01-01 00:00:00' AND __time < TIMESTAMP '2000-01-02 00:00:00'
+            SELECT *
+            FROM foo
+            PARTITIONED BY DAY
+            CLUSTERED BY dim1 ASC""";
     // Use testQuery for EXPLAIN (not testIngestionQuery).
     testQuery(
         PLANNER_CONFIG_LEGACY_QUERY_EXPLAIN,
@@ -864,27 +932,62 @@ public class CalciteReplaceDmlTest extends CalciteIngestionDmlTest
         .columnTypes(LONG, STRING, STRING, STRING, LONG, FLOAT, DOUBLE, ColumnType.ofComplex("hyperUnique"))
         .context(
             queryJsonMapper.readValue(
-                "{\"defaultTimeout\":300000,\"maxScatterGatherBytes\":9223372036854775807,\"sqlCurrentTimestamp\":\"2000-01-01T00:00:00Z\",\"sqlInsertSegmentGranularity\":\"\\\"HOUR\\\"\",\"sqlQueryId\":\"dummy\",\"sqlReplaceTimeChunks\":\"2000-01-01T00:00:00.000Z/2000-01-02T00:00:00.000Z\",\"vectorize\":\"false\",\"vectorizeVirtualColumns\":\"false\"}",
+                """
+                    {"defaultTimeout":300000,"maxScatterGatherBytes":9223372036854775807,"sqlCurrentTimestamp":"2000-01-01T00:00:00Z",\
+                    "sqlInsertSegmentGranularity":"\\"HOUR\\"","sqlQueryId":"dummy","sqlReplaceTimeChunks":"2000-01-01T00:00:00.000Z/2000-01-02T00:00:00.000Z",\
+                    "vectorize":"false","vectorizeVirtualColumns":"false"}""",
                 JacksonUtils.TYPE_REFERENCE_MAP_STRING_OBJECT
             )
         )
         .build();
 
     final String legacyExplanation =
-        "DruidQueryRel(query=["
-        + queryJsonMapper.writeValueAsString(expectedQuery)
-        + "], signature=[{__time:LONG, dim1:STRING, dim2:STRING, dim3:STRING, cnt:LONG, m1:FLOAT, m2:DOUBLE, unique_dim1:COMPLEX<hyperUnique>}])\n";
+        testBuilder().isDecoupledMode()
+        ? """
+            DruidSort(sort0=[$0], sort1=[$1], sort2=[$3], sort3=[$2], dir0=[ASC], dir1=[ASC], dir2=[ASC], dir3=[ASC], fetch=[10], druid=[logical])
+              DruidTableScan(table=[[druid, foo]], druid=[logical])
+            """
+        : StringUtils.format(
+            """
+                DruidQueryRel(query=[%s], signature=[{__time:LONG, dim1:STRING, dim2:STRING, dim3:STRING, cnt:LONG, m1:FLOAT, m2:DOUBLE, unique_dim1:COMPLEX<hyperUnique>}])
+                """,
+            queryJsonMapper.writeValueAsString(expectedQuery)
+        );
 
-    final String explanation = "[{\"query\":{\"queryType\":\"scan\",\"dataSource\":{\"type\":\"table\",\"name\":\"foo\"},\"intervals\":{\"type\":\"intervals\",\"intervals\":[\"-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z\"]},\"resultFormat\":\"compactedList\",\"limit\":10,\"orderBy\":[{\"columnName\":\"__time\",\"order\":\"ascending\"},{\"columnName\":\"dim1\",\"order\":\"ascending\"},{\"columnName\":\"dim3\",\"order\":\"ascending\"},{\"columnName\":\"dim2\",\"order\":\"ascending\"}],\"columns\":[\"__time\",\"dim1\",\"dim2\",\"dim3\",\"cnt\",\"m1\",\"m2\",\"unique_dim1\"],\"context\":{\"defaultTimeout\":300000,\"maxScatterGatherBytes\":9223372036854775807,\"sqlCurrentTimestamp\":\"2000-01-01T00:00:00Z\",\"sqlInsertSegmentGranularity\":\"\\\"HOUR\\\"\",\"sqlQueryId\":\"dummy\",\"sqlReplaceTimeChunks\":\"2000-01-01T00:00:00.000Z/2000-01-02T00:00:00.000Z\",\"vectorize\":\"false\",\"vectorizeVirtualColumns\":\"false\"},\"columnTypes\":[\"LONG\",\"STRING\",\"STRING\",\"STRING\",\"LONG\",\"FLOAT\",\"DOUBLE\",\"COMPLEX<hyperUnique>\"],\"granularity\":{\"type\":\"all\"},\"legacy\":false},\"signature\":[{\"name\":\"__time\",\"type\":\"LONG\"},{\"name\":\"dim1\",\"type\":\"STRING\"},{\"name\":\"dim2\",\"type\":\"STRING\"},{\"name\":\"dim3\",\"type\":\"STRING\"},{\"name\":\"cnt\",\"type\":\"LONG\"},{\"name\":\"m1\",\"type\":\"FLOAT\"},{\"name\":\"m2\",\"type\":\"DOUBLE\"},{\"name\":\"unique_dim1\",\"type\":\"COMPLEX<hyperUnique>\"}],\"columnMappings\":[{\"queryColumn\":\"__time\",\"outputColumn\":\"__time\"},{\"queryColumn\":\"dim1\",\"outputColumn\":\"dim1\"},{\"queryColumn\":\"dim2\",\"outputColumn\":\"dim2\"},{\"queryColumn\":\"dim3\",\"outputColumn\":\"dim3\"},{\"queryColumn\":\"cnt\",\"outputColumn\":\"cnt\"},{\"queryColumn\":\"m1\",\"outputColumn\":\"m1\"},{\"queryColumn\":\"m2\",\"outputColumn\":\"m2\"},{\"queryColumn\":\"unique_dim1\",\"outputColumn\":\"unique_dim1\"}]}]";
-    final String resources = "[{\"name\":\"dst\",\"type\":\"DATASOURCE\"},{\"name\":\"foo\",\"type\":\"DATASOURCE\"}]";
-    final String attributes = "{\"statementType\":\"REPLACE\",\"targetDataSource\":\"dst\",\"partitionedBy\":\"HOUR\","
-                              + "\"clusteredBy\":[\"__time\",\"dim1\",\"dim3\",\"dim2\"],\"replaceTimeChunks\":\"2000-01-01T00:00:00.000Z/2000-01-02T00:00:00.000Z\"}";
+    final String explanation =
+        """
+            [{"query":{"queryType":"scan","dataSource":{"type":"table","name":"foo"},\
+            "intervals":{"type":"intervals","intervals":["-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z"]},"resultFormat":"compactedList",\
+            "limit":10,\
+            "orderBy":[{"columnName":"__time","order":"ascending"},{"columnName":"dim1","order":"ascending"},{"columnName":"dim3","order":"ascending"},\
+            {"columnName":"dim2","order":"ascending"}],"columns":["__time","dim1","dim2","dim3","cnt","m1","m2","unique_dim1"],\
+            "context":{"defaultTimeout":300000,"maxScatterGatherBytes":9223372036854775807,"sqlCurrentTimestamp":"2000-01-01T00:00:00Z",\
+            "sqlInsertSegmentGranularity":"\\"HOUR\\"","sqlQueryId":"dummy","sqlReplaceTimeChunks":"2000-01-01T00:00:00.000Z/2000-01-02T00:00:00.000Z",\
+            "vectorize":"false","vectorizeVirtualColumns":"false"},\
+            "columnTypes":["LONG","STRING","STRING","STRING","LONG","FLOAT","DOUBLE","COMPLEX<hyperUnique>"],"granularity":{"type":"all"},"legacy":false},\
+            "signature":[{"name":"__time","type":"LONG"},{"name":"dim1","type":"STRING"},{"name":"dim2","type":"STRING"},{"name":"dim3","type":"STRING"},\
+            {"name":"cnt","type":"LONG"},{"name":"m1","type":"FLOAT"},{"name":"m2","type":"DOUBLE"},{"name":"unique_dim1","type":"COMPLEX<hyperUnique>"}],\
+            "columnMappings":[{"queryColumn":"__time","outputColumn":"__time"},{"queryColumn":"dim1","outputColumn":"dim1"},\
+            {"queryColumn":"dim2","outputColumn":"dim2"},{"queryColumn":"dim3","outputColumn":"dim3"},{"queryColumn":"cnt","outputColumn":"cnt"},\
+            {"queryColumn":"m1","outputColumn":"m1"},{"queryColumn":"m2","outputColumn":"m2"},{"queryColumn":"unique_dim1","outputColumn":"unique_dim1"}]}]""";
+    final String resources =
+        """
+            [{"name":"dst","type":"DATASOURCE"},{"name":"foo","type":"DATASOURCE"}]""";
+    final String attributes =
+        """
+            {"statementType":"REPLACE","targetDataSource":"dst","partitionedBy":"HOUR","clusteredBy":["__time","dim1","dim3","dim2"],\
+            "replaceTimeChunks":"2000-01-01T00:00:00.000Z/2000-01-02T00:00:00.000Z"}""";
 
-    final String sql = "EXPLAIN PLAN FOR"
-                       + " REPLACE INTO dst"
-                       + " OVERWRITE WHERE __time >= TIMESTAMP '2000-01-01 00:00:00' AND __time < TIMESTAMP '2000-01-02 00:00:00' "
-                       + "  SELECT * FROM foo LIMIT 10"
-                       + " PARTITIONED BY HOUR CLUSTERED BY __time, dim1, 4, dim2";
+    final String sql =
+        """
+            EXPLAIN PLAN FOR
+            REPLACE INTO dst
+            OVERWRITE WHERE __time >= TIMESTAMP '2000-01-01 00:00:00' AND __time < TIMESTAMP '2000-01-02 00:00:00'
+            SELECT *
+            FROM foo
+            LIMIT 10
+            PARTITIONED BY HOUR
+            CLUSTERED BY __time, dim1, 4, dim2""";
 
     // Use testQuery for EXPLAIN (not testIngestionQuery).
     testQuery(

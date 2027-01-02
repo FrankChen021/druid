@@ -39,6 +39,8 @@ import org.apache.druid.sql.SqlStatementFactory;
 import org.apache.druid.sql.SqlToolbox;
 import org.apache.druid.sql.avatica.DruidMeta;
 import org.apache.druid.sql.avatica.MSQDruidMeta;
+import org.apache.druid.sql.calcite.external.ExternalOperatorConversion;
+import org.apache.druid.sql.guice.SqlBindings;
 
 public class TestMSQSqlModule extends TestDruidModule
 {
@@ -46,6 +48,9 @@ public class TestMSQSqlModule extends TestDruidModule
   public void configure(Binder binder)
   {
     binder.bind(CoordinatorClient.class).to(NoopCoordinatorClient.class).in(LazySingleton.class);
+
+    // Set up the EXTERN macro, like MSQSqlModule does.
+    SqlBindings.addOperatorConversion(binder, ExternalOperatorConversion.class);
   }
 
   @Provides

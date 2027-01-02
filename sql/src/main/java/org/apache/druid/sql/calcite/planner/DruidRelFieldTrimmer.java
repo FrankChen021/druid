@@ -22,6 +22,7 @@ package org.apache.druid.sql.calcite.planner;
 import com.google.common.collect.ImmutableList;
 import org.apache.calcite.plan.RelOptUtil;
 import org.apache.calcite.rel.RelNode;
+import org.apache.calcite.rel.core.TableScan;
 import org.apache.calcite.rel.logical.LogicalValues;
 import org.apache.calcite.rel.type.RelDataTypeField;
 import org.apache.calcite.rex.RexNode;
@@ -35,6 +36,7 @@ import org.apache.calcite.util.mapping.IntPair;
 import org.apache.calcite.util.mapping.Mapping;
 import org.apache.calcite.util.mapping.MappingType;
 import org.apache.calcite.util.mapping.Mappings;
+import org.apache.druid.sql.calcite.external.ExternalTableScan;
 import org.apache.druid.sql.calcite.rule.logical.LogicalUnnest;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -50,11 +52,16 @@ import java.util.Set;
 public class DruidRelFieldTrimmer extends RelFieldTrimmer
 {
   private final RelBuilder relBuilder;
+  private final boolean trimExternalTables;
 
-  public DruidRelFieldTrimmer(@Nullable SqlValidator validator, RelBuilder relBuilder)
+  /**
+   * @param trimExternalTables whether to remove the unused columns of external tables, too. The default planner keeps them
+   */
+  public DruidRelFieldTrimmer(@Nullable SqlValidator validator, RelBuilder relBuilder, boolean trimExternalTables)
   {
     super(validator, relBuilder);
     this.relBuilder = relBuilder;
+    this.trimExternalTables = trimExternalTables;
   }
 
   @Override
@@ -107,6 +114,32 @@ public class DruidRelFieldTrimmer extends RelFieldTrimmer
       return makeIdentityMapping(values);
     }
     return super.trimFields(values, fieldsUsed, extraFields);
+  }
+
+  /**
+   * Adds a projection with the used columns, as {@link RelFieldTrimmer} does for a {@link TableScan}.
+   * An {@link ExternalTableScan} isn't one, so Calcite keeps all of its columns.
+   * Then joins and subqueries also read the unused ones, which is slow,
+   * and the query fails if one of their values can't be passed to the next stage, such as a string with a null byte.
+   */
+  public TrimResult trimFields(
+      final ExternalTableScan scan,
+      final ImmutableBitSet fieldsUsed,
+      final Set<RelDataTypeField> extraFields
+  )
+  {
+    final int fieldCount = scan.getRowType().getFieldCount();
+    if (!trimExternalTables || !extraFields.isEmpty() || fieldsUsed.cardinality() == fieldCount) {
+      return makeIdentityMapping(scan);
+    }
+    if (fieldsUsed.isEmpty()) {
+      // Reads only a constant. The method of this class would keep all columns.
+      return super.dummyProject(fieldCount, scan);
+    }
+
+    relBuilder.push(scan);
+    relBuilder.project(relBuilder.fields(fieldsUsed));
+    return result(relBuilder.build(), createMapping(fieldsUsed, fieldCount));
   }
 
   public TrimResult trimFields(LogicalUnnest correlate,

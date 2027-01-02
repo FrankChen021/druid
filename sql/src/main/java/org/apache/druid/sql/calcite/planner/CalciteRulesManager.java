@@ -369,7 +369,7 @@ public class CalciteRulesManager
     prePrograms.add(new InlineValuesSubQueryRule(plannerContext));
     prePrograms.add(Programs.subQuery(DefaultRelMetadataProvider.INSTANCE));
     prePrograms.add(new LoggingProgram("Finished subquery program", isDebug));
-    prePrograms.add(DecorrelateAndTrimFieldsProgram.INSTANCE);
+    prePrograms.add(new DecorrelateAndTrimFieldsProgram(isDecoupled));
     prePrograms.add(new LoggingProgram("Finished decorrelate and trim fields program", isDebug));
     prePrograms.add(buildReductionProgram(plannerContext, isDruid));
     prePrograms.add(new LoggingProgram("Finished expression reduction program", isDebug));
@@ -609,7 +609,12 @@ public class CalciteRulesManager
    */
   private static class DecorrelateAndTrimFieldsProgram implements Program
   {
-    private static final DecorrelateAndTrimFieldsProgram INSTANCE = new DecorrelateAndTrimFieldsProgram();
+    private final boolean isDecoupled;
+
+    private DecorrelateAndTrimFieldsProgram(final boolean isDecoupled)
+    {
+      this.isDecoupled = isDecoupled;
+    }
 
     @Override
     public RelNode run(
@@ -622,13 +627,13 @@ public class CalciteRulesManager
     {
       final RelBuilder relBuilder = RelFactories.LOGICAL_BUILDER.create(rel.getCluster(), null);
       final RelNode decorrelatedRel = RelDecorrelator.decorrelateQuery(rel, relBuilder);
-      RelNode ret = new DruidRelFieldTrimmer(null, relBuilder).trim(decorrelatedRel);
+      RelNode ret = new DruidRelFieldTrimmer(null, relBuilder, isDecoupled).trim(decorrelatedRel);
       return ret;
     }
 
   }
 
-  /** Program that trims fields. */
+  /** Program of the decoupled planner that trims fields. */
   private static class DruidTrimFieldsProgram implements Program
   {
     @Override
@@ -638,7 +643,7 @@ public class CalciteRulesManager
         List<RelOptLattice> lattices)
     {
       final RelBuilder relBuilder = RelFactories.LOGICAL_BUILDER.create(rel.getCluster(), null);
-      RelNode ret = new DruidRelFieldTrimmer(null, relBuilder).trim(rel);
+      RelNode ret = new DruidRelFieldTrimmer(null, relBuilder, true).trim(rel);
       return ret;
     }
   }

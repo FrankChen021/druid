@@ -46,6 +46,7 @@ import org.apache.druid.query.JoinAlgorithm;
 import org.apache.druid.query.JoinDataSource;
 import org.apache.druid.query.Query;
 import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.QueryContexts;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.TableDataSource;
 import org.apache.druid.query.UnionDataSource;
@@ -160,6 +161,9 @@ public class BaseCalciteQueryTest extends CalciteTestBase
 
   public static final PlannerConfig PLANNER_CONFIG_NATIVE_QUERY_EXPLAIN =
       PlannerConfig.builder().useNativeQueryExplain(true).build();
+
+  public static final PlannerConfig PLANNER_CONFIG_DECOUPLED =
+      PlannerConfig.builder().nativeQuerySqlPlanningMode(QueryContexts.PlannerStrategy.DECOUPLED).build();
 
   public static final int MAX_NUM_IN_FILTERS = 100;
   public static final PlannerConfig PLANNER_CONFIG_MAX_NUMERIC_IN_FILTER =

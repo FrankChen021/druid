@@ -23,6 +23,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.calcite.plan.Convention;
 import org.apache.calcite.plan.RelOptCluster;
+import org.apache.calcite.plan.RelTraitSet;
 import org.apache.calcite.rel.AbstractRelNode;
 import org.apache.calcite.rel.RelWriter;
 import org.apache.calcite.rel.type.RelDataType;
@@ -50,6 +51,16 @@ public class ExternalTableScan extends AbstractRelNode
     super(cluster, cluster.traitSetOf(Convention.NONE));
     this.jsonMapper = jsonMapper;
     this.druidTable = druidTable;
+  }
+
+  /**
+   * Creates a scan of the same table with other traits.
+   */
+  protected ExternalTableScan(final ExternalTableScan scan, final RelTraitSet traitSet)
+  {
+    super(scan.getCluster(), traitSet);
+    this.jsonMapper = scan.jsonMapper;
+    this.druidTable = scan.druidTable;
   }
 
   public DruidTable getDruidTable()
