@@ -29,8 +29,19 @@ public class RowBasedKeyTest
   @Test
   public void testEquals()
   {
-    // This also checks that arrays inside of the key are compared by their elements.
     EqualsVerifier.forClass(RowBasedKey.class).usingGetClass().verify();
+  }
+
+  @Test
+  public void testEqualsWithArrays()
+  {
+    final RowBasedKey key = new RowBasedKey(new Object[]{"a", null, new Object[]{1L, 2L}});
+    final RowBasedKey sameValues = new RowBasedKey(new Object[]{"a", null, new Object[]{1L, 2L}});
+    final RowBasedKey otherArray = new RowBasedKey(new Object[]{"a", null, new Object[]{1L, 3L}});
+
+    Assertions.assertEquals(key, sameValues);
+    Assertions.assertEquals(key.hashCode(), sameValues.hashCode());
+    Assertions.assertNotEquals(key, otherArray);
   }
 
   @Test
