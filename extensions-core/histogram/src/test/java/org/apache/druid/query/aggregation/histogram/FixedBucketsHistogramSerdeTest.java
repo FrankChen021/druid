@@ -19,8 +19,10 @@
 
 package org.apache.druid.query.aggregation.histogram;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.druid.data.input.InputRow;
 import org.apache.druid.data.input.MapBasedInputRow;
+import org.apache.druid.jackson.DefaultObjectMapper;
 import org.apache.druid.query.aggregation.AggregatorFactory;
 import org.apache.druid.segment.serde.ComplexMetricExtractor;
 import org.easymock.EasyMock;
@@ -71,5 +73,32 @@ public class FixedBucketsHistogramSerdeTest
     final FixedBucketsHistogram histogram = (FixedBucketsHistogram) extractor.extractValue(NULL_ROW, METRIC, factory);
     Assertions.assertEquals(0, histogram.getCount());
     Assertions.assertEquals(1, histogram.getMissingValueCount());
+  }
+
+  @Test
+  public void testFromTransferredValue() throws Exception
+  {
+    final FixedBucketsHistogram histogram =
+        new FixedBucketsHistogram(0, 10, 5, FixedBucketsHistogram.OutlierHandlingMode.OVERFLOW);
+    histogram.add(3);
+    histogram.add(12);
+    assertTransferred(histogram);
+
+    // Histograms with few empty buckets have another encoding.
+    for (int i = 0; i < 10; i++) {
+      histogram.add(i);
+    }
+    assertTransferred(histogram);
+  }
+
+  private static void assertTransferred(final FixedBucketsHistogram histogram) throws Exception
+  {
+    final ObjectMapper jsonMapper = new DefaultObjectMapper();
+    final FixedBucketsHistogramSerde serde = new FixedBucketsHistogramSerde();
+    final Object transferred = jsonMapper.readValue(jsonMapper.writeValueAsBytes(histogram), Object.class);
+    Assertions.assertInstanceOf(String.class, transferred);
+    Assertions.assertEquals(histogram, serde.fromTransferredValue(transferred));
+    Assertions.assertEquals(histogram, serde.fromTransferredValue(histogram.toBytes()));
+    Assertions.assertSame(histogram, serde.fromTransferredValue(histogram));
   }
 }

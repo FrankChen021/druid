@@ -59,6 +59,12 @@ public class SerializablePairLongLongComplexMetricSerde extends AbstractSerializ
   }
 
   @Override
+  SerializablePairLongLong makePair(final long lhs, @Nullable final Number rhs)
+  {
+    return new SerializablePairLongLong(lhs, rhs == null ? null : rhs.longValue());
+  }
+
+  @Override
   public GenericColumnSerializer<SerializablePairLongLong> getSerializer(
       SegmentWriteOutMedium segmentWriteOutMedium,
       String column,

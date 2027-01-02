@@ -22,6 +22,7 @@ package org.apache.druid.sql.http;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.frame.FrameType;
 import org.apache.druid.frame.allocation.ArenaMemoryAllocatorFactory;
@@ -30,10 +31,12 @@ import org.apache.druid.hll.HyperLogLogCollector;
 import org.apache.druid.jackson.DefaultObjectMapper;
 import org.apache.druid.java.util.common.ISE;
 import org.apache.druid.java.util.common.StringUtils;
+import org.apache.druid.query.aggregation.SerializablePairLongLongComplexMetricSerde;
 import org.apache.druid.query.aggregation.hyperloglog.HyperUniquesSerde;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.segment.nested.NestedDataComplexTypeSerde;
+import org.apache.druid.segment.nested.StructuredData;
 import org.apache.druid.segment.serde.ComplexMetrics;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
@@ -266,7 +269,7 @@ public class FramesWriterTest
     final RowSignature signature =
         RowSignature.builder().add("c", ColumnType.ofComplex(HyperUniquesSerde.TYPE_NAME)).build();
 
-    // A value that is not an object of its type fails rather than being written as null.
+    // Text is not restored, because it can mean something else than Base64.
     final DruidException e = Assertions.assertThrows(
         DruidException.class,
         () -> write(signature, ImmutableList.of(Collections.singletonList("AQAAAEAAAA==")))
@@ -296,6 +299,25 @@ public class FramesWriterTest
       Assertions.assertEquals(DruidException.Category.UNSUPPORTED, e.getCategory());
       Assertions.assertTrue(e.getMessage().startsWith("Column[n] of type[" + type + "] has a value of"), e.getMessage());
     }
+  }
+
+  @Test
+  public void testComplexValueThatCannotBeRestored()
+  {
+    final String typeName = SerializablePairLongLongComplexMetricSerde.TYPE_NAME;
+    ComplexMetrics.registerSerde(typeName, new SerializablePairLongLongComplexMetricSerde());
+    final RowSignature signature = RowSignature.builder().add("c", ColumnType.ofComplex(typeName)).build();
+    // Pairs are restored from maps, but this one has no timestamp.
+    final DruidException e = Assertions.assertThrows(
+        DruidException.class,
+        () -> write(signature, ImmutableList.of(Collections.singletonList(Collections.singletonMap("rhs", 1))))
+    );
+    Assertions.assertEquals(DruidException.Category.UNSUPPORTED, e.getCategory());
+    Assertions.assertTrue(
+        e.getMessage().startsWith("Column[c] of type[COMPLEX<serializablePairLongLong>] has a value of class["),
+        e.getMessage()
+    );
+    Assertions.assertNotNull(e.getCause());
   }
 
   @Test
@@ -376,6 +398,32 @@ public class FramesWriterTest
     Assertions.assertEquals(
         "Column[a] has type[ARRAY<COMPLEX<hyperUnique>>], which resultFormat[frames] does not support",
         e.getMessage()
+    );
+  }
+
+  @Test
+  public void testJsonValues() throws Exception
+  {
+    final RowSignature signature = RowSignature.builder().add("j", ColumnType.NESTED_DATA).build();
+
+    // JSON values can reach the Broker as plain maps or primitives rather than StructuredData.
+    final List<List<Object>> rows = ImmutableList.of(
+        Collections.singletonList(ImmutableMap.of("a", 1L, "b", ImmutableList.of("x"))),
+        Collections.singletonList("text"),
+        Collections.singletonList(StructuredData.wrap(2L))
+    );
+
+    final FramesTestUtil.Response response = FramesTestUtil.decode(write(signature, rows), JSON_MAPPER);
+    final List<Object> decodedValues = new ArrayList<>();
+    for (final List<Object> row : response.getRows()) {
+      Assertions.assertInstanceOf(StructuredData.class, row.get(0));
+      decodedValues.add(StructuredData.unwrap(row.get(0)));
+    }
+
+    // Compare as JSON, since numbers in decoded maps may come back as a different Number class.
+    Assertions.assertEquals(
+        "[{\"a\":1,\"b\":[\"x\"]},\"text\",2]",
+        JSON_MAPPER.writeValueAsString(decodedValues)
     );
   }
 

@@ -25,6 +25,7 @@ import org.apache.druid.segment.serde.ComplexMetricExtractor;
 import org.apache.druid.segment.serde.ComplexMetricSerde;
 
 import javax.annotation.Nullable;
+import java.util.Map;
 
 // To maintain parity with the longString pair serde,
 // we have made EXPECTED_VERSION as 3 because it uses the same delta & block encoding technique.
@@ -58,4 +59,24 @@ public abstract class AbstractSerializableLongObjectPairSerde<T extends Serializ
       }
     };
   }
+
+  /**
+   * Restores pairs, which are sent as maps because they have no Jackson serializer of their own.
+   */
+  @Nullable
+  @Override
+  public Object fromTransferredValue(@Nullable final Object value)
+  {
+    if (value instanceof Map) {
+      final Map<?, ?> map = (Map<?, ?>) value;
+      return makePair(((Number) map.get("lhs")).longValue(), (Number) map.get("rhs"));
+    } else {
+      return super.fromTransferredValue(value);
+    }
+  }
+
+  /**
+   * Makes a pair from numbers that can have any type, since JSON does not keep the original one.
+   */
+  abstract T makePair(long lhs, @Nullable Number rhs);
 }
