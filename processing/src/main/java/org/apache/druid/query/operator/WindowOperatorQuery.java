@@ -21,7 +21,9 @@ package org.apache.druid.query.operator;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.google.common.collect.Ordering;
 import org.apache.druid.java.util.common.IAE;
+import org.apache.druid.java.util.common.guava.Comparators;
 import org.apache.druid.query.BaseQuery;
 import org.apache.druid.query.DataSource;
 import org.apache.druid.query.InlineDataSource;
@@ -189,6 +191,15 @@ public class WindowOperatorQuery extends BaseQuery<RowsAndColumns>
     return Query.WINDOW_OPERATOR;
   }
 
+  /**
+   * The partial results of segments, data servers and tables are merged in any order.
+   * Only the operators then sort the rows, see {@link WindowOperatorQueryQueryToolChest#mergeResults}.
+   */
+  @Override
+  public Ordering<RowsAndColumns> getResultOrdering()
+  {
+    return Comparators.alwaysEqual();
+  }
 
   @Override
   public Query<RowsAndColumns> withOverriddenContext(Map<String, Object> contextOverride)
