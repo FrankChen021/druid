@@ -1,4 +1,4 @@
-# testUnnestThriceWithFiltersOnDimAndUnnestColumnsORCombinations case-crc:b18b7dbe
+# testUnnestThriceWithFiltersOnDimAndUnnestColumnsORCombinations case-crc:d3446f9b
 # quidem testcase reason: IMPROVED_PLAN
 !set debug true
 !set defaultTimeout 300000
@@ -9,10 +9,15 @@
 !set sqlStringifyArrays false
 !set outputformat mysql
 !use druidtest:///
-    SELECT dimZipf, dim3_unnest1, dim3_unnest2, dim3_unnest3 FROM 
-      ( SELECT * FROM 
-           ( SELECT * FROM lotsocolumns, UNNEST(MV_TO_ARRAY(dimMultivalEnumerated)) as ut(dim3_unnest1) )           ,UNNEST(MV_TO_ARRAY(dimMultivalEnumerated)) as ut(dim3_unnest2) 
-      ), UNNEST(MV_TO_ARRAY(dimMultivalEnumerated)) as ut(dim3_unnest3)  WHERE dimZipf=27 AND (dim3_unnest1='Baz' OR dim3_unnest2='Hello') AND dim3_unnest3='World';
+SELECT dimZipf, dim3_unnest1, dim3_unnest2, dim3_unnest3
+FROM (
+  SELECT *
+  FROM (
+    SELECT *
+    FROM lotsocolumns, UNNEST(MV_TO_ARRAY(dimMultivalEnumerated)) as ut(dim3_unnest1)
+  ), UNNEST(MV_TO_ARRAY(dimMultivalEnumerated)) as ut(dim3_unnest2)
+), UNNEST(MV_TO_ARRAY(dimMultivalEnumerated)) as ut(dim3_unnest3)
+WHERE dimZipf=27 AND (dim3_unnest1='Baz' OR dim3_unnest2='Hello') AND dim3_unnest3='World';
 +---------+--------------+--------------+--------------+
 | dimZipf | dim3_unnest1 | dim3_unnest2 | dim3_unnest3 |
 +---------+--------------+--------------+--------------+

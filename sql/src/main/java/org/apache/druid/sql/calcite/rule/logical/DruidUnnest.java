@@ -26,6 +26,7 @@ import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeField;
 import org.apache.calcite.rex.RexNode;
 import org.apache.druid.query.DataSource;
+import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.UnnestDataSource;
 import org.apache.druid.query.filter.DimFilter;
 import org.apache.druid.segment.VirtualColumn;
@@ -41,9 +42,15 @@ import org.apache.druid.sql.calcite.rel.DruidJoinQueryRel;
 import org.apache.druid.sql.calcite.rel.logical.DruidLogicalNode;
 
 import java.util.List;
+import java.util.Set;
 
 public class DruidUnnest extends Unnest implements DruidLogicalNode, SourceDescProducer
 {
+  /**
+   * Name of the unnested column, without the prefix that makes it unique.
+   */
+  private static final String COLUMN_NAME = "unnest";
+
   protected DruidUnnest(RelOptCluster cluster, RelTraitSet traits, RelNode input, RexNode unnestExpr,
       RelDataTypeField unnestFieldType, RexNode condition)
   {
@@ -119,14 +126,47 @@ public class DruidUnnest extends Unnest implements DruidLogicalNode, SourceDescP
 
   private RowSignature computeRowOutputSignature(SourceDesc inputDesc)
   {
+    final Set<String> usedPrefixes = DruidJoinQueryRel.findExistingJoinPrefixes(inputDesc.dataSource);
+    addUnnestPrefixes(inputDesc.dataSource, usedPrefixes);
+
     return DruidJoinQueryRel.computeJoinRowSignature(
         inputDesc.rowSignature,
         RowSignature.builder().add(
-            "unnest",
+            COLUMN_NAME,
             Calcites.getColumnTypeForRelDataType(getUnnestedType())
         ).build(),
-        DruidJoinQueryRel.findExistingJoinPrefixes(inputDesc.dataSource)
+        usedPrefixes
     ).rhs;
+  }
+
+  /**
+   * Adds the prefixes of all columns that the data source already unnests.
+   * The row signature is not enough to find them: a projection can remove such a column from it,
+   * but the data source still contains the column under the same name.
+   */
+  private static void addUnnestPrefixes(final DataSource dataSource, final Set<String> prefixes)
+  {
+    if (dataSource instanceof QueryDataSource) {
+      // Only the columns that a subquery returns are visible outside of it.
+      final RowSignature signature = ((QueryDataSource) dataSource).getQuery().getResultRowSignature();
+      if (signature != null) {
+        signature.getColumnNames().forEach(columnName -> addUnnestPrefix(columnName, prefixes));
+      }
+      return;
+    }
+    if (dataSource instanceof UnnestDataSource) {
+      addUnnestPrefix(((UnnestDataSource) dataSource).getVirtualColumn().getOutputName(), prefixes);
+    }
+    for (final DataSource child : dataSource.getChildren()) {
+      addUnnestPrefixes(child, prefixes);
+    }
+  }
+
+  private static void addUnnestPrefix(final String columnName, final Set<String> prefixes)
+  {
+    if (columnName.endsWith(COLUMN_NAME)) {
+      prefixes.add(columnName.substring(0, columnName.length() - COLUMN_NAME.length()));
+    }
   }
 
   private RelDataType getUnnestedType()

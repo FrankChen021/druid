@@ -33,6 +33,28 @@ public class DecoupledPlanningCalciteArraysQueryTest extends CalciteArraysQueryT
   @RegisterExtension
   DecoupledExtension decoupledExtension = new DecoupledExtension(this);
 
+  @Test
+  public void testUnnestArrayOfNumbersAsStrings()
+  {
+    // MV_TO_ARRAY converts the numbers of an array to strings, so '1.10' is another value than 1.1.
+    skipVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT u, COUNT(*)
+                FROM arrays
+                CROSS JOIN UNNEST(MV_TO_ARRAY(arrayDouble)) AS t(u)
+                WHERE u IN ('1.10', '2.2')
+                GROUP BY u"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"2.2", 6L}
+            )
+        )
+        .run();
+  }
+
   @Override
   protected QueryTestBuilder testBuilder()
   {

@@ -18,10 +18,8 @@
 +---------+--------------+--------------+--------------+
 | 27      | Baz          | Hello        | World        |
 | 27      | Baz          | Hello        | World        |
-| 27      | Baz          | Hello        | World        |
-| 27      | Baz          | Hello        | World        |
 +---------+--------------+--------------+--------------+
-(4 rows)
+(2 rows)
 
 !ok
 LogicalProject(dimZipf=[$0], dim3_unnest1=[CAST('Baz':VARCHAR):VARCHAR], dim3_unnest2=[$1], dim3_unnest3=[$3])
@@ -82,26 +80,26 @@ DruidProject(dimZipf=[$0], dim3_unnest1=[CAST('Baz':VARCHAR):VARCHAR], dim3_unne
       },
       "virtualColumn" : {
         "type" : "expression",
-        "name" : "j0.unnest",
+        "name" : "_j0.unnest",
         "expression" : "\"dimMultivalEnumerated\"",
         "outputType" : "STRING"
       },
       "unnestFilter" : {
         "type" : "equals",
-        "column" : "j0.unnest",
+        "column" : "_j0.unnest",
         "matchValueType" : "STRING",
         "matchValue" : "Hello"
       }
     },
     "virtualColumn" : {
       "type" : "expression",
-      "name" : "_j0.unnest",
+      "name" : "__j0.unnest",
       "expression" : "\"dimMultivalEnumerated\"",
       "outputType" : "STRING"
     },
     "unnestFilter" : {
       "type" : "equals",
-      "column" : "_j0.unnest",
+      "column" : "__j0.unnest",
       "matchValueType" : "STRING",
       "matchValue" : "World"
     }
@@ -117,7 +115,7 @@ DruidProject(dimZipf=[$0], dim3_unnest1=[CAST('Baz':VARCHAR):VARCHAR], dim3_unne
     "outputType" : "STRING"
   } ],
   "resultFormat" : "compactedList",
-  "columns" : [ "dimZipf", "v0", "j0.unnest", "_j0.unnest" ],
+  "columns" : [ "dimZipf", "v0", "_j0.unnest", "__j0.unnest" ],
   "columnTypes" : [ "STRING", "STRING", "STRING", "STRING" ],
   "granularity" : {
     "type" : "all"

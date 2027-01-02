@@ -56,6 +56,11 @@ public class MapIndex implements IndexedTable.Index
   private final boolean nonNullKeysUnique;
 
   /**
+   * Whether some rows have several values, and can be found by each of them.
+   */
+  private final boolean hasMultipleValuesPerRow;
+
+  /**
    * Whether {@link #index} is a {@link Long2ObjectMap}.
    */
   private final boolean isLong2ObjectMap;
@@ -67,6 +72,7 @@ public class MapIndex implements IndexedTable.Index
    * @param index             a map of keys to matching row numbers
    * @param nonNullKeysUnique whether nonnull keys are unique (if true: all IntLists in the index must be exactly 1
    *                          element, except possibly the one corresponding to null)
+   * @param hasMultipleValuesPerRow whether some rows have several values, and can be found by each of them
    *
    * @see RowBasedIndexBuilder#build() the main caller
    */
@@ -74,13 +80,15 @@ public class MapIndex implements IndexedTable.Index
       final ColumnType keyType,
       final Map<Object, IntSortedSet> index,
       final IntSortedSet nullIndex,
-      final boolean nonNullKeysUnique
+      final boolean nonNullKeysUnique,
+      final boolean hasMultipleValuesPerRow
   )
   {
     this.keyType = Preconditions.checkNotNull(keyType, "keyType");
     this.index = Preconditions.checkNotNull(index, "index");
     this.nullIndex = nullIndex;
     this.nonNullKeysUnique = nonNullKeysUnique;
+    this.hasMultipleValuesPerRow = hasMultipleValuesPerRow;
     this.isLong2ObjectMap = index instanceof Long2ObjectMap;
   }
 
@@ -98,6 +106,12 @@ public class MapIndex implements IndexedTable.Index
     } else {
       return nonNullKeysUnique;
     }
+  }
+
+  @Override
+  public boolean hasMultipleValuesPerRow()
+  {
+    return hasMultipleValuesPerRow;
   }
 
   @Override

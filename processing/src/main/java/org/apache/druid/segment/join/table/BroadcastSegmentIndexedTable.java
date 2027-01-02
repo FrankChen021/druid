@@ -32,7 +32,6 @@ import org.apache.druid.segment.CursorBuildSpec;
 import org.apache.druid.segment.CursorFactory;
 import org.apache.druid.segment.CursorHolder;
 import org.apache.druid.segment.Cursors;
-import org.apache.druid.segment.NilColumnValueSelector;
 import org.apache.druid.segment.QueryableIndex;
 import org.apache.druid.segment.QueryableIndexColumnSelectorFactory;
 import org.apache.druid.segment.QueryableIndexSegment;
@@ -121,13 +120,7 @@ public class BroadcastSegmentIndexedTable implements IndexedTable
       // indexes, but, an optimization for another day
       final List<BaseObjectColumnValueSelector> selectors = keyColumnNames
           .stream()
-          .map(columnName -> {
-            // multi-value dimensions are not currently supported
-            if (columnSelectorFactory.getColumnCapabilities(columnName).hasMultipleValues().isMaybeTrue()) {
-              return NilColumnValueSelector.instance();
-            }
-            return columnSelectorFactory.makeColumnValueSelector(columnName);
-          })
+          .map(columnSelectorFactory::makeColumnValueSelector)
           .collect(Collectors.toList());
 
       while (!cursor.isDone()) {

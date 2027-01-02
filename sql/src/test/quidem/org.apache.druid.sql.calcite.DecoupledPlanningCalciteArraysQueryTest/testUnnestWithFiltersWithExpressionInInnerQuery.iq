@@ -1,4 +1,4 @@
-# testUnnestWithFiltersWithExpressionInInnerQuery case-crc:fa9be8db
+# testUnnestWithFiltersWithExpressionInInnerQuery case-crc:b98aafe8
 # quidem testcase reason: UNNEST_EXTRA_SCAN
 !set debug true
 !set defaultTimeout 300000
@@ -9,7 +9,12 @@
 !set sqlStringifyArrays false
 !set outputformat mysql
 !use druidtest:///
-SELECT t,d3 FROM (select FLOOR(__time to hour) t, dim3 from druid.numfoo where dim2='a'), UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3);
+SELECT t,d3
+FROM (
+  select FLOOR(__time to hour) t, dim3
+  from druid.numfoo
+  where dim2='a'
+), UNNEST(MV_TO_ARRAY(dim3)) as unnested (d3);
 +-------------------------+----+
 | t                       | d3 |
 +-------------------------+----+

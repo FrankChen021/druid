@@ -1,4 +1,4 @@
-# testUnnestWithGroupByHavingWithWhereOnUnnestCol case-crc:a97b58b2
+# testUnnestWithGroupByHavingWithWhereOnUnnestCol case-crc:2b3658e9
 # quidem testcase reason: IMPROVED_PLAN
 !set debug true
 !set defaultTimeout 300000
@@ -9,7 +9,11 @@
 !set sqlStringifyArrays false
 !set outputformat mysql
 !use druidtest:///
-SELECT d3, COUNT(*) FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) AS unnested(d3) WHERE d3 IN ('a','c') GROUP BY d3 HAVING d3='a';
+SELECT d3, COUNT(*)
+FROM druid.numfoo, UNNEST(MV_TO_ARRAY(dim3)) AS unnested(d3)
+WHERE d3 IN ('a','c')
+GROUP BY d3
+HAVING d3='a';
 +----+--------+
 | d3 | EXPR$1 |
 +----+--------+
