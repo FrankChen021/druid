@@ -20,11 +20,11 @@
 package org.apache.druid.segment.join;
 
 import org.apache.druid.query.filter.DruidPredicateFactory;
+import org.apache.druid.query.filter.DruidPredicateMatch;
 import org.apache.druid.query.filter.ValueMatcher;
 import org.apache.druid.query.monomorphicprocessing.RuntimeShapeInspector;
 import org.apache.druid.segment.AbstractDimensionSelector;
 import org.apache.druid.segment.DimensionSelector;
-import org.apache.druid.segment.DimensionSelectorUtils;
 import org.apache.druid.segment.IdLookup;
 import org.apache.druid.segment.data.IndexedInts;
 import org.apache.druid.segment.data.ZeroIndexedInts;
@@ -75,14 +75,43 @@ public class PossiblyNullDimensionSelector extends AbstractDimensionSelector imp
   @Nonnull
   public ValueMatcher makeValueMatcher(@Nullable final String value)
   {
-    return DimensionSelectorUtils.makeValueMatcherGeneric(this, value);
+    return makePossiblyNullMatcher(
+        baseSelector.makeValueMatcher(value),
+        value == null ? DruidPredicateMatch.TRUE : DruidPredicateMatch.UNKNOWN
+    );
   }
 
   @Override
   @Nonnull
   public ValueMatcher makeValueMatcher(final DruidPredicateFactory predicateFactory)
   {
-    return DimensionSelectorUtils.makeValueMatcherGeneric(this, predicateFactory);
+    return makePossiblyNullMatcher(
+        baseSelector.makeValueMatcher(predicateFactory),
+        predicateFactory.makeStringPredicate().apply(null)
+    );
+  }
+
+  /**
+   * Uses the matcher of the base selector, because it may know more about the values than {@link #getRow()} tells.
+   * The selectors of joined tables return a multi-value row as one string, but match its values one by one.
+   */
+  private ValueMatcher makePossiblyNullMatcher(final ValueMatcher baseMatcher, final DruidPredicateMatch nullMatch)
+  {
+    return new ValueMatcher()
+    {
+      @Override
+      public boolean matches(final boolean includeUnknown)
+      {
+        return beNull.getAsBoolean() ? nullMatch.matches(includeUnknown) : baseMatcher.matches(includeUnknown);
+      }
+
+      @Override
+      public void inspectRuntimeShape(final RuntimeShapeInspector inspector)
+      {
+        inspector.visit("beNull", beNull);
+        inspector.visit("baseMatcher", baseMatcher);
+      }
+    };
   }
 
   @Override

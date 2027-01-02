@@ -21,17 +21,19 @@ package org.apache.druid.segment.join.table;
 
 import org.apache.druid.java.util.common.io.Closer;
 import org.apache.druid.query.extraction.ExtractionFn;
+import org.apache.druid.query.filter.DruidObjectPredicate;
 import org.apache.druid.query.filter.DruidPredicateFactory;
+import org.apache.druid.query.filter.StringPredicateDruidPredicateFactory;
 import org.apache.druid.query.filter.ValueMatcher;
 import org.apache.druid.query.monomorphicprocessing.RuntimeShapeInspector;
 import org.apache.druid.segment.DimensionHandlerUtils;
 import org.apache.druid.segment.DimensionSelector;
-import org.apache.druid.segment.DimensionSelectorUtils;
 import org.apache.druid.segment.IdLookup;
 import org.apache.druid.segment.data.IndexedInts;
 import org.apache.druid.segment.data.SingleIndexedInt;
 
 import javax.annotation.Nullable;
+import java.util.BitSet;
 import java.util.function.IntSupplier;
 
 public class IndexedTableDimensionSelector implements DimensionSelector
@@ -41,6 +43,7 @@ public class IndexedTableDimensionSelector implements DimensionSelector
   @Nullable
   private final ExtractionFn extractionFn;
   private final IndexedTable.Reader columnReader;
+  private final RowValues rowValues;
   private final SingleIndexedInt currentIndexedInts;
 
   IndexedTableDimensionSelector(
@@ -56,6 +59,7 @@ public class IndexedTableDimensionSelector implements DimensionSelector
     this.extractionFn = extractionFn;
     this.columnReader = table.columnReader(columnNumber);
     closer.register(columnReader);
+    this.rowValues = new RowValues(table.rowSignature().getColumnType(columnNumber).orElse(null));
     this.currentIndexedInts = new SingleIndexedInt();
   }
 
@@ -77,13 +81,56 @@ public class IndexedTableDimensionSelector implements DimensionSelector
   @Override
   public ValueMatcher makeValueMatcher(@Nullable String value)
   {
-    return DimensionSelectorUtils.makeValueMatcherGeneric(this, value);
+    return makeValueMatcher(StringPredicateDruidPredicateFactory.equalTo(value));
   }
 
+  /**
+   * Makes a matcher that checks each right-hand row only once, no matter how often it is joined.
+   *
+   * It checks the values of a row one by one. {@link #getRow()} and {@link #lookupName(int)} can't be used for this,
+   * because they return a row with several values as one string.
+   */
   @Override
   public ValueMatcher makeValueMatcher(DruidPredicateFactory predicateFactory)
   {
-    return DimensionSelectorUtils.makeValueMatcherGeneric(this, predicateFactory);
+    final BitSet checkedIds = new BitSet(getValueCardinality());
+    final BitSet matchingIds = new BitSet(getValueCardinality());
+    final DruidObjectPredicate<String> predicate = predicateFactory.makeStringPredicate();
+
+    return new ValueMatcher()
+    {
+      @Override
+      public boolean matches(boolean includeUnknown)
+      {
+        final int id = getRow().get(0);
+
+        if (!checkedIds.get(id)) {
+          checkedIds.set(id);
+          matchingIds.set(id, matchesId(id, includeUnknown));
+        }
+
+        return matchingIds.get(id);
+      }
+
+      private boolean matchesId(final int id, final boolean includeUnknown)
+      {
+        final Object row = id == table.numRows() ? null : columnReader.read(id);
+
+        for (int i = 0; i < rowValues.countValues(row); i++) {
+          if (predicate.apply(toName(rowValues.get(row, i))).matches(includeUnknown)) {
+            return true;
+          }
+        }
+
+        return false;
+      }
+
+      @Override
+      public void inspectRuntimeShape(RuntimeShapeInspector inspector)
+      {
+        inspector.visit("selector", IndexedTableDimensionSelector.this);
+      }
+    };
   }
 
   @Override
@@ -96,13 +143,13 @@ public class IndexedTableDimensionSelector implements DimensionSelector
   @Override
   public String lookupName(int id)
   {
-    final String value;
+    return toName(id == table.numRows() ? null : columnReader.read(id));
+  }
 
-    if (id == table.numRows()) {
-      value = null;
-    } else {
-      value = DimensionHandlerUtils.convertObjectToString(columnReader.read(id));
-    }
+  @Nullable
+  private String toName(@Nullable final Object object)
+  {
+    final String value = DimensionHandlerUtils.convertObjectToString(object);
 
     if (extractionFn == null) {
       return value;
