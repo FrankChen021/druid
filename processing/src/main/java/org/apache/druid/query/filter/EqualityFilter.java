@@ -158,6 +158,11 @@ public class EqualityFilter extends AbstractOptimizableDimFilter implements Filt
     return filterTuning;
   }
 
+  public DruidPredicateFactory getPredicateFactory()
+  {
+    return predicateFactory;
+  }
+
   @Override
   public String toString()
   {

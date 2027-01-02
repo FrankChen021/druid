@@ -44,6 +44,7 @@ import org.junit.jupiter.api.Test;
 
 import javax.annotation.Nullable;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -282,6 +283,28 @@ class ProjectionsPlanClusterGroupQueryTest
         built.specs()
     );
     return built.specs().get(0);
+  }
+
+  /**
+   * Groups of one table that is clustered by {@code key}, one group per value.
+   */
+  private static List<TableClusterGroupSpec> keyGroups(ColumnType type, Object... keys)
+  {
+    final RowSignature clustering = RowSignature.builder().add("key", type).build();
+    final ClusterGroupSchemaTestHelpers.Built built = ClusterGroupSchemaTestHelpers.buildClusterGroups(
+        clustering,
+        Arrays.stream(keys).map(Collections::singletonList).toList()
+    );
+    new ClusteredValueGroupsBaseTableSchema(
+        VirtualColumns.EMPTY,
+        List.of("key", ColumnHolder.TIME_COLUMN_NAME, "metric"),
+        List.of(OrderBy.ascending("key"), OrderBy.ascending(ColumnHolder.TIME_COLUMN_NAME)),
+        clustering,
+        null,
+        built.dictionaries(),
+        built.specs()
+    );
+    return built.specs();
   }
 
   private static CursorBuildSpec buildSpec(@Nullable Filter filter)
@@ -769,6 +792,69 @@ class ProjectionsPlanClusterGroupQueryTest
     List<TableClusterGroupSpec> kept = pruneClusterGroups(all, f);
     Assertions.assertEquals(1, kept.size());
     Assertions.assertSame(acmeGroup, kept.get(0));
+  }
+
+  @Test
+  void testNotDoesNotMatchNullClusteringValue()
+  {
+    // Comparing with null is unknown in SQL, and NOT of unknown is unknown too.
+    // Only IN with a null in its list matches null, so its NOT doesn't match null either.
+    final List<TableClusterGroupSpec> all = keyGroups(ColumnType.STRING, null, "acme", "globex");
+    final Filter equality = new EqualityFilter("key", ColumnType.STRING, "acme", null);
+    final Filter in = new TypedInFilter("key", ColumnType.STRING, List.of("acme", "oscorp"), null, null);
+    final Filter inWithNull = new TypedInFilter("key", ColumnType.STRING, Arrays.asList(null, "acme"), null, null);
+    for (Filter f : List.of(equality, in, inWithNull)) {
+      Assertions.assertEquals(List.of(all.get(2)), pruneClusterGroups(all, new NotFilter(f)), f.toString());
+    }
+    // The second NOT reverts the first one.
+    final Filter doubleNot = new NotFilter(new NotFilter(equality));
+    Assertions.assertEquals(List.of(all.get(1)), pruneClusterGroups(all, doubleNot));
+  }
+
+  @Test
+  void testNotOfAndOrWithNullClusteringValue()
+  {
+    final TableClusterGroupSpec nullGroup = stringGroup(null);
+    final Filter tenant = new EqualityFilter("tenant", ColumnType.STRING, "acme", null);
+    final Filter metric = new EqualityFilter("metric", ColumnType.LONG, 42L, null);
+    // NOT (unknown AND metric = 42) is true if metric = 42 is false, and unknown otherwise.
+    Assertions.assertEquals(
+        new NotFilter(metric),
+        rewrite(new NotFilter(new AndFilter(filters(tenant, metric))), nullGroup)
+    );
+    // NOT (unknown OR metric = 42) is never true.
+    Assertions.assertSame(
+        FalseFilter.instance(),
+        rewrite(new NotFilter(new OrFilter(filters(tenant, metric))), nullGroup)
+    );
+  }
+
+  @Test
+  void testMatchValueOfOtherTypeThanClusteringColumn()
+  {
+    // Filters that are read from JSON have an Integer instead of a Long, and a Double instead of a Float.
+    final List<Filter> filters = List.of(
+        new EqualityFilter("key", ColumnType.STRING, "10", null),
+        new EqualityFilter("key", ColumnType.LONG, 10L, null),
+        new EqualityFilter("key", ColumnType.LONG, 10, null),
+        new EqualityFilter("key", ColumnType.DOUBLE, 10.0, null),
+        new EqualityFilter("key", ColumnType.FLOAT, 10.0f, null),
+        new EqualityFilter("key", ColumnType.FLOAT, 10.0, null),
+        new TypedInFilter("key", ColumnType.STRING, null, List.of("10", "20"), null),
+        new TypedInFilter("key", ColumnType.LONG, null, List.of(10L, 20L), null),
+        new TypedInFilter("key", ColumnType.LONG, null, List.of(10, 20), null),
+        new TypedInFilter("key", ColumnType.DOUBLE, null, List.of(10.0, 20.0), null),
+        new TypedInFilter("key", ColumnType.FLOAT, null, List.of(10.0f, 20.0f), null),
+        new TypedInFilter("key", ColumnType.FLOAT, null, List.of(10.0, 20.0), null)
+    );
+    for (ColumnType type : List.of(ColumnType.STRING, ColumnType.LONG, ColumnType.DOUBLE, ColumnType.FLOAT)) {
+      final List<TableClusterGroupSpec> all = keyGroups(type, null, 1, 10);
+      for (Filter f : filters) {
+        final String message = f + " on a column of type " + type;
+        Assertions.assertEquals(List.of(all.get(2)), pruneClusterGroups(all, f), message);
+        Assertions.assertEquals(List.of(all.get(1)), pruneClusterGroups(all, new NotFilter(f)), message);
+      }
+    }
   }
 
   @Test

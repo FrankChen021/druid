@@ -93,6 +93,36 @@ public class ConstantColumnIndexSupplier implements ColumnIndexSupplier
     }
   }
 
+  /**
+   * Applies the predicate for {@code type} to {@code value}, which must be null or have the Java class of {@code type}.
+   */
+  public static DruidPredicateMatch applyPredicate(
+      final DruidPredicateFactory predicateFactory,
+      final ColumnType type,
+      @Nullable final Object value
+  )
+  {
+    switch (type.getType()) {
+      case STRING: {
+        return predicateFactory.makeStringPredicate().apply((String) value);
+      }
+      case LONG: {
+        final DruidLongPredicate predicate = predicateFactory.makeLongPredicate();
+        return value == null ? predicate.applyNull() : predicate.applyLong((Long) value);
+      }
+      case FLOAT: {
+        final DruidFloatPredicate predicate = predicateFactory.makeFloatPredicate();
+        return value == null ? predicate.applyNull() : predicate.applyFloat((Float) value);
+      }
+      case DOUBLE: {
+        final DruidDoublePredicate predicate = predicateFactory.makeDoublePredicate();
+        return value == null ? predicate.applyNull() : predicate.applyDouble((Double) value);
+      }
+      default:
+        throw DruidException.defensive("Cannot apply predicates for type[%s]", type);
+    }
+  }
+
   @Nullable
   @Override
   @SuppressWarnings("unchecked")
@@ -203,31 +233,7 @@ public class ConstantColumnIndexSupplier implements ColumnIndexSupplier
     @Override
     public BitmapColumnIndex forPredicate(DruidPredicateFactory matcherFactory)
     {
-      final DruidPredicateMatch match;
-      switch (type.getType()) {
-        case STRING: {
-          match = matcherFactory.makeStringPredicate().apply((String) value);
-          break;
-        }
-        case LONG: {
-          final DruidLongPredicate predicate = matcherFactory.makeLongPredicate();
-          match = value == null ? predicate.applyNull() : predicate.applyLong((Long) value);
-          break;
-        }
-        case FLOAT: {
-          final DruidFloatPredicate predicate = matcherFactory.makeFloatPredicate();
-          match = value == null ? predicate.applyNull() : predicate.applyFloat((Float) value);
-          break;
-        }
-        case DOUBLE: {
-          final DruidDoublePredicate predicate = matcherFactory.makeDoublePredicate();
-          match = value == null ? predicate.applyNull() : predicate.applyDouble((Double) value);
-          break;
-        }
-        default:
-          throw DruidException.defensive("Cannot apply predicates for type[%s]", type);
-      }
-      return switch (match) {
+      return switch (applyPredicate(matcherFactory, type, value)) {
         case TRUE -> allTrue();
         case FALSE -> allFalse();
         case UNKNOWN -> allUnknown();

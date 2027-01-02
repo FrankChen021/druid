@@ -219,6 +219,11 @@ public class TypedInFilter extends AbstractOptimizableDimFilter implements Filte
     return filterTuning;
   }
 
+  public DruidPredicateFactory getPredicateFactory()
+  {
+    return predicateFactorySupplier.get();
+  }
+
   @Override
   public byte[] getCacheKey()
   {
