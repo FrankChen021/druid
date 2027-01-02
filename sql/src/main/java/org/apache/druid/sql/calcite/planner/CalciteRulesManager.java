@@ -272,6 +272,7 @@ public class CalciteRulesManager
         Programs.sequence(
             druidPreProgram,
             SaveLogicalPlanProgram.INSTANCE,
+            ValuesCollationCorrector.PROGRAM,
             Programs.ofRules(druidConventionRuleSet(plannerContext)),
             new LoggingProgram("After Druid volcano planner program", isDebug)
         ),
@@ -285,6 +286,7 @@ public class CalciteRulesManager
             druidPreProgram,
             buildDecoupledLogicalOptimizationProgram(plannerContext),
             SaveLogicalPlanProgram.INSTANCE,
+            ValuesCollationCorrector.PROGRAM,
             new LoggingProgram("After DecoupledLogicalOptimizationProgram program", isDebug),
             Programs.ofRules(logicalConventionRuleSet(plannerContext)),
             new LoggingProgram("After logical volcano planner program", isDebug)

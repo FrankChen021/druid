@@ -17602,6 +17602,142 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   }
 
   /**
+   * Calcite takes this list for sorted because it sorts NULL last, but Druid sorts NULL first.
+   */
+  @Test
+  public void testScanAndSortValuesWithNullAtEnd()
+  {
+    final RowSignature signature = RowSignature.builder().add("x", ColumnType.STRING).build();
+    testBuilder()
+        .sql(
+            """
+                SELECT x
+                FROM (VALUES ('a'), ('b'), (NULL)) t(x)
+                ORDER BY x"""
+        )
+        .expectedQuery(
+            WindowOperatorQueryBuilder.builder()
+                .setDataSource(
+                    InlineDataSource.fromIterable(
+                        ImmutableList.of(new Object[]{"a"}, new Object[]{"b"}, new Object[]{null}),
+                        signature
+                    )
+                )
+                .setSignature(signature)
+                .setOperators(
+                    OperatorFactoryBuilders.naiveSortOperator("x", ColumnWithDirection.Direction.ASC)
+                )
+                .setLeafOperators(
+                    OperatorFactoryBuilders.scanOperatorFactoryBuilder()
+                        .setOffsetLimit(0, Long.MAX_VALUE)
+                        .setProjectedColumns("x")
+                        .build()
+                )
+                .build()
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null},
+                new Object[]{"a"},
+                new Object[]{"b"}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testScanAndSortValuesWithNullAtEndOfSecondKey()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT x, y
+                FROM (VALUES (1, 1), (2, 2), (2, NULL)) t(x, y)
+                ORDER BY x, y"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{1, 1},
+                new Object[]{2, null},
+                new Object[]{2, 2}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The filter and the projection can't be calculated in advance, and Calcite claims that they keep the order of the list.
+   */
+  @Test
+  public void testScanAndSortFilteredValuesWithNullAtEnd()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT LOOKUP(x, 'lookyloo'), x
+                FROM (VALUES ('a'), ('abc'), ('b'), (NULL)) t(x)
+                WHERE LOOKUP(x, 'lookyloo') IS DISTINCT FROM 'xabc'
+                ORDER BY x"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, null},
+                new Object[]{"xa", "a"},
+                new Object[]{null, "b"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The rows are sorted by both columns together, also for Druid, but not by the second one.
+   * The projection can't be calculated in advance, because of the lookup.
+   */
+  @Test
+  public void testScanAndSortValuesWithNullAtEndByFunctionOfSecondColumn()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT FLOOR(y), LOOKUP(x, 'lookyloo')
+                FROM (VALUES ('a', 1.5), ('abc', 2.5), ('b', NULL)) t(x, y)
+                ORDER BY FLOOR(y)"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, null},
+                new Object[]{1.0, "xa"},
+                new Object[]{2.0, "xabc"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The planner removes the GROUP BY, because the values are unique.
+   */
+  @Test
+  public void testGroupAndSortValuesWithNullAtEnd()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT x
+                FROM (VALUES (1.5), (2.5), (NULL)) t(x)
+                GROUP BY x
+                ORDER BY x"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null},
+                new Object[]{1.5},
+                new Object[]{2.5}
+            )
+        )
+        .run();
+  }
+
+  /**
    * The sort column is not in the output of the sorted subquery, but the sort must still read it.
    */
   @Test
