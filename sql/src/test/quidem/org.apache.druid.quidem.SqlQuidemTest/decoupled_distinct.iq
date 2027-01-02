@@ -1,0 +1,147 @@
+!set plannerStrategy DECOUPLED
+!set useApproximateCountDistinct false
+!use druidtest://?numMergeBuffers=4
+!set outputformat mysql
+
+# Druid can compute these functions itself, but grouping removes the duplicates faster.
+
+SELECT ARRAY_AGG(DISTINCT dim2) AS a FROM foo;
++------------------+
+| a                |
++------------------+
+| [null, , a, abc] |
++------------------+
+(1 row)
+
+!ok
+DruidAggregate(group=[{}], a=[ARRAY_AGG($0)], druid=[logical])
+  DruidAggregate(group=[{2}], druid=[logical])
+    DruidTableScan(table=[[druid, foo]], druid=[logical])
+
+!druidPlan
+
+SELECT dim2, COUNT(*) AS cnt, STRING_AGG(DISTINCT dim1, ',') AS s FROM foo GROUP BY dim2 ORDER BY dim2;
++------+-----+----------+
+| dim2 | cnt | s        |
++------+-----+----------+
+|      |   2 | 10.1,abc |
+|      |   1 | 2        |
+| a    |   2 | ,1       |
+| abc  |   1 | def      |
++------+-----+----------+
+(4 rows)
+
+!ok
+DruidAggregate(group=[{0}], cnt=[$SUM0($3)], s=[STRING_AGG($1, $2)], druid=[logical])
+  DruidProject(dim2=[$1], dim1=[$0], $f2=[','], cnt=[$2], druid=[logical])
+    DruidAggregate(group=[{1, 2}], cnt=[COUNT()], druid=[logical])
+      DruidTableScan(table=[[druid, foo]], druid=[logical])
+
+!druidPlan
+
+# Grouping would add NULL to the arrays, for the rows that don't match the filter.
+
+SELECT dim2, ARRAY_AGG(DISTINCT dim1) FILTER (WHERE m1 > 2) AS a, STRING_AGG(DISTINCT dim1, ',') FILTER (WHERE m1 > 2) AS s FROM foo GROUP BY dim2 ORDER BY dim2;
++------+-------+-----+
+| dim2 | a     | s   |
++------+-------+-----+
+|      | [abc] | abc |
+|      | [2]   | 2   |
+| a    | [1]   | 1   |
+| abc  | [def] | def |
++------+-------+-----+
+(4 rows)
+
+!ok
+DruidAggregate(group=[{0}], a=[ARRAY_AGG(DISTINCT $1) FILTER $2], s=[STRING_AGG(DISTINCT $1, $3) FILTER $2], druid=[logical])
+  DruidProject(dim2=[$2], dim1=[$1], $f2=[IS TRUE(>($5, 2.0E0))], $f3=[','], druid=[logical])
+    DruidTableScan(table=[[druid, foo]], druid=[logical])
+
+!druidPlan
+
+# With several grouping sets, grouping keeps the filter, but the separator of STRING_AGG would become a column.
+
+SELECT dim2, GROUPING(dim2) AS g, ARRAY_AGG(DISTINCT dim1) FILTER (WHERE m1 > 2) AS a FROM foo GROUP BY ROLLUP (dim2) ORDER BY g, dim2;
++------+---+------------------+
+| dim2 | g | a                |
++------+---+------------------+
+|      | 0 | [abc]            |
+|      | 0 | [2]              |
+| a    | 0 | [1]              |
+| abc  | 0 | [def]            |
+|      | 1 | [1, 2, abc, def] |
++------+---+------------------+
+(5 rows)
+
+!ok
+DruidSort(sort0=[$1], sort1=[$0], dir0=[ASC], dir1=[ASC], druid=[logical])
+  DruidProject(dim2=[$0], g=[CAST(CASE(=($6, 0), $1, =($6, 1), $2, null:BIGINT)):BIGINT NOT NULL], a=[CASE(=($6, 0), $3, =($6, 1), $4, null:VARCHAR ARRAY)], druid=[logical])
+    DruidFilter(condition=[OR(AND(=($6, 0), >($5, 0)), =($6, 1))])
+      DruidAggregate(group=[{0}], groups=[[{0}, {}]], g_g0=[MIN($2) FILTER $4], g_g1=[MIN($2) FILTER $6], a_g0=[ARRAY_AGG($1) FILTER $3], a_g1=[ARRAY_AGG($1) FILTER $5], $g_present_0=[COUNT() FILTER $4], $g_final=[GROUPING($0)], druid=[logical])
+        DruidProject(dim2=[$0], dim1=[$1], g=[$3], $g_0_f_2=[AND(=($4, 0), IS TRUE($2))], $g_3=[=($4, 3)], $g_4_f_2=[AND(=($4, 4), IS TRUE($2))], $g_7=[=($4, 7)], druid=[logical])
+          DruidAggregate(group=[{0, 1, 2}], groups=[[{0, 1, 2}, {0}, {1, 2}, {}]], g=[GROUPING($0)], $g=[GROUPING($0, $1, $2)], druid=[logical])
+            DruidProject(dim2=[$2], dim1=[$1], $f2=[IS TRUE(>($5, 2.0E0))], druid=[logical])
+              DruidTableScan(table=[[druid, foo]], druid=[logical])
+
+!druidPlan
+
+SELECT dim2, GROUPING(dim2) AS g, STRING_AGG(DISTINCT dim1, ',') AS s FROM foo GROUP BY ROLLUP (dim2) ORDER BY g, dim2;
++------+---+-------------------+
+| dim2 | g | s                 |
++------+---+-------------------+
+|      | 0 | 10.1,abc          |
+|      | 0 | 2                 |
+| a    | 0 | ,1                |
+| abc  | 0 | def               |
+|      | 1 | ,1,10.1,2,abc,def |
++------+---+-------------------+
+(5 rows)
+
+!ok
+DruidSort(sort0=[$1], sort1=[$0], dir0=[ASC], dir1=[ASC], druid=[logical])
+  DruidAggregate(group=[{0}], groups=[[{0}, {}]], g=[GROUPING($0)], s=[STRING_AGG(DISTINCT $1, $2)], druid=[logical])
+    DruidProject(dim2=[$2], dim1=[$1], $f2=[','], druid=[logical])
+      DruidTableScan(table=[[druid, foo]], druid=[logical])
+
+!druidPlan
+
+# This setting adds grouping sets, but only if the query has several functions.
+!set useGroupingSetForExactDistinct true
+!use druidtest://?numMergeBuffers=4
+
+SELECT dim2, STRING_AGG(DISTINCT dim1, ',') AS s FROM foo GROUP BY dim2 ORDER BY dim2;
++------+----------+
+| dim2 | s        |
++------+----------+
+|      | 10.1,abc |
+|      | 2        |
+| a    | ,1       |
+| abc  | def      |
++------+----------+
+(4 rows)
+
+!ok
+DruidAggregate(group=[{0}], s=[STRING_AGG($1, $2)], druid=[logical])
+  DruidProject(dim2=[$1], dim1=[$0], $f2=[','], druid=[logical])
+    DruidAggregate(group=[{1, 2}], druid=[logical])
+      DruidTableScan(table=[[druid, foo]], druid=[logical])
+
+!druidPlan
+
+SELECT dim2, COUNT(*) AS cnt, STRING_AGG(DISTINCT dim1, ',') AS s FROM foo GROUP BY dim2 ORDER BY dim2;
++------+-----+----------+
+| dim2 | cnt | s        |
++------+-----+----------+
+|      |   2 | 10.1,abc |
+|      |   1 | 2        |
+| a    |   2 | ,1       |
+| abc  |   1 | def      |
++------+-----+----------+
+(4 rows)
+
+!ok
+DruidAggregate(group=[{0}], cnt=[COUNT()], s=[STRING_AGG(DISTINCT $1, $2)], druid=[logical])
+  DruidProject(dim2=[$2], dim1=[$1], $f2=[','], druid=[logical])
+    DruidTableScan(table=[[druid, foo]], druid=[logical])
+
+!druidPlan

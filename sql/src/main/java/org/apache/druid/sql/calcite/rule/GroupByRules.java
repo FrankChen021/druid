@@ -19,6 +19,7 @@
 
 package org.apache.druid.sql.calcite.rule;
 
+import org.apache.calcite.rel.core.Aggregate;
 import org.apache.calcite.rel.core.AggregateCall;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexNode;
@@ -30,6 +31,7 @@ import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.sql.calcite.aggregation.Aggregation;
 import org.apache.druid.sql.calcite.aggregation.NativelySupportsDistinct;
 import org.apache.druid.sql.calcite.aggregation.SqlAggregator;
+import org.apache.druid.sql.calcite.aggregation.builtin.ArrayConcatSqlAggregator;
 import org.apache.druid.sql.calcite.expression.Expressions;
 import org.apache.druid.sql.calcite.filtration.Filtration;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
@@ -47,6 +49,40 @@ public class GroupByRules
   private GroupByRules()
   {
     // No instantiation.
+  }
+
+  /**
+   * Whether an aggregate has a DISTINCT call that Druid can't compute exactly, such as {@code COUNT(DISTINCT x)}.
+   * To get an exact result, it has to be rewritten to nested aggregates, which remove the duplicates by grouping.
+   */
+  public static boolean needsDistinctRewrite(final Aggregate aggregate)
+  {
+    return aggregate.getAggCallList().stream().anyMatch(
+        call -> call.isDistinct()
+                && !call.getAggregation().getClass().isAnnotationPresent(NativelySupportsDistinct.class)
+    );
+  }
+
+  /**
+   * Whether the DISTINCT calls of an aggregate keep their results if they are rewritten to nested aggregates,
+   * which remove duplicate arguments by grouping.
+   *
+   * @param usingGroupingSets whether the rewrite computes several calls with grouping sets, or else with joins
+   */
+  public static boolean canRewriteDistinct(final Aggregate aggregate, final boolean usingGroupingSets)
+  {
+    final boolean hasGroupingSets = aggregate.getGroupSets().size() > 1;
+    final boolean getsGroupingSets = hasGroupingSets || usingGroupingSets && aggregate.getAggCallList().size() > 1;
+    return aggregate.getAggCallList().stream().filter(AggregateCall::isDistinct).allMatch(
+        call ->
+            // This function returns the distinct elements of all arrays, and different arrays can have the same elements.
+            call.getAggregation() != ArrayConcatSqlAggregator.FUNCTION
+            // Without grouping sets, the arguments of rows that don't match a filter become NULL,
+            // which ARRAY_AGG adds to its result.
+            && (hasGroupingSets || !call.hasFilter())
+            // With grouping sets, constants such as the separator of STRING_AGG become columns, which isn't supported.
+            && (!getsGroupingSets || call.getArgList().size() == 1)
+    );
   }
 
   /**
