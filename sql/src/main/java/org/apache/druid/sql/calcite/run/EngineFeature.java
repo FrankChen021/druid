@@ -139,5 +139,13 @@ public enum EngineFeature
    * may be a subset of the GROUP BY, and it is important to remember which fields the user wanted to include in
    * {@link org.apache.druid.timeline.partition.DimensionRangeShardSpec}.
    */
-  GROUPBY_IMPLICITLY_SORTS
+  GROUPBY_IMPLICITLY_SORTS,
+
+  /**
+   * Whether window functions return the rows in the order in which their operators process them,
+   * see {@link org.apache.druid.sql.calcite.rel.Windowing#computeOutputCollation}.
+   * Also whether filters and projections below them keep the order of a subquery.
+   * MSQ can process the rows on several workers and shuffles them, so they lose their order.
+   */
+  WINDOW_KEEPS_ORDER
 }

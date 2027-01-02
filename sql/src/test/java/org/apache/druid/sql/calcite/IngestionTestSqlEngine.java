@@ -94,6 +94,7 @@ public class IngestionTestSqlEngine implements SqlEngine
       case TIME_BOUNDARY_QUERY:
       case UNNEST:
       case GROUPBY_IMPLICITLY_SORTS:
+      case WINDOW_KEEPS_ORDER:
       case WINDOW_FUNCTIONS:
       case WINDOW_LEAF_OPERATOR:
       case CAN_DDL:

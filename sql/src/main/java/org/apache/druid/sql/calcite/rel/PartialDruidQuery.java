@@ -43,6 +43,8 @@ import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.rex.RexUtil;
 import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.tools.RelBuilder;
+import org.apache.calcite.util.ImmutableIntList;
+import org.apache.calcite.util.Util;
 import org.apache.druid.java.util.common.ISE;
 import org.apache.druid.query.DataSource;
 import org.apache.druid.segment.column.RowSignature;
@@ -71,6 +73,12 @@ public class PartialDruidQuery
   private final Project sortProject;
   private final Window window;
   private final Project windowProject;
+
+  /**
+   * The query that returns the rows of {@link #scan}. Null if they don't come from another query.
+   */
+  @Nullable
+  private final PartialDruidQuery inputQuery;
 
   public enum Stage
   {
@@ -148,7 +156,8 @@ public class PartialDruidQuery
       final Sort sort,
       final Project sortProject,
       final Window window,
-      final Project windowProject
+      final Project windowProject,
+      @Nullable final PartialDruidQuery inputQuery
   )
   {
     this.builderSupplier = Preconditions.checkNotNull(builderSupplier, "builderSupplier");
@@ -162,15 +171,34 @@ public class PartialDruidQuery
     this.sortProject = sortProject;
     this.window = window;
     this.windowProject = windowProject;
+    this.inputQuery = inputQuery;
   }
 
   public static PartialDruidQuery create(final RelNode inputRel)
+  {
+    return create(inputRel, null);
+  }
+
+  private static PartialDruidQuery create(final RelNode inputRel, @Nullable final PartialDruidQuery inputQuery)
   {
     final Supplier<RelBuilder> builderSupplier = () -> RelFactories.LOGICAL_BUILDER.create(
         inputRel.getCluster(),
         inputRel.getTable() != null ? inputRel.getTable().getRelOptSchema() : null
     );
-    return new PartialDruidQuery(builderSupplier, inputRel, null, null, null, null, null, null, null, null, null);
+    return new PartialDruidQuery(
+        builderSupplier,
+        inputRel,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        inputQuery
+    );
   }
 
   public static PartialDruidQuery createOuterQuery(final PartialDruidQuery inputQuery, PlannerContext plannerContext)
@@ -180,7 +208,29 @@ public class PartialDruidQuery
         inputRel.copy(
             inputQuery.getTraitSet(inputRel.getConvention(), plannerContext),
             inputRel.getInputs()
-        )
+        ),
+        inputQuery
+    );
+  }
+
+  /**
+   * Returns the same query for another input query that returns the same columns.
+   */
+  public PartialDruidQuery withInputQuery(@Nullable final PartialDruidQuery newInputQuery)
+  {
+    return new PartialDruidQuery(
+        builderSupplier,
+        scan,
+        whereFilter,
+        selectProject,
+        aggregate,
+        aggregateProject,
+        havingFilter,
+        sort,
+        sortProject,
+        window,
+        windowProject,
+        newInputQuery
     );
   }
 
@@ -248,7 +298,8 @@ public class PartialDruidQuery
         sort,
         sortProject,
         window,
-        windowProject
+        windowProject,
+        inputQuery
     );
   }
 
@@ -275,7 +326,8 @@ public class PartialDruidQuery
         sort,
         sortProject,
         window,
-        windowProject
+        windowProject,
+        inputQuery
     );
   }
 
@@ -314,7 +366,8 @@ public class PartialDruidQuery
         sort,
         sortProject,
         window,
-        windowProject
+        windowProject,
+        inputQuery
     );
   }
 
@@ -332,7 +385,8 @@ public class PartialDruidQuery
         sort,
         sortProject,
         window,
-        windowProject
+        windowProject,
+        inputQuery
     );
   }
 
@@ -350,7 +404,8 @@ public class PartialDruidQuery
         sort,
         sortProject,
         window,
-        windowProject
+        windowProject,
+        inputQuery
     );
   }
 
@@ -368,7 +423,8 @@ public class PartialDruidQuery
         sort,
         sortProject,
         window,
-        windowProject
+        windowProject,
+        inputQuery
     );
   }
 
@@ -386,7 +442,8 @@ public class PartialDruidQuery
         newSort,
         sortProject,
         window,
-        windowProject
+        windowProject,
+        inputQuery
     );
   }
 
@@ -404,7 +461,8 @@ public class PartialDruidQuery
         sort,
         newSortProject,
         window,
-        windowProject
+        windowProject,
+        inputQuery
     );
   }
 
@@ -422,7 +480,8 @@ public class PartialDruidQuery
         sort,
         sortProject,
         newWindow,
-        windowProject
+        windowProject,
+        inputQuery
     );
   }
 
@@ -440,7 +499,8 @@ public class PartialDruidQuery
         sort,
         sortProject,
         window,
-        newWindowProject
+        newWindowProject,
+        inputQuery
     );
   }
 
@@ -456,11 +516,26 @@ public class PartialDruidQuery
    * {@link Stage#AGGREGATE} or {@link Stage#AGGREGATE_PROJECT} (to represent the fact that Druid sorts by grouping
    * keys when grouping).
    *
+   * If the rows come from a window function, the collation is the one from {@link #computeOutputCollation},
+   * for the input order from {@link #computePromisedInputCollation}.
+   * The exception is a projection above an ORDER BY that the planner has left out, because the window function returns the rows in this order.
+   * Such a projection has a collation of its own, which can also contain expressions, such as a CAST of the sort key.
+   *
    * @param convention convention to include in the returned array
    */
   public RelTraitSet getTraitSet(final Convention convention, final PlannerContext plannerContext)
   {
     final RelTraitSet leafRelTraits = leafRel().getTraitSet();
+
+    if (isWindowOutput()) {
+      if (!leafRelTraits.contains(RelCollations.EMPTY)) {
+        // Only a projection above an ORDER BY still has a collation, see WindowCollationRemover.
+        return leafRelTraits.plus(convention);
+      }
+
+      return leafRelTraits.plus(convention)
+                          .plus(computeOutputCollation(computePromisedInputCollation(plannerContext), plannerContext));
+    }
 
     final Stage currentStage = stage();
 
@@ -473,45 +548,159 @@ public class PartialDruidQuery
             && aggregate.getGroupSets().size() == 1) {
           // Druid sorts by grouping keys when grouping. Add the collation.
           // Note: [aggregate.getGroupSets().size() == 1] above means that collation isn't added for GROUPING SETS.
-          final List<RelFieldCollation> sortFields = new ArrayList<>();
-
-          if (currentStage == Stage.AGGREGATE) {
-            for (int i = 0; i < aggregate.getGroupCount(); i++) {
-              sortFields.add(new RelFieldCollation(i));
-            }
-          } else {
-            // AGGREGATE_PROJECT
-            final List<RexNode> projectExprs = aggregateProject.getProjects();
-
-            // Build a map of all Project exprs that are input refs. Project expr index -> dimension index.
-            final Int2IntMap dimensionMapping = new Int2IntOpenHashMap();
-            dimensionMapping.defaultReturnValue(-1);
-            for (int i = 0; i < projectExprs.size(); i++) {
-              RexNode projectExpr = projectExprs.get(i);
-              if (projectExpr.isA(SqlKind.INPUT_REF)) {
-                dimensionMapping.put(((RexInputRef) projectExpr).getIndex(), i);
-              }
-            }
-
-            // Add collations for dimensions so long as they are all mappings.
-            for (int i = 0; i < aggregate.getGroupCount(); i++) {
-              final int mapping = dimensionMapping.applyAsInt(i);
-              if (mapping >= 0) {
-                sortFields.add(new RelFieldCollation(mapping));
-              } else {
-                // As soon as we see a non-mapping, stop adding.
-                break;
-              }
-            }
-          }
-
-          return leafRelTraits.plus(convention).plus(RelCollations.of(sortFields));
+          return leafRelTraits.plus(convention).plus(computeGroupingCollation());
         }
         // Fall through.
 
       default:
         return leafRelTraits.plus(convention);
     }
+  }
+
+  /**
+   * Whether the rows come from a window function, possibly through filters and projections.
+   */
+  private boolean isWindowOutput()
+  {
+    switch (stage()) {
+      case WINDOW:
+      case WINDOW_PROJECT:
+        return true;
+      case SCAN:
+      case WHERE_FILTER:
+      case SELECT_PROJECT:
+        return inputQuery != null && inputQuery.isWindowOutput();
+      default:
+        return false;
+    }
+  }
+
+  /**
+   * Returns the order of the rows that this query reads, as far as it is known.
+   */
+  RelCollation computeInputCollation(final PlannerContext plannerContext)
+  {
+    return inputQuery == null
+           ? RelCollations.EMPTY
+           : inputQuery.computeOutputCollation(inputQuery.computeInputCollation(plannerContext), plannerContext);
+  }
+
+  /**
+   * Returns the part of {@link #computeInputCollation} that the traits of the input promise.
+   *
+   * The planner can still replace the input by any other relation with the same traits, so the traits of this query can't rely on more.
+   * For example, a HAVING filter promises no order, although it returns the groups in the order of the grouping keys.
+   * So the planner can replace it by one that has the same grouping keys in another order.
+   */
+  private RelCollation computePromisedInputCollation(final PlannerContext plannerContext)
+  {
+    final RelTraitSet inputTraits = scan.getTraitSet();
+    List<RelFieldCollation> sortFields = computeInputCollation(plannerContext).getFieldCollations();
+    while (!inputTraits.satisfies(inputTraits.replace(RelCollations.of(sortFields)))) {
+      sortFields = Util.skipLast(sortFields);
+    }
+    return RelCollations.of(sortFields);
+  }
+
+  /**
+   * Returns the order of the rows that this query returns, as far as it is known.
+   *
+   * The traits can claim another order that the rows don't have:
+   * <ul>
+   * <li>Calcite assumes that a window function keeps the order of its input.
+   * But Druid sorts the rows again if the window function needs another order, and MSQ shuffles them.</li>
+   * <li>Calcite assumes that filters and projections keep the order of a subquery.
+   * But in MSQ, several workers can process its rows at the same time, so they return them in any order.</li>
+   * <li>Calcite assumes that the result of a CAST or FLOOR is sorted if its operand is any of the sort keys.
+   * But that's only true for the first sort key.</li>
+   * <li>Druid doesn't always sort by grouping keys when grouping, see {@link #isSortedByGroupingKeys}.</li>
+   * </ul>
+   *
+   * @param inputCollation the order of the rows that this query reads
+   */
+  private RelCollation computeOutputCollation(final RelCollation inputCollation, final PlannerContext plannerContext)
+  {
+    if (window != null) {
+      return plannerContext.featureAvailable(EngineFeature.WINDOW_KEEPS_ORDER)
+             ? projectCollation(Windowing.computeOutputCollation(window, inputCollation), windowProject)
+             : RelCollations.EMPTY;
+    } else if (sort != null) {
+      return projectCollation(sort.getCollation(), sortProject);
+    } else if (aggregate != null) {
+      return isSortedByGroupingKeys(plannerContext) ? computeGroupingCollation() : RelCollations.EMPTY;
+    } else {
+      return plannerContext.featureAvailable(EngineFeature.WINDOW_KEEPS_ORDER)
+             ? projectCollation(inputCollation, selectProject)
+             : RelCollations.EMPTY;
+    }
+  }
+
+  /**
+   * Whether the groups of {@link #aggregate} are sorted by the grouping keys.
+   *
+   * If a key between the first and the last one is a FLOOR of __time, the native engine sorts the groups by time first.
+   * To keep this simple, any expression counts as a FLOOR here.
+   */
+  private boolean isSortedByGroupingKeys(final PlannerContext plannerContext)
+  {
+    if (!plannerContext.featureAvailable(EngineFeature.GROUPBY_IMPLICITLY_SORTS)
+        || aggregate.getGroupSets().size() != 1) {
+      return false;
+    }
+
+    if (selectProject != null) {
+      final List<Integer> groupingKeys = aggregate.getGroupSet().asList();
+      for (int i = 1; i < groupingKeys.size() - 1; i++) {
+        if (!(selectProject.getProjects().get(groupingKeys.get(i)) instanceof RexInputRef)) {
+          return false;
+        }
+      }
+    }
+
+    return true;
+  }
+
+  /**
+   * Returns the collation of groups that are sorted by the grouping keys, after {@link #aggregateProject}.
+   */
+  private RelCollation computeGroupingCollation()
+  {
+    return projectCollation(
+        RelCollations.of(ImmutableIntList.identity(aggregate.getGroupCount())),
+        aggregateProject
+    );
+  }
+
+  /**
+   * Returns the collation of rows after a projection.
+   * They are only sorted by the columns before the first one that the projection doesn't return.
+   */
+  private static RelCollation projectCollation(final RelCollation collation, @Nullable final Project project)
+  {
+    if (project == null) {
+      return collation;
+    }
+
+    // Build a map of all Project exprs that are input refs. Input column index -> Project expr index.
+    final Int2IntMap columnMapping = new Int2IntOpenHashMap();
+    columnMapping.defaultReturnValue(-1);
+    final List<RexNode> projectExprs = project.getProjects();
+    for (int i = 0; i < projectExprs.size(); i++) {
+      if (projectExprs.get(i) instanceof RexInputRef column) {
+        columnMapping.put(column.getIndex(), i);
+      }
+    }
+
+    final List<RelFieldCollation> sortFields = new ArrayList<>();
+    for (final RelFieldCollation sortField : collation.getFieldCollations()) {
+      final int mapping = columnMapping.get(sortField.getFieldIndex());
+      if (mapping < 0) {
+        // As soon as we see a non-mapping, stop adding.
+        break;
+      }
+      sortFields.add(sortField.withFieldIndex(mapping));
+    }
+    return RelCollations.of(sortFields);
   }
 
   public DruidQuery build(
@@ -716,7 +905,8 @@ public class PartialDruidQuery
            && Objects.equals(sort, that.sort)
            && Objects.equals(sortProject, that.sortProject)
            && Objects.equals(window, that.window)
-           && Objects.equals(windowProject, that.windowProject);
+           && Objects.equals(windowProject, that.windowProject)
+           && Objects.equals(inputQuery, that.inputQuery);
   }
 
   @Override
@@ -733,7 +923,8 @@ public class PartialDruidQuery
         sort,
         sortProject,
         window,
-        windowProject
+        windowProject,
+        inputQuery
     );
   }
 
@@ -751,6 +942,7 @@ public class PartialDruidQuery
            ", sortProject=" + sortProject +
            ", window=" + window +
            ", windowProject=" + windowProject +
+           ", inputQuery=" + inputQuery +
            '}';
   }
 }

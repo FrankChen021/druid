@@ -20,6 +20,7 @@
 package org.apache.druid.sql.calcite.planner;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.Iterables;
 import com.google.inject.Inject;
 import org.apache.calcite.interpreter.Bindables;
 import org.apache.calcite.plan.RelOptLattice;
@@ -27,6 +28,7 @@ import org.apache.calcite.plan.RelOptMaterialization;
 import org.apache.calcite.plan.RelOptPlanner;
 import org.apache.calcite.plan.RelOptRule;
 import org.apache.calcite.plan.RelOptUtil;
+import org.apache.calcite.plan.RelRule;
 import org.apache.calcite.plan.RelTraitSet;
 import org.apache.calcite.plan.hep.HepMatchOrder;
 import org.apache.calcite.plan.hep.HepProgram;
@@ -48,6 +50,7 @@ import org.apache.calcite.rel.rules.JoinExtractFilterRule;
 import org.apache.calcite.rel.rules.JoinPushThroughJoinRule;
 import org.apache.calcite.rel.rules.ProjectMergeRule;
 import org.apache.calcite.rel.rules.ProjectRemoveRule;
+import org.apache.calcite.rel.rules.ProjectToWindowRule;
 import org.apache.calcite.rel.rules.PruneEmptyRules;
 import org.apache.calcite.sql.SqlExplainFormat;
 import org.apache.calcite.sql.SqlExplainLevel;
@@ -271,6 +274,7 @@ public class CalciteRulesManager
     return ImmutableList.of(
         Programs.sequence(
             druidPreProgram,
+            WindowCollationRemover.PROGRAM,
             SaveLogicalPlanProgram.INSTANCE,
             Programs.ofRules(druidConventionRuleSet(plannerContext)),
             new LoggingProgram("After Druid volcano planner program", isDebug)
@@ -470,7 +474,12 @@ public class CalciteRulesManager
   {
     final ImmutableList.Builder<RelOptRule> retVal = ImmutableList
         .<RelOptRule>builder()
-        .addAll(baseRuleSet(plannerContext, plannerContext.getJoinAlgorithm().requiresSubquery()))
+        .addAll(
+            Iterables.transform(
+                baseRuleSet(plannerContext, plannerContext.getJoinAlgorithm().requiresSubquery()),
+                CalciteRulesManager::withoutWindowCollations
+            )
+        )
         .add(DruidRelToDruidRule.instance())
         .add(new DruidTableScanRule(plannerContext))
         .add(new DruidLogicalValuesRule(plannerContext))
@@ -481,6 +490,17 @@ public class CalciteRulesManager
       retVal.add(extensionCalciteRuleProvider.getRule(plannerContext));
     }
     return retVal.build();
+  }
+
+  /**
+   * Makes the rules that create projections with a window function, or above one, use {@link WindowCollationRemover}.
+   * The window itself claims no collation then, because {@link ProjectToWindowRule} gives it the traits of the projection.
+   */
+  private static RelOptRule withoutWindowCollations(final RelOptRule rule)
+  {
+    return rule instanceof ProjectToWindowRule || rule instanceof ProjectMergeRule
+           ? ((RelRule<?>) rule).config.withRelBuilderFactory(WindowCollationRemover.REL_BUILDER_FACTORY).toRule()
+           : rule;
   }
 
   public List<RelOptRule> logicalConventionRuleSet(final PlannerContext plannerContext)
