@@ -84,12 +84,15 @@ public class StringTopNColumnAggregatesProcessor implements TopNColumnAggregates
   @Override
   public void updateResults(TopNResultBuilder resultBuilder)
   {
+    final int[] precheckPositions = resultBuilder.getMetricPositionsForPrecheck();
+
     for (Map.Entry<?, Aggregator[]> entry : aggregatesStore.entrySet()) {
       Aggregator[] aggs = entry.getValue();
       if (aggs != null) {
-        Object[] vals = new Object[aggs.length];
-        for (int i = 0; i < aggs.length; i++) {
-          vals[i] = aggs[i].get();
+        final Object[] vals = BaseTopNAlgorithm.getMetricValuesIfNeeded(resultBuilder, precheckPositions, aggs);
+        if (vals == null) {
+          // The result builder would not retain this entry.
+          continue;
         }
 
         final Object key = dimensionValueConverter.apply(entry.getKey());

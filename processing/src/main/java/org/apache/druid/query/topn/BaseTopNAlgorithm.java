@@ -332,6 +332,58 @@ public abstract class BaseTopNAlgorithm<DimValSelector, DimValAggregateStore, Pa
     }
   }
 
+  /**
+   * Returns the values of "aggregators", to be passed to
+   * {@link TopNResultBuilder#addEntry(Object, Object, Object[])}; or null if "resultBuilder" would not retain an
+   * entry with these values, in which case only the values of the aggregators at "precheckPositions" are computed.
+   *
+   * @param precheckPositions result of {@link TopNResultBuilder#getMetricPositionsForPrecheck()}
+   */
+  @Nullable
+  public static Object[] getMetricValuesIfNeeded(
+      final TopNResultBuilder resultBuilder,
+      @Nullable final int[] precheckPositions,
+      final Aggregator[] aggregators
+  )
+  {
+    final Object[] vals = new Object[aggregators.length];
+
+    if (precheckPositions == null) {
+      for (int i = 0; i < aggregators.length; i++) {
+        vals[i] = aggregators[i].get();
+      }
+      return vals;
+    }
+
+    for (final int position : precheckPositions) {
+      vals[position] = aggregators[position].get();
+    }
+
+    if (!resultBuilder.wouldAddEntry(vals)) {
+      return null;
+    }
+
+    for (int i = 0; i < aggregators.length; i++) {
+      if (!isPrecheckPosition(precheckPositions, i)) {
+        vals[i] = aggregators[i].get();
+      }
+    }
+    return vals;
+  }
+
+  /**
+   * Whether "position" is one of "precheckPositions", which is a short array.
+   */
+  static boolean isPrecheckPosition(final int[] precheckPositions, final int position)
+  {
+    for (final int precheckPosition : precheckPositions) {
+      if (precheckPosition == position) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   public static TopNResultBuilder makeResultBuilder(TopNParams params, TopNQuery query)
   {
     final Comparator comparator = query.getTopNMetricSpec()

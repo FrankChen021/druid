@@ -792,13 +792,35 @@ public class PooledTopNAlgorithm
     final int[] aggregatorSizes = params.getAggregatorSizes();
     final DimensionSelector dimSelector = params.getDimSelector();
 
+    // If the result builder can tell from the values of some of the aggregators that it would not retain an entry,
+    // then get those values first, and skip the rest of the work for the entries that would not be retained.
+    final int[] precheckPositions = resultBuilder.getMetricPositionsForPrecheck();
+    final int[] aggregatorOffsets = new int[aggregatorSizes.length];
+    for (int j = 1; j < aggregatorSizes.length; j++) {
+      aggregatorOffsets[j] = aggregatorOffsets[j - 1] + aggregatorSizes[j - 1];
+    }
+
     for (int i = 0; i < positions.length; i++) {
-      int position = positions[i];
+      final int position = positions[i];
       if (position >= 0) {
-        Object[] vals = new Object[theAggregators.length];
-        for (int j = 0; j < theAggregators.length; j++) {
-          vals[j] = theAggregators[j].get(resultsBuf, position);
-          position += aggregatorSizes[j];
+        final Object[] vals = new Object[theAggregators.length];
+
+        if (precheckPositions != null) {
+          for (final int j : precheckPositions) {
+            vals[j] = theAggregators[j].get(resultsBuf, position + aggregatorOffsets[j]);
+          }
+          if (!resultBuilder.wouldAddEntry(vals)) {
+            continue;
+          }
+          for (int j = 0; j < theAggregators.length; j++) {
+            if (!isPrecheckPosition(precheckPositions, j)) {
+              vals[j] = theAggregators[j].get(resultsBuf, position + aggregatorOffsets[j]);
+            }
+          }
+        } else {
+          for (int j = 0; j < theAggregators.length; j++) {
+            vals[j] = theAggregators[j].get(resultsBuf, position + aggregatorOffsets[j]);
+          }
         }
 
         // Output type must be STRING in order for PooledTopNAlgorithm to make sense; so no need to convert value.
