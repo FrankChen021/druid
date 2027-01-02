@@ -77,18 +77,26 @@ public class ValuesCollationCorrectorTest extends InitializedNullHandlingTest
     }
   }
 
+  /**
+   * A list loses all collations if one of them is wrong.
+   */
   @Test
   public void test_values_severalColumns()
   {
-    // The rows are still sorted by the first column.
+    // The rows are sorted by the first column, but not by both.
     final RelNode sameFirstValue = builder.values(new String[]{"a", "b"}, 1, 1, 2, 2, 2, null).build();
     Assertions.assertEquals(List.of("Values[0, 1][1]"), collations(sameFirstValue));
-    Assertions.assertEquals(List.of("Values[0]"), collations(correct(sameFirstValue)));
+    Assertions.assertEquals(List.of("Values[]"), collations(correct(sameFirstValue)));
 
-    // No other row has the same first value as the row with NULL, so the rows are sorted by both columns.
+    // No other row has the same first value as the row with NULL, so the rows are sorted by both columns, but not by the second one alone.
     final RelNode otherFirstValue = builder.values(new String[]{"a", "b"}, 1, 1, 2, 2, 3, null).build();
     Assertions.assertEquals(List.of("Values[0, 1][1]"), collations(otherFirstValue));
-    Assertions.assertEquals(List.of("Values[0, 1]"), collations(correct(otherFirstValue)));
+    Assertions.assertEquals(List.of("Values[]"), collations(correct(otherFirstValue)));
+
+    // Calcite doesn't take the second column for sorted either, so no collation is wrong.
+    final RelNode unsortedColumn = builder.values(new String[]{"a", "b"}, 1, 2, 2, 1, 3, null).build();
+    Assertions.assertEquals(List.of("Values[0, 1]"), collations(unsortedColumn));
+    Assertions.assertSame(unsortedColumn, correct(unsortedColumn));
   }
 
   @Test
@@ -119,35 +127,22 @@ public class ValuesCollationCorrectorTest extends InitializedNullHandlingTest
         collations(rel)
     );
     Assertions.assertEquals(
-        List.of("Project[1]", "Sort[0]", "Project[1]", "Window[0]", "Filter[0]", "Values[0]"),
+        List.of("Project[1]", "Sort[0]", "Project[]", "Window[]", "Filter[]", "Values[]"),
         collations(correct(rel))
     );
   }
 
-  @Test
-  public void test_projectWithMonotonicFunctions()
-  {
-    final RelNode rel = builder.values(new String[]{"a", "b"}, 1.5, 1.5, 2.5, 2.5, 2.5, null)
-                               .project(
-                                   builder.call(SqlStdOperatorTable.FLOOR, builder.field("a")),
-                                   builder.call(SqlStdOperatorTable.FLOOR, builder.field("b"))
-                               )
-                               .build();
-    Assertions.assertEquals(List.of("Project[0, 1]", "Values[0, 1][1]"), collations(rel));
-    Assertions.assertEquals(List.of("Project[0]", "Values[0]"), collations(correct(rel)));
-  }
-
   /**
-   * Another collation could change the plan of a query that returns the right rows.
+   * Calcite also claims that the rows are sorted by functions of the columns, and for that it doesn't matter which sort key a column is.
    */
   @Test
-  public void test_noNewCollations()
+  public void test_projectWithMonotonicFunction()
   {
-    final RelNode rel = builder.values(new String[]{"a", "b"}, 1, 1, 2, 2, 2, null)
-                               .project(builder.field("a"))
+    final RelNode rel = builder.values(new String[]{"a", "b"}, 1, 1.5, 2, 2.5, 3, null)
+                               .project(builder.call(SqlStdOperatorTable.FLOOR, builder.field("b")))
                                .build();
-    Assertions.assertEquals(List.of("Project[]", "Values[0, 1][1]"), collations(rel));
-    Assertions.assertEquals(List.of("Project[]", "Values[0]"), collations(correct(rel)));
+    Assertions.assertEquals(List.of("Project[0]", "Values[0, 1][1]"), collations(rel));
+    Assertions.assertEquals(List.of("Project[]", "Values[]"), collations(correct(rel)));
   }
 
   private static RelNode correct(final RelNode rel)

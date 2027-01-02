@@ -306,6 +306,28 @@ public class CalciteWindowQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
+  /**
+   * The rows are sorted by both columns together, also for Druid, but not by the second one.
+   */
+  @Test
+  public void testWindowOverValuesWithNullAtEndOfSecondColumn()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT FLOOR(y), ROW_NUMBER() OVER (ORDER BY FLOOR(y))
+                FROM (VALUES ('a', 1.5), ('b', 2.5), ('c', NULL)) t(x, y)"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, 1L},
+                new Object[]{1.0, 2L},
+                new Object[]{2.0, 3L}
+            )
+        )
+        .run();
+  }
+
   @Test
   public void testFailure_partitionByMVD()
   {

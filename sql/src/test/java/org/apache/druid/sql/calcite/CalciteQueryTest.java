@@ -17690,6 +17690,30 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   }
 
   /**
+   * The rows are sorted by both columns together, also for Druid, but not by the second one.
+   * The projection can't be calculated in advance, because of the lookup.
+   */
+  @Test
+  public void testScanAndSortValuesWithNullAtEndByFunctionOfSecondColumn()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT FLOOR(y), LOOKUP(x, 'lookyloo')
+                FROM (VALUES ('a', 1.5), ('abc', 2.5), ('b', NULL)) t(x, y)
+                ORDER BY FLOOR(y)"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, null},
+                new Object[]{1.0, "xa"},
+                new Object[]{2.0, "xabc"}
+            )
+        )
+        .run();
+  }
+
+  /**
    * The planner removes the GROUP BY, because the values are unique.
    */
   @Test
