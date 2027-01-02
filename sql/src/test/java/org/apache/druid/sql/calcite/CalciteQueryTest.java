@@ -96,6 +96,7 @@ import org.apache.druid.query.extraction.RegexDimExtractionFn;
 import org.apache.druid.query.extraction.SubstringDimExtractionFn;
 import org.apache.druid.query.filter.DimFilter;
 import org.apache.druid.query.filter.EqualityFilter;
+import org.apache.druid.query.filter.IsFalseDimFilter;
 import org.apache.druid.query.filter.LikeDimFilter;
 import org.apache.druid.query.filter.NotDimFilter;
 import org.apache.druid.query.filter.NullFilter;
@@ -4652,6 +4653,59 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
         // The three rows with NULL don't match.
         ImmutableList.of(
             new Object[]{3L}
+        )
+    );
+  }
+
+  @Test
+  public void testCountStarWithLongColumnFiltersMatchingNoValue()
+  {
+    testQuery(
+        """
+            SELECT COUNT(*)
+            FROM druid.numfoo
+            WHERE (l1 < 1.5 AND l1 > 2) IS NOT FALSE""",
+        ImmutableList.of(
+            Druids.newTimeseriesQueryBuilder()
+                  .dataSource(CalciteTests.DATASOURCE3)
+                  .intervals(querySegmentSpec(Filtration.eternity()))
+                  .granularity(Granularities.ALL)
+                  .filters(
+                      not(
+                          IsFalseDimFilter.of(
+                              and(
+                                  range("l1", ColumnType.DOUBLE, null, 1.5, false, true),
+                                  range("l1", ColumnType.LONG, 2L, null, true, false)
+                              )
+                          )
+                      )
+                  )
+                  .aggregators(aggregators(new CountAggregatorFactory("a0")))
+                  .context(QUERY_CONTEXT_DEFAULT)
+                  .build()
+        ),
+        // The condition is false for numbers, and NULL for the three rows with NULL.
+        ImmutableList.of(
+            new Object[]{3L}
+        )
+    );
+
+    testQuery(
+        """
+            SELECT COUNT(*)
+            FROM druid.numfoo
+            WHERE l1 < 3.5 OR l1 >= 2 OR (l1 < 1.5 AND l1 > 2) IS NOT TRUE""",
+        ImmutableList.of(
+            Druids.newTimeseriesQueryBuilder()
+                  .dataSource(CalciteTests.DATASOURCE3)
+                  .intervals(querySegmentSpec(Filtration.eternity()))
+                  .granularity(Granularities.ALL)
+                  .aggregators(aggregators(new CountAggregatorFactory("a0")))
+                  .context(QUERY_CONTEXT_DEFAULT)
+                  .build()
+        ),
+        ImmutableList.of(
+            new Object[]{6L}
         )
     );
   }
