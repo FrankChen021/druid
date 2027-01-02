@@ -357,15 +357,18 @@ public class VariantColumnAndIndexSupplier implements Supplier<NestedCommonForma
       for (int i = 0; i < arrayToMatch.length; i++) {
         if (arrayToMatch[i] == null) {
           ids[i] = 0;
-        } else if (logicalType.getElementType().is(ValueType.STRING)) {
-          ids[i] = elements.indexOf(StringUtils.toUtf8ByteBuffer((String) arrayToMatch[i]));
         } else {
-          ids[i] = elements.indexOf(arrayToMatch[i]) + elementOffset;
-        }
-        if (ids[i] < 0) {
-          if (value == null) {
+          final int globalId;
+          if (logicalType.getElementType().is(ValueType.STRING)) {
+            globalId = elements.indexOf(StringUtils.toUtf8ByteBuffer((String) arrayToMatch[i]));
+          } else {
+            globalId = elements.indexOf(arrayToMatch[i]);
+          }
+          if (globalId < 0) {
+            // no array of this column has the element
             return new AllFalseBitmapColumnIndex(bitmapFactory, nullValueBitmap);
           }
+          ids[i] = globalId + elementOffset;
         }
       }
 
@@ -470,11 +473,15 @@ public class VariantColumnAndIndexSupplier implements Supplier<NestedCommonForma
         {
           if (castForComparison.value() == null) {
             return 0;
-          } else if (castForComparison.type().is(ExprType.STRING)) {
-            return elements.indexOf(StringUtils.toUtf8ByteBuffer(castForComparison.asString()));
-          } else {
-            return elements.indexOf(castForComparison.value()) + elementOffset;
           }
+
+          final int globalId;
+          if (castForComparison.type().is(ExprType.STRING)) {
+            globalId = elements.indexOf(StringUtils.toUtf8ByteBuffer(castForComparison.asString()));
+          } else {
+            globalId = elements.indexOf(castForComparison.value());
+          }
+          return globalId < 0 ? -1 : globalId + elementOffset;
         }
       };
     }

@@ -34,6 +34,7 @@ import org.apache.druid.query.TableDataSource;
 import org.apache.druid.query.filter.DimFilter;
 import org.apache.druid.segment.VirtualColumns;
 import org.apache.druid.segment.column.RowSignature;
+import org.apache.druid.sql.calcite.filtration.Filtration;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.querygen.DruidQueryGenerator.DruidNodeStack;
 import org.apache.druid.sql.calcite.planner.querygen.SourceDescProducer;
@@ -101,10 +102,10 @@ public class ReadStage extends AbstractFrameProcessorStage
         Set.of()
     );
 
-    DimFilter dimFilter = DruidQuery.getDimFilter(
-        plannerContext,
-        signature, virtualColumnRegistry, filter
-    );
+    final DimFilter dimFilter =
+        Filtration.create(DruidQuery.getDimFilter(plannerContext, signature, virtualColumnRegistry, filter))
+                  .optimizeFilterOnly(virtualColumnRegistry.getFullRowSignature())
+                  .getDimFilter();
 
     return new FilterStage(
         this,

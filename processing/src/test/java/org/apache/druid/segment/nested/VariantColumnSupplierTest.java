@@ -24,6 +24,7 @@ import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.ListeningExecutorService;
 import com.google.common.util.concurrent.MoreExecutors;
+import org.apache.druid.collections.bitmap.ImmutableBitmap;
 import org.apache.druid.guice.BuiltInTypesModule;
 import org.apache.druid.java.util.common.concurrent.Execs;
 import org.apache.druid.java.util.common.io.Closer;
@@ -46,6 +47,7 @@ import org.apache.druid.segment.data.BitmapSerdeFactory;
 import org.apache.druid.segment.data.FrontCodedIndexed;
 import org.apache.druid.segment.data.RoaringBitmapSerdeFactory;
 import org.apache.druid.segment.file.SegmentFileChannel;
+import org.apache.druid.segment.index.BitmapColumnIndex;
 import org.apache.druid.segment.index.semantic.ArrayElementIndexes;
 import org.apache.druid.segment.index.semantic.DruidPredicateIndexes;
 import org.apache.druid.segment.index.semantic.NullValueIndex;
@@ -60,6 +62,7 @@ import org.apache.druid.testing.InitializedNullHandlingTest;
 import org.apache.druid.testing.TemporaryFolderExtension;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -324,6 +327,50 @@ public class VariantColumnSupplierTest extends InitializedNullHandlingTest
     );
     try (VariantColumn<?> column = (VariantColumn<?>) supplier.get()) {
       smokeTest(supplier, column, data, expectedTypes);
+    }
+  }
+
+  /**
+   * An element that no array has must not match the arrays with nulls.
+   */
+  @Test
+  public void testArrayIndexesWithMissingElement()
+  {
+    final ColumnType arrayType = expectedTypes.getSingleType();
+    Assumptions.assumeTrue(arrayType != null && arrayType.isArray());
+
+    final VariantColumnAndIndexSupplier supplier = VariantColumnAndIndexSupplier.read(
+        expectedLogicalType,
+        ByteOrder.nativeOrder(),
+        bitmapSerdeFactory,
+        baseBuffer,
+        fileMapper,
+        null
+    );
+    final ValueIndexes valueIndexes = supplier.as(ValueIndexes.class);
+    final ArrayElementIndexes elementIndexes = supplier.as(ArrayElementIndexes.class);
+    final ColumnType elementType = (ColumnType) arrayType.getElementType();
+
+    // one is smaller than all elements, the other one is greater
+    final List<?> missingElements = switch (elementType.getType()) {
+      case LONG -> List.of(0L, 100L);
+      case DOUBLE -> List.of(0.5, 100.5);
+      default -> List.of("A", "z");
+    };
+    for (Object missing : missingElements) {
+      final List<BitmapColumnIndex> indexes = List.of(
+          valueIndexes.forValue(new Object[]{missing}, arrayType),
+          valueIndexes.forValue(new Object[]{null, missing}, arrayType),
+          elementIndexes.containsValue(missing, elementType)
+      );
+      for (BitmapColumnIndex index : indexes) {
+        Assertions.assertTrue(index.computeBitmapResult(resultFactory, false).isEmpty());
+
+        // the result is only unknown for the row without an array
+        final ImmutableBitmap unknown = index.computeBitmapResult(resultFactory, true);
+        Assertions.assertEquals(1, unknown.size());
+        Assertions.assertTrue(unknown.get(2));
+      }
     }
   }
 

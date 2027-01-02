@@ -46,7 +46,6 @@ import org.apache.druid.segment.SegmentMapFunction;
 import org.apache.druid.segment.VirtualColumns;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.segment.loading.AcquireMode;
-import org.apache.druid.sql.calcite.filtration.Filtration;
 
 @JsonTypeName("scan")
 public class ScanQueryStageProcessor extends BaseLeafStageProcessor
@@ -73,13 +72,10 @@ public class ScanQueryStageProcessor extends BaseLeafStageProcessor
       RowSignature signature,
       DimFilter dimFilter)
   {
-    Filtration filtration = Filtration.create(dimFilter).optimizeFilterOnly(signature);
-    DimFilter newFilter = filtration.getDimFilter();
-
     ScanQuery scanQuery = Druids.newScanQueryBuilder()
         .dataSource(new InputNumberDataSource(0))
         .intervals(QuerySegmentSpec.ETERNITY)
-        .filters(newFilter)
+        .filters(dimFilter)
         .virtualColumns(virtualColumns)
         .columns(signature.getColumnNames())
         .columnTypes(signature.getColumnTypes())

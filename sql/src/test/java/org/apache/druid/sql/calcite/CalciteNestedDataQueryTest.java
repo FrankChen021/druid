@@ -733,6 +733,181 @@ public abstract class CalciteNestedDataQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testGroupByWithFilterOnNestedColumn()
+  {
+    testQuery(
+        """
+            SELECT string, SUM("long")
+            FROM druid.nested
+            WHERE nester = PARSE_JSON('"hello"')
+            GROUP BY string""",
+        ImmutableList.of(
+            GroupByQuery.builder()
+                        .setDataSource(DATA_SOURCE)
+                        .setInterval(querySegmentSpec(Filtration.eternity()))
+                        .setGranularity(Granularities.ALL)
+                        .setDimFilter(equality("nester", "hello", ColumnType.NESTED_DATA))
+                        .setDimensions(dimensions(new DefaultDimensionSpec("string", "d0")))
+                        .setAggregatorSpecs(aggregators(new LongSumAggregatorFactory("a0", "long")))
+                        .setContext(QUERY_CONTEXT_DEFAULT)
+                        .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"bbb", 4L}
+        )
+    );
+  }
+
+  @Test
+  public void testGroupByWithInFilterOnFieldWithArrays()
+  {
+    // obj.c is an array in some rows
+    testQuery(
+        """
+            SELECT str, COUNT(*)
+            FROM druid.all_auto
+            WHERE JSON_VALUE(obj, '$.c') IN ('hello', '12.3')
+            GROUP BY str""",
+        ImmutableList.of(
+            GroupByQuery.builder()
+                        .setDataSource(DATA_SOURCE_ALL)
+                        .setInterval(querySegmentSpec(Filtration.eternity()))
+                        .setGranularity(Granularities.ALL)
+                        .setVirtualColumns(new NestedFieldVirtualColumn("obj", "$.c", "v0", ColumnType.STRING))
+                        .setDimFilter(in("v0", ImmutableList.of("12.3", "hello")))
+                        .setDimensions(dimensions(new DefaultDimensionSpec("str", "d0")))
+                        .setAggregatorSpecs(aggregators(new CountAggregatorFactory("a0")))
+                        .setContext(QUERY_CONTEXT_DEFAULT)
+                        .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"c", 1L},
+            new Object[]{"d", 1L}
+        )
+    );
+  }
+
+  @Test
+  public void testGroupByWithNotInFilterOnFieldWithArrays()
+  {
+    // obj.c is [100] in row a, read as 100, and ["a", "123"] in the row with the empty string, read as NULL
+    testQuery(
+        """
+            SELECT str, COUNT(*)
+            FROM druid.all_auto
+            WHERE JSON_VALUE(obj, '$.c') NOT IN ('hello', '12.3')
+            GROUP BY str""",
+        ImmutableList.of(
+            GroupByQuery.builder()
+                        .setDataSource(DATA_SOURCE_ALL)
+                        .setInterval(querySegmentSpec(Filtration.eternity()))
+                        .setGranularity(Granularities.ALL)
+                        .setVirtualColumns(new NestedFieldVirtualColumn("obj", "$.c", "v0", ColumnType.STRING))
+                        .setDimFilter(not(in("v0", ImmutableList.of("12.3", "hello"))))
+                        .setDimensions(dimensions(new DefaultDimensionSpec("str", "d0")))
+                        .setAggregatorSpecs(aggregators(new CountAggregatorFactory("a0")))
+                        .setContext(QUERY_CONTEXT_DEFAULT)
+                        .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"a", 1L}
+        )
+    );
+  }
+
+  @Test
+  public void testGroupByWithFilterOnFieldWithLongsAndDoubles()
+  {
+    // complexObj.x is 11 in the row that matches, and 4.4 in another one
+    testQuery(
+        """
+            SELECT str, COUNT(*)
+            FROM druid.all_auto
+            WHERE JSON_VALUE(complexObj, '$.x' RETURNING DOUBLE) = 11
+            GROUP BY str""",
+        ImmutableList.of(
+            GroupByQuery.builder()
+                        .setDataSource(DATA_SOURCE_ALL)
+                        .setInterval(querySegmentSpec(Filtration.eternity()))
+                        .setGranularity(Granularities.ALL)
+                        .setVirtualColumns(new NestedFieldVirtualColumn("complexObj", "$.x", "v0", ColumnType.DOUBLE))
+                        .setDimFilter(equality("v0", 11.0, ColumnType.DOUBLE))
+                        .setDimensions(dimensions(new DefaultDimensionSpec("str", "d0")))
+                        .setAggregatorSpecs(aggregators(new CountAggregatorFactory("a0")))
+                        .setContext(QUERY_CONTEXT_DEFAULT)
+                        .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"c", 1L}
+        )
+    );
+  }
+
+  @Test
+  public void testGroupByWithFilterOnArrayWithMissingElement()
+  {
+    // no array of the column has the 0, and it must not match the NULL of [null, 2, 9]
+    testQuery(
+        """
+            SELECT str, COUNT(*)
+            FROM druid.all_auto
+            WHERE arrayLongNulls IN (ARRAY[1], ARRAY[0, 2, 9])
+            GROUP BY str""",
+        ImmutableList.of(
+            GroupByQuery.builder()
+                        .setDataSource(DATA_SOURCE_ALL)
+                        .setInterval(querySegmentSpec(Filtration.eternity()))
+                        .setGranularity(Granularities.ALL)
+                        .setDimFilter(
+                            or(
+                                equality("arrayLongNulls", new Object[]{1L}, ColumnType.LONG_ARRAY),
+                                equality("arrayLongNulls", new Object[]{0L, 2L, 9L}, ColumnType.LONG_ARRAY)
+                            )
+                        )
+                        .setDimensions(dimensions(new DefaultDimensionSpec("str", "d0")))
+                        .setAggregatorSpecs(aggregators(new CountAggregatorFactory("a0")))
+                        .setContext(QUERY_CONTEXT_DEFAULT)
+                        .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"b", 1L}
+        )
+    );
+  }
+
+  @Test
+  public void testGroupByWithArrayOverlapFilterWithMissingElement()
+  {
+    // no array of the column has the 0, and it must not match the NULL of [1, null, 3]
+    testQuery(
+        """
+            SELECT str, COUNT(*)
+            FROM druid.all_auto
+            WHERE ARRAY_OVERLAP(arrayLongNulls, ARRAY[0, 9])
+            GROUP BY str""",
+        ImmutableList.of(
+            GroupByQuery.builder()
+                        .setDataSource(DATA_SOURCE_ALL)
+                        .setInterval(querySegmentSpec(Filtration.eternity()))
+                        .setGranularity(Granularities.ALL)
+                        .setDimFilter(
+                            or(
+                                new ArrayContainsElementFilter("arrayLongNulls", ColumnType.LONG, 0L, null),
+                                new ArrayContainsElementFilter("arrayLongNulls", ColumnType.LONG, 9L, null)
+                            )
+                        )
+                        .setDimensions(dimensions(new DefaultDimensionSpec("str", "d0")))
+                        .setAggregatorSpecs(aggregators(new CountAggregatorFactory("a0")))
+                        .setContext(QUERY_CONTEXT_DEFAULT)
+                        .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"d", 1L}
+        )
+    );
+  }
+
+  @Test
   public void testGroupByRootPath()
   {
     testQuery(
