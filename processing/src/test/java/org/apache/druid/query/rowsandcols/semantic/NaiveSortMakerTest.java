@@ -186,4 +186,44 @@ public class NaiveSortMakerTest extends SemanticTestBase
     final RowsAndColumns stringSortedDesc = stringSorterDesc.complete();
     descendingHelper.validate(stringSortedDesc);
   }
+
+  /**
+   * The strings must have the order of {@link String#compareTo}, even if they are stored as UTF-8 bytes.
+   */
+  @Test
+  public void testSortNonAsciiStrings()
+  {
+    final RowsAndColumns rac = make(MapOfColumnsRowsAndColumns.of(
+        "ints", new IntArrayColumn(new int[]{6, 3, 1, 5, 0, 4, 2}),
+        "strs", new ObjectArrayColumn(
+            new Object[]{"\uFF41", "друид", "", "\uD83D\uDE00", null, "דרואיד", "druid"},
+            ColumnType.STRING
+        )
+    ));
+
+    NaiveSortMaker maker = rac.as(NaiveSortMaker.class);
+    if (maker == null) {
+      maker = new DefaultNaiveSortMaker(rac);
+    }
+
+    new RowsAndColumnsHelper()
+        .expectColumn("ints", new int[]{0, 1, 2, 3, 4, 5, 6})
+        .expectColumn(
+            "strs",
+            new Object[]{null, "", "druid", "друид", "דרואיד", "\uD83D\uDE00", "\uFF41"},
+            ColumnType.STRING
+        )
+        .allColumnsRegistered()
+        .validate(maker.make(ColumnWithDirection.ascending("strs")).complete());
+
+    new RowsAndColumnsHelper()
+        .expectColumn("ints", new int[]{6, 5, 4, 3, 2, 1, 0})
+        .expectColumn(
+            "strs",
+            new Object[]{"\uFF41", "\uD83D\uDE00", "דרואיד", "друид", "druid", "", null},
+            ColumnType.STRING
+        )
+        .allColumnsRegistered()
+        .validate(maker.make(ColumnWithDirection.descending("strs")).complete());
+  }
 }

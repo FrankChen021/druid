@@ -16862,6 +16862,31 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testOrderSubqueryByNonAsciiStrings()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1
+                FROM (
+                  SELECT dim1
+                  FROM foo2
+                  ORDER BY __time
+                  LIMIT 3
+                )
+                ORDER BY dim1"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"druid"},
+                new Object[]{"друид"},
+                new Object[]{"דרואיד"}
+            )
+        )
+        .run();
+  }
+
+  @Test
   public void testOrderByAlongWithInternalScanQueryNoDistinct()
   {
     testQuery(

@@ -1,0 +1,13 @@
+type: "operatorValidation"
+
+sql: |
+  SELECT
+    dim1,
+    RANK() OVER (ORDER BY dim1),
+    LAG(dim1) OVER (ORDER BY dim1)
+  FROM foo2
+
+expectedResults:
+  - ["druid",1,null]
+  - ["друид",2,"druid"]
+  - ["דרואיד",3,"друид"]

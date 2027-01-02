@@ -27,6 +27,7 @@ import org.apache.druid.error.NotYetImplemented;
 import org.apache.druid.frame.Frame;
 import org.apache.druid.frame.read.FrameReaderUtils;
 import org.apache.druid.frame.write.RowBasedFrameWriter;
+import org.apache.druid.java.util.common.ByteBufferUtils;
 import org.apache.druid.java.util.common.ISE;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.query.extraction.ExtractionFn;
@@ -373,22 +374,10 @@ public class StringFieldReader implements FieldReader
         @Override
         public int compareRows(int lhsRowNum, int rhsRowNum)
         {
-          ByteBuffer lhs = getUTF8BytesAtPosition(coach.computeFieldPosition(lhsRowNum));
-          ByteBuffer rhs = getUTF8BytesAtPosition(coach.computeFieldPosition(rhsRowNum));
-
-          if (lhs == null) {
-            if (rhs == null) {
-              return 0;
-            } else {
-              return -1;
-            }
-          } else {
-            if (rhs == null) {
-              return 1;
-            } else {
-              return lhs.compareTo(rhs);
-            }
-          }
+          return ByteBufferUtils.compareUtf8ByteBuffers(
+              getUTF8BytesAtPosition(coach.computeFieldPosition(lhsRowNum)),
+              getUTF8BytesAtPosition(coach.computeFieldPosition(rhsRowNum))
+          );
         }
 
         @Override
