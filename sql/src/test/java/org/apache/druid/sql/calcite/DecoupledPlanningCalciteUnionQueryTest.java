@@ -20,7 +20,14 @@
 package org.apache.druid.sql.calcite;
 
 import com.google.common.collect.ImmutableList;
+import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.TableDataSource;
+import org.apache.druid.query.UnionDataSource;
+import org.apache.druid.query.context.QueryContextParameters;
+import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
+import org.apache.druid.sql.calcite.filtration.Filtration;
+import org.apache.druid.sql.calcite.util.CalciteTests;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
@@ -53,6 +60,362 @@ public class DecoupledPlanningCalciteUnionQueryTest extends CalciteUnionQueryTes
             + ")"
         )
         .expectedResults(ImmutableList.of(new Object[]{8L}))
+        .run();
+  }
+
+  /**
+   * The data servers can read both tables and apply the limit, so the tables must not become subqueries.
+   */
+  @Test
+  public void testUnionAllTablesLimit()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1
+                FROM foo
+                UNION ALL
+                SELECT dim1
+                FROM numfoo
+                LIMIT 8"""
+        )
+        .expectedQueries(
+            ImmutableList.of(
+                newScanQueryBuilder()
+                    .dataSource(
+                        new UnionDataSource(
+                            ImmutableList.of(
+                                new TableDataSource(CalciteTests.DATASOURCE1),
+                                new TableDataSource(CalciteTests.DATASOURCE3)
+                            )
+                        )
+                    )
+                    .intervals(querySegmentSpec(Filtration.eternity()))
+                    .columns("dim1")
+                    .columnTypes(ColumnType.STRING)
+                    .limit(8)
+                    .context(QUERY_CONTEXT_DEFAULT)
+                    .build()
+            )
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{""},
+                new Object[]{"10.1"},
+                new Object[]{"2"},
+                new Object[]{"1"},
+                new Object[]{"def"},
+                new Object[]{"abc"},
+                new Object[]{""},
+                new Object[]{"10.1"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * A lookup can't be an arm of a {@link UnionDataSource}, so the Broker reads both inputs as subqueries.
+   * The limit must also apply to them.
+   */
+  @Test
+  public void testUnionAllTableAndLookupLimit()
+  {
+    skipVectorize();
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 4))
+        .sql(
+            """
+                SELECT dim1
+                FROM foo
+                UNION ALL
+                SELECT k
+                FROM lookup.lookyloo
+                LIMIT 2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{""},
+                new Object[]{"10.1"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The outer union can't read the tables of the inner one directly, because of the expression.
+   * So the Broker reads both inputs of the outer union as subqueries, and the limit must apply to them.
+   */
+  @Test
+  public void testUnionAllExpressionOverUnionAllLimit()
+  {
+    skipVectorize();
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 4))
+        .sql(
+            """
+                SELECT UPPER(dim1)
+                FROM (
+                  SELECT dim1
+                  FROM foo
+                  UNION ALL
+                  SELECT dim1
+                  FROM numfoo
+                )
+                UNION ALL
+                SELECT dim2
+                FROM foo
+                LIMIT 2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{""},
+                new Object[]{"10.1"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The data servers join tables with lookups themselves, and they can't sort the rows by {@code k}.
+   * So the sort must not be pushed into the first input.
+   */
+  @Test
+  public void testUnionAllJoinsWithLookupsSortedByOtherColumn()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT l1.k, l2.v
+                FROM foo
+                RIGHT JOIN lookup.lookyloo l1 ON foo.dim1 = l1.k
+                LEFT JOIN lookup.lookyloo l2 ON l1.k = l2.k
+                UNION ALL
+                SELECT
+                  dim1,
+                  MAX(dim2)
+                FROM numfoo
+                GROUP BY dim1
+                ORDER BY k DESC, v DESC
+                LIMIT 3"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"nosuchkey", "mysteryvalue"},
+                new Object[]{"def", "abc"},
+                new Object[]{"abc", "xabc"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * Rows without a match in {@code foo} have no {@code m1}, and the Broker can't sort the rows of such a join.
+   * So the sort must not be pushed into the first input.
+   */
+  @Test
+  public void testUnionAllRightJoinSortedByOtherColumn()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT foo.m1, sub.v
+                FROM foo
+                RIGHT JOIN (
+                  SELECT *
+                  FROM lookup.lookyloo
+                  WHERE k <> 'a'
+                ) sub ON foo.dim1 = sub.k
+                UNION ALL
+                SELECT
+                  m1,
+                  MAX(dim1)
+                FROM numfoo
+                GROUP BY m1
+                ORDER BY v DESC
+                LIMIT 3"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{6.0f, "xabc"},
+                new Object[]{null, "x6"},
+                new Object[]{null, "mysteryvalue"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The Broker could sort the rows of the join itself, because it joins a subquery.
+   * But with a sort, the second input would be a TopN query.
+   * This returns a timestamp as its first column, and the union would take it for {@code dim1}.
+   */
+  @Test
+  public void testUnionAllJoinWithSubqueryAndGroupBySortedByOtherColumn()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT sub.dim1, foo.m1
+                FROM foo
+                LEFT JOIN (
+                  SELECT dim1
+                  FROM numfoo
+                  WHERE m1 > 5
+                ) sub ON foo.dim1 = sub.dim1
+                UNION ALL
+                SELECT
+                  dim1,
+                  MAX(m1)
+                FROM numfoo
+                GROUP BY dim1
+                ORDER BY m1 DESC
+                LIMIT 3"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"abc", 6.0f},
+                new Object[]{"abc", 6.0f},
+                new Object[]{null, 5.0f}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The data servers can't sort the rows of both tables by {@code m1}. But because of the filters, each table has only one value there.
+   */
+  @Test
+  public void testUnionAllTablesSortedByFilteredColumn()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  dim1,
+                  m1
+                FROM foo
+                WHERE m1 = 5
+                UNION ALL
+                SELECT
+                  dim1,
+                  m1
+                FROM numfoo
+                WHERE m1 = 6
+                ORDER BY m1 DESC
+                LIMIT 2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"abc", 6.0f},
+                new Object[]{"def", 5.0f}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The data servers can't sort the rows of both tables by {@code source}. But each table has only one value there,
+   * so they only have to apply the limit to each table, and the Broker sorts the rows that are left.
+   */
+  @Test
+  public void testUnionAllTablesSortedByConstantsOfInputs()
+  {
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_ROWS, 6))
+        .sql(
+            """
+                SELECT
+                  'a' AS source,
+                  dim1
+                FROM foo
+                UNION ALL
+                SELECT
+                  'b' AS source,
+                  dim2
+                FROM numfoo
+                ORDER BY source
+                LIMIT 3"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"a", ""},
+                new Object[]{"a", "10.1"},
+                new Object[]{"a", "2"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The sort is pushed into both inputs. Each of them has only one value in the column {@code source},
+   * so another rule removes this column from the pushed sort.
+   */
+  @Test
+  public void testUnionAllSortedByConstantsOfInputs()
+  {
+    // The GROUP BY over the sorted rows cannot vectorize.
+    cannotVectorize();
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.USE_APPROXIMATE_COUNT_DISTINCT, false))
+        .sql(
+            """
+                SELECT COUNT(DISTINCT dim1)
+                FROM (
+                  SELECT *
+                  FROM (
+                    SELECT
+                      dim1,
+                      1 AS source
+                    FROM foo
+                    GROUP BY dim1
+                    UNION ALL
+                    SELECT
+                      dim1,
+                      2 AS source
+                    FROM numfoo
+                    GROUP BY dim1
+                  )
+                  ORDER BY dim1, source
+                  LIMIT 5
+                )"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{3L}))
+        .run();
+  }
+
+  /**
+   * In the first input, both sort keys are the same column, so another rule removes one of them from the pushed sort.
+   */
+  @Test
+  public void testUnionAllSortedByRepeatedColumnOfInput()
+  {
+    // The GROUP BY over the sorted rows cannot vectorize.
+    cannotVectorize();
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.USE_APPROXIMATE_COUNT_DISTINCT, false))
+        .sql(
+            """
+                SELECT COUNT(DISTINCT x)
+                FROM (
+                  SELECT *
+                  FROM (
+                    SELECT
+                      dim1 AS x,
+                      dim1 AS y
+                    FROM foo
+                    GROUP BY dim1
+                    UNION ALL
+                    SELECT
+                      dim1,
+                      dim2
+                    FROM foo
+                    GROUP BY dim1, dim2
+                  )
+                  ORDER BY x, y
+                  LIMIT 5
+                )"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{3L}))
         .run();
   }
 }

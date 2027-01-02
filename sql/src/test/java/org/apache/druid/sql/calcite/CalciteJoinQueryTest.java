@@ -6985,4 +6985,112 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
         )
         .run();
   }
+
+  /**
+   * The data servers must read the left table and apply the limit, because the Broker can't sort a subquery by time.
+   */
+  @Test
+  public void testLeftJoinOrderByTimeLimit()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT foo.__time, foo.dim1, lookyloo.v
+                FROM foo
+                LEFT JOIN lookup.lookyloo ON foo.dim2 = lookyloo.k
+                ORDER BY foo.__time DESC
+                LIMIT 3"""
+        )
+        .expectedQueries(
+            ImmutableList.of(
+                newScanQueryBuilder()
+                    .dataSource(
+                        join(
+                            new TableDataSource(CalciteTests.DATASOURCE1),
+                            new LookupDataSource("lookyloo"),
+                            "j0.",
+                            equalsCondition(
+                                DruidExpression.ofColumn(ColumnType.STRING, "dim2"),
+                                DruidExpression.ofColumn(ColumnType.STRING, "j0.k")
+                            ),
+                            JoinType.LEFT
+                        )
+                    )
+                    .intervals(querySegmentSpec(Filtration.eternity()))
+                    .columns("__time", "dim1", "j0.v")
+                    .columnTypes(ColumnType.LONG, ColumnType.STRING, ColumnType.STRING)
+                    .order(Order.DESCENDING)
+                    .limit(3)
+                    .context(QUERY_CONTEXT_DEFAULT)
+                    .build()
+            )
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{timestamp("2001-01-03"), "abc", null},
+                new Object[]{timestamp("2001-01-02"), "def", "xabc"},
+                new Object[]{timestamp("2001-01-01"), "1", "xa"}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The native engine can sort the result of this join by m1, but not the left table.
+   */
+  @Test
+  public void testLeftJoinSubqueryOrderByLeftColumnLimit()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT foo.dim2, foo.m1, sub.cnt
+                FROM foo
+                LEFT JOIN (SELECT dim1, COUNT(*) AS cnt FROM numfoo GROUP BY dim1) sub ON foo.dim1 = sub.dim1
+                ORDER BY foo.m1 DESC
+                LIMIT 2"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, 6.0f, 1L},
+                new Object[]{"abc", 5.0f, 1L}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * The decoupled planner also sorts the subquery, and there both sort keys are the same column.
+   * It must notice that it has done so already, although one of the two keys is gone.
+   */
+  @Test
+  public void testLeftJoinOrderByRepeatedColumnLimit()
+  {
+    // The GROUP BY over the sorted rows cannot vectorize.
+    cannotVectorize();
+    testBuilder()
+        .queryContext(QueryContext.ofMap(QueryContextParameters.USE_APPROXIMATE_COUNT_DISTINCT, false))
+        .sql(
+            """
+                SELECT COUNT(DISTINCT x)
+                FROM (
+                  SELECT
+                    sub.x,
+                    sub.y,
+                    lookyloo.v
+                  FROM (
+                    SELECT
+                      dim1 AS x,
+                      dim1 AS y
+                    FROM foo
+                    GROUP BY dim1
+                  ) sub
+                  LEFT JOIN lookup.lookyloo ON sub.x = lookyloo.k
+                  ORDER BY sub.x, sub.y
+                  LIMIT 4
+                )"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{4L}))
+        .run();
+  }
 }

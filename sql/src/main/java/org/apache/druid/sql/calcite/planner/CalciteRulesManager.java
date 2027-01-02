@@ -81,12 +81,14 @@ import org.apache.druid.sql.calcite.rule.SortCollapseRule;
 import org.apache.druid.sql.calcite.rule.logical.DruidAggregateRemoveRedundancyRule;
 import org.apache.druid.sql.calcite.rule.logical.DruidJoinRule;
 import org.apache.druid.sql.calcite.rule.logical.DruidLogicalRules;
+import org.apache.druid.sql.calcite.rule.logical.DruidSortTransposeRules;
 import org.apache.druid.sql.calcite.rule.logical.LogicalUnnestRule;
 import org.apache.druid.sql.calcite.rule.logical.UnnestInputCleanupRule;
 import org.apache.druid.sql.calcite.run.EngineFeature;
 import org.apache.druid.sql.hook.DruidHook;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 
@@ -285,7 +287,10 @@ public class CalciteRulesManager
     final HepProgramBuilder builder = HepProgram.builder();
     builder.addMatchOrder(HepMatchOrder.BOTTOM_UP);
     builder.addMatchLimit(CalciteRulesManager.HEP_DEFAULT_MATCH_LIMIT);
-    builder.addRuleCollection(baseRuleSet(plannerContext, false));
+    final List<RelOptRule> baseRules = new ArrayList<>(baseRuleSet(plannerContext, false));
+    Collections.replaceAll(baseRules, CoreRules.SORT_UNION_TRANSPOSE, new DruidSortTransposeRules.SortUnion(plannerContext));
+    Collections.replaceAll(baseRules, CoreRules.SORT_JOIN_TRANSPOSE, new DruidSortTransposeRules.SortJoin(plannerContext));
+    builder.addRuleCollection(baseRules);
     builder.addRuleInstance(CoreRules.UNION_MERGE);
     builder.addRuleInstance(FilterCorrelateRule.Config.DEFAULT.toRule());
     builder.addRuleInstance(filterProjectTransposeRule(plannerContext));
