@@ -75,8 +75,8 @@ Configure authentication using the following properties:
 
 | Property | Description | Default |
 |---|---|---|
-| `druid.azure.sharedAccessStorageToken` | The SAS (Shared Storage Access) token. |  |
-| `druid.azure.key` | The Shared Key. |  |
+| `druid.azure.sharedAccessStorageToken` | The SAS (Shared Storage Access) token, as a [Password Provider](../../operations/password-provider.md) or String. |  |
+| `druid.azure.key` | The Shared Key, as a [Password Provider](../../operations/password-provider.md) or String. |  |
 | `druid.azure.useAzureCredentialsChain` | If `true`, use `DefaultAzureCredential` for authentication. | `false` |
 | `druid.azure.managedIdentityClientId` | To use managed identity authentication in the `DefaultAzureCredential`, set `useAzureCredentialsChain` to `true` and provide the client ID here. |  |
 

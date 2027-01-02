@@ -30,6 +30,40 @@ public class AzureAccountConfigTest
 {
   private static final ObjectMapper MAPPER = new DefaultObjectMapper();
 
+  /**
+   * The key and the shared access token can be read as plain strings or as password providers.
+   */
+  @Test
+  public void test_secretsAreReadAsStringsOrProviders() throws JsonProcessingException
+  {
+    final AzureAccountConfig plain = MAPPER.readValue(
+        """
+        {"key": "k1", "sharedAccessStorageToken": "t1"}
+        """,
+        AzureAccountConfig.class
+    );
+    assertEquals("k1", plain.getKey());
+    assertEquals("t1", plain.getSharedAccessStorageToken());
+
+    final AzureAccountConfig providers = MAPPER.readValue(
+        """
+        {
+          "key": {"type": "default", "password": "k2"},
+          "sharedAccessStorageToken": {"type": "default", "password": "t2"}
+        }
+        """,
+        AzureAccountConfig.class
+    );
+    assertEquals("k2", providers.getKey());
+    assertEquals("t2", providers.getSharedAccessStorageToken());
+
+    final AzureAccountConfig set = new AzureAccountConfig();
+    set.setKey("k3");
+    set.setSharedAccessStorageToken("t3");
+    assertEquals("k3", set.getKey());
+    assertEquals("t3", set.getSharedAccessStorageToken());
+  }
+
   @Test
   public void test_getBlobStorageEndpoint_endpointSuffixNullAndStorageAccountEndpointSuffixNull_expectedDefault()
       throws JsonProcessingException

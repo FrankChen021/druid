@@ -20,6 +20,7 @@
 package org.apache.druid.common.aws;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import org.apache.druid.metadata.PasswordProvider;
 
 public class AWSProxyConfig
 {
@@ -33,7 +34,7 @@ public class AWSProxyConfig
   private String username;
 
   @JsonProperty
-  private String password;
+  private PasswordProvider password;
 
   public String getHost()
   {
@@ -52,7 +53,7 @@ public class AWSProxyConfig
 
   public String getPassword()
   {
-    return password;
+    return password == null ? null : password.getPassword();
   }
 
   @Override

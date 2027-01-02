@@ -21,6 +21,7 @@ package org.apache.druid.storage.cloudfiles;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.constraints.NotNull;
+import org.apache.druid.metadata.PasswordProvider;
 
 public class CloudFilesAccountConfig
 {
@@ -35,7 +36,7 @@ public class CloudFilesAccountConfig
 
   @JsonProperty
   @NotNull
-  private String apiKey;
+  private PasswordProvider apiKey;
 
   @JsonProperty
   @NotNull
@@ -53,7 +54,7 @@ public class CloudFilesAccountConfig
 
   public String getApiKey()
   {
-    return apiKey;
+    return apiKey == null ? null : apiKey.getPassword();
   }
 
   public boolean getUseServiceNet()

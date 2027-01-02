@@ -2747,3 +2747,7 @@ INT64
 druid-tsfile-extensions
 TsFile
 
+
+- ../docs/querying/sql-metadata-tables.md
+getters
+serializer
