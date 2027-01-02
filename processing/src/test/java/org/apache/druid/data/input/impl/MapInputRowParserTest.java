@@ -28,6 +28,9 @@ import org.apache.druid.java.util.common.parsers.ParseException;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.util.HashMap;
+import java.util.Set;
+
 public class MapInputRowParserTest
 {
 
@@ -120,6 +123,25 @@ public class MapInputRowParserTest
     Assertions.assertEquals(DateTimes.of("2020-01-01"), inputRow.getTimestamp());
     Assertions.assertEquals(ImmutableList.of("val1"), inputRow.getDimension("dim"));
     Assertions.assertEquals(10, inputRow.getMetric("met"));
+  }
+
+  @Test
+  public void testDoesNotAskForKeysWhenDimensionsAreFixed()
+  {
+    final InputRow inputRow = MapInputRowParser.parse(
+        timestampSpec,
+        dimensionsSpec,
+        new HashMap<>(ImmutableMap.of("time", "2020-01-01", "dim", "val1", "dim2", "val2"))
+        {
+          @Override
+          public Set<String> keySet()
+          {
+            throw new UnsupportedOperationException();
+          }
+        }
+    );
+    Assertions.assertEquals(ImmutableList.of("dim"), inputRow.getDimensions());
+    Assertions.assertEquals("val2", inputRow.getRaw("dim2"));
   }
 
   @Test
