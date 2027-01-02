@@ -5011,7 +5011,7 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
 
   @ValueSource(strings = {"disabled", "100000"})
   @ParameterizedTest(name = "maxSubqueryBytes = {0}")
-  public void testSortJoinWithAggregatedSubquery(String maxSubqueryBytes)
+  public void testSortJoinWithAggregatedSubquery(final String maxSubqueryBytes)
   {
     // The intermediate results of both aggregators have another type than the final ones.
     testBuilder()
@@ -5037,6 +5037,41 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
                 new Object[]{3.0f, "", 1L, 3.0f},
                 new Object[]{2.0f, null, null, null},
                 new Object[]{6.0f, null, null, null}
+            )
+        )
+        .run();
+  }
+
+  @ValueSource(strings = {"disabled", "100000"})
+  @ParameterizedTest(name = "maxSubqueryBytes = {0}")
+  public void testGroupByExpressionOnAggregatedSubquery(final String maxSubqueryBytes)
+  {
+    // Cannot vectorize JOIN operator.
+    cannotVectorize();
+
+    // If the type of "latest" is unknown, the quotients are cut to whole numbers.
+    testBuilder()
+        .queryContext(
+            QueryContext.builder()
+                        .putAll(QUERY_CONTEXT_DEFAULT)
+                        .put(QueryContextParameters.MAX_SUBQUERY_BYTES, maxSubqueryBytes)
+                        .toMap()
+        )
+        .sql(
+            """
+                SELECT a.latest / 3, COUNT(*)
+                FROM foo b
+                LEFT JOIN (SELECT dim2, LATEST(m2) AS latest FROM foo GROUP BY dim2) a
+                  ON a.dim2 = b.dim2
+                GROUP BY 1
+                ORDER BY 1"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, 2L},
+                new Object[]{1.0, 1L},
+                new Object[]{4.0 / 3, 2L},
+                new Object[]{5.0 / 3, 1L}
             )
         )
         .run();
