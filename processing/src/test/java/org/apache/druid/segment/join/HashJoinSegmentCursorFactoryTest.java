@@ -1550,6 +1550,50 @@ public class HashJoinSegmentCursorFactoryTest extends BaseHashJoinSegmentCursorF
   }
 
   @Test
+  public void test_makeCursor_factToCountryRightUsingVirtualColumn()
+  {
+    // The join condition needs the virtual column before the join. In rows without a match, it must be computed after it.
+    final List<JoinableClause> joinableClauses = ImmutableList.of(
+        new JoinableClause(
+            FACT_TO_COUNTRY_ON_ISO_CODE_PREFIX,
+            new IndexedTableJoinable(countriesTable),
+            JoinType.RIGHT,
+            JoinConditionAnalysis.forExpression(
+                StringUtils.format("\"%scountryIsoCode\" == virtual", FACT_TO_COUNTRY_ON_ISO_CODE_PREFIX),
+                FACT_TO_COUNTRY_ON_ISO_CODE_PREFIX,
+                ExprMacroTable.nil()
+            )
+        )
+    );
+    final VirtualColumns virtualColumns = VirtualColumns.create(
+        makeExpressionVirtualColumn("nvl(countryIsoCode, 'none')")
+    );
+    final Filter filter =
+        new InDimFilter(FACT_TO_COUNTRY_ON_ISO_CODE_PREFIX + "countryIsoCode", ImmutableSet.of("CL", "AX")).toFilter();
+
+    JoinTestHelper.verifyCursor(
+        new HashJoinSegmentCursorFactory(
+            factSegment.as(CursorFactory.class),
+            null,
+            joinableClauses,
+            makeDefaultConfigPreAnalysis(filter, joinableClauses, virtualColumns)
+        ).makeCursorHolder(
+            CursorBuildSpec.builder().setFilter(filter).setVirtualColumns(virtualColumns).build()
+        ),
+        ImmutableList.of(
+            "page",
+            "countryIsoCode",
+            "virtual",
+            FACT_TO_COUNTRY_ON_ISO_CODE_PREFIX + "countryName"
+        ),
+        ImmutableList.of(
+            new Object[]{"Golpe de Estado en Chile de 1973", "CL", "CL", "Chile"},
+            new Object[]{null, null, "none", "Atlantis"}
+        )
+    );
+  }
+
+  @Test
   public void test_makeCursor_factToCountryInnerUsingChainedPostJoinVirtualColumns()
   {
     // "v1" refers to the join table only through "v0", so it must be computed post-join along with "v0".

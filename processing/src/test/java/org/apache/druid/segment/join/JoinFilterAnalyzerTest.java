@@ -1283,7 +1283,12 @@ public class JoinFilterAnalyzerTest extends BaseHashJoinSegmentCursorFactoryTest
                 new InDimFilter("countryIsoCode", ImmutableSet.of("DE")).toFilter()
             )
         ),
-        new SelectorFilter(FACT_TO_COUNTRY_ON_ISO_CODE_PREFIX + "countryName", "Germany"),
+        new AndFilter(
+            ImmutableList.of(
+                new SelectorFilter("channel", "#de.wikipedia"),
+                new SelectorFilter(FACT_TO_COUNTRY_ON_ISO_CODE_PREFIX + "countryName", "Germany")
+            )
+        ),
         ImmutableSet.of()
     );
 
@@ -1336,12 +1341,76 @@ public class JoinFilterAnalyzerTest extends BaseHashJoinSegmentCursorFactoryTest
                 new InDimFilter("countryIsoCode", ImmutableSet.of("DE")).toFilter()
             )
         ),
-        new SelectorFilter(FACT_TO_COUNTRY_ON_ISO_CODE_PREFIX + "v", "Germany"),
+        new AndFilter(
+            ImmutableList.of(
+                new SelectorFilter("channel", "#de.wikipedia"),
+                new SelectorFilter(FACT_TO_COUNTRY_ON_ISO_CODE_PREFIX + "v", "Germany")
+            )
+        ),
         ImmutableSet.of()
     );
 
     JoinFilterSplit actualFilterSplit = split(joinFilterPreAnalysis);
     Assertions.assertEquals(expectedFilterSplit, actualFilterSplit);
+  }
+
+  @Test
+  public void test_filterPushDown_factToCountryRightWithFilterOnVirtualColumns()
+  {
+    // In rows without a match, "v0" is NULL like the columns of the base table, and "v1" is 'none'.
+    // The first two filters remove these rows, so they can also run before the join. The last one doesn't.
+    final Filter v0Filter = new SelectorFilter("v0", "virtual-column-#de.wikipedia");
+    final Filter v1Filter = new SelectorFilter("v1", "DE");
+    final Filter originalFilter = new AndFilter(
+        ImmutableList.of(v0Filter, v1Filter, new NotFilter(new SelectorFilter("v1", "US")))
+    );
+    final VirtualColumns virtualColumns = VirtualColumns.create(
+        new ExpressionVirtualColumn(
+            "v0",
+            "concat('virtual-column-', \"channel\")",
+            ColumnType.STRING,
+            TestExprMacroTable.INSTANCE
+        ),
+        new ExpressionVirtualColumn(
+            "v1",
+            "nvl(\"countryIsoCode\", 'none')",
+            ColumnType.STRING,
+            TestExprMacroTable.INSTANCE
+        )
+    );
+    final List<JoinableClause> joinableClauses = ImmutableList.of(factToCountryOnIsoCode(JoinType.RIGHT));
+    final JoinFilterPreAnalysis joinFilterPreAnalysis = makeDefaultConfigPreAnalysis(
+        originalFilter,
+        joinableClauses,
+        virtualColumns
+    );
+
+    JoinTestHelper.verifyCursor(
+        new HashJoinSegmentCursorFactory(
+            factSegment.as(CursorFactory.class),
+            null,
+            joinableClauses,
+            joinFilterPreAnalysis
+        ).makeCursorHolder(
+            CursorBuildSpec.builder().setFilter(originalFilter).setVirtualColumns(virtualColumns).build()
+        ),
+        ImmutableList.of(
+            "page",
+            "v0",
+            "v1",
+            FACT_TO_COUNTRY_ON_ISO_CODE_PREFIX + "countryName"
+        ),
+        ImmutableList.of(
+            new Object[]{"Diskussion:Sebastian Schulz", "virtual-column-#de.wikipedia", "DE", "Germany"}
+        )
+    );
+
+    final JoinFilterSplit expectedFilterSplit = new JoinFilterSplit(
+        new AndFilter(ImmutableList.of(v0Filter, v1Filter)),
+        originalFilter,
+        ImmutableSet.of()
+    );
+    Assertions.assertEquals(expectedFilterSplit, split(joinFilterPreAnalysis));
   }
 
   @Test
@@ -1756,7 +1825,12 @@ public class JoinFilterAnalyzerTest extends BaseHashJoinSegmentCursorFactoryTest
                 new InDimFilter("countryIsoCode", ImmutableSet.of("SV")).toFilter()
             )
         ),
-        new SelectorFilter(FACT_TO_COUNTRY_ON_ISO_CODE_PREFIX + "countryName", "El Salvador"),
+        new AndFilter(
+            ImmutableList.of(
+                new SelectorFilter("channel", "#es.wikipedia"),
+                new SelectorFilter(FACT_TO_COUNTRY_ON_ISO_CODE_PREFIX + "countryName", "El Salvador")
+            )
+        ),
         ImmutableSet.of()
     );
 
@@ -1809,7 +1883,12 @@ public class JoinFilterAnalyzerTest extends BaseHashJoinSegmentCursorFactoryTest
                 new InDimFilter("countryIsoCode", ImmutableSet.of("SV")).toFilter()
             )
         ),
-        new SelectorFilter(FACT_TO_COUNTRY_ON_ISO_CODE_PREFIX + "v", "El Salvador"),
+        new AndFilter(
+            ImmutableList.of(
+                new SelectorFilter("channel", "#es.wikipedia"),
+                new SelectorFilter(FACT_TO_COUNTRY_ON_ISO_CODE_PREFIX + "v", "El Salvador")
+            )
+        ),
         ImmutableSet.of()
     );
 

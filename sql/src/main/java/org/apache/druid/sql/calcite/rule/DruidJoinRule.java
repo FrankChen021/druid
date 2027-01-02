@@ -48,14 +48,19 @@ import org.apache.calcite.tools.RelBuilder;
 import org.apache.calcite.util.ImmutableBitSet;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.java.util.common.StringUtils;
+import org.apache.druid.math.expr.InputBindings;
 import org.apache.druid.query.JoinAlgorithm;
 import org.apache.druid.query.LookupDataSource;
+import org.apache.druid.segment.column.RowSignature;
+import org.apache.druid.sql.calcite.expression.DruidExpression;
+import org.apache.druid.sql.calcite.expression.Expressions;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.QueryUtils;
 import org.apache.druid.sql.calcite.rel.DruidJoinQueryRel;
 import org.apache.druid.sql.calcite.rel.DruidQueryRel;
 import org.apache.druid.sql.calcite.rel.DruidRel;
 import org.apache.druid.sql.calcite.rel.PartialDruidQuery;
+import org.apache.druid.sql.calcite.table.RowSignatures;
 import org.immutables.value.Value;
 
 import javax.annotation.Nullable;
@@ -138,9 +143,14 @@ public class DruidJoinRule extends RelRule<DruidJoinRule.Config>
     final boolean isLeftDirectAccessPossible = enableLeftScanDirect && (left instanceof DruidQueryRel);
 
     final JoinAlgorithm joinAlgorithm = QueryUtils.getJoinAlgorithm(join, plannerContext);
+    List<RexNode> leftHoist = null;
     if (!joinAlgorithm.requiresSubquery()
         && left.getPartialDruidQuery().stage() == PartialDruidQuery.Stage.SELECT_PROJECT
         && (isLeftDirectAccessPossible || left.getPartialDruidQuery().getWhereFilter() == null)) {
+      leftHoist = planLeftHoist(join, left.getPartialDruidQuery().getSelectProject(), rexBuilder);
+    }
+
+    if (leftHoist != null) {
       // Swap the left-side projection above the join, so the left side is a simple scan or mapping. This helps us
       // avoid subqueries.
       final RelNode leftScan = left.getPartialDruidQuery().getScan();
@@ -148,7 +158,7 @@ public class DruidJoinRule extends RelRule<DruidJoinRule.Config>
       leftFilter = left.getPartialDruidQuery().getWhereFilter();
 
       // Left-side projection expressions rewritten to be on top of the join.
-      newProjectExprs.addAll(leftProject.getProjects());
+      newProjectExprs.addAll(leftHoist);
       newLeft = left.withPartialQuery(PartialDruidQuery.create(leftScan));
       conditionAnalysis = conditionAnalysis.pushThroughLeftProject(leftProject);
     } else {
@@ -580,6 +590,76 @@ public class DruidJoinRule extends RelRule<DruidJoinRule.Config>
   }
 
   /**
+   * Plan for hoisting a left-side {@link Project} above {@link Join}.
+   *
+   * <p>RIGHT and FULL joins return rows without a match on the left side. All fields of the left side must be NULL there,
+   * but constants and expressions like COALESCE aren't, if they are computed above the join. They are null-gated,
+   * see {@link #nullGateOuterJoin}. The match indicator is a left-side column that is never NULL, such as __time.
+   * A join key wouldn't work, because FULL joins also return the rows whose left key is NULL.
+   *
+   * @return the expressions to compute above the join, or null if the left project cannot be hoisted.
+   */
+  @Nullable
+  private List<RexNode> planLeftHoist(
+      final Join join,
+      final Project leftProject,
+      final RexBuilder rexBuilder
+  )
+  {
+    if (!join.getJoinType().generatesNullsOnLeft()) {
+      return leftProject.getProjects();
+    }
+
+    final RelNode leftInput = leftProject.getInput();
+    final RowSignature leftSignature = RowSignatures.fromRelDataTypeWithUniqueFields(leftInput.getRowType());
+    final ImmutableBitSet notNullFields =
+        leftInput.getRowType()
+                 .getFieldList()
+                 .stream()
+                 .filter(field -> !field.getType().isNullable())
+                 .map(RelDataTypeField::getIndex)
+                 .collect(ImmutableBitSet.toImmutableBitSet());
+    final RexNode matchIndicator =
+        notNullFields.isEmpty() ? null : rexBuilder.makeInputRef(leftInput, notNullFields.nth(0));
+
+    final List<RexNode> retVal = new ArrayList<>();
+    for (final RexNode project : leftProject.getProjects()) {
+      // TIME_FLOOR(__time) is typed as never NULL, because __time is never NULL in the table. Above the join, this is wrong:
+      // Calcite would simplify COALESCE(TIME_FLOOR(__time), x) to TIME_FLOOR(__time). So such expressions are null-gated, too.
+      if (project instanceof RexInputRef
+          || (!notNullFields.intersects(RelOptUtil.InputFinder.bits(project))
+              && isNullForNullInputs(project, leftSignature))) {
+        // Already NULL if all left-side columns are NULL.
+        retVal.add(project);
+      } else if (matchIndicator != null) {
+        retVal.add(nullGateOuterJoin(project, matchIndicator, rexBuilder));
+      } else {
+        return null;
+      }
+    }
+    return retVal;
+  }
+
+  /**
+   * Whether an expression is NULL if all its input refs are NULL. Evaluates it as a Druid expression,
+   * because Calcite only knows this for its own operators, not for functions such as LOWER and JSON_VALUE.
+   */
+  private boolean isNullForNullInputs(final RexNode rexNode, final RowSignature rowSignature)
+  {
+    try {
+      final DruidExpression expression = Expressions.toDruidExpression(plannerContext, rowSignature, rexNode);
+      return expression != null
+             && plannerContext.parseExpression(expression.getExpression())
+                              .eval(InputBindings.nilBindings())
+                              .value() == null;
+    }
+    catch (RuntimeException e) {
+      // We don't know. For example, LOOKUP fails here if the Broker doesn't have the lookup.
+      return false;
+    }
+  }
+
+  /**
    * Plan for hoisting a right-side {@link Project} above {@link Join}. Computes the pushed-down condition
    * analysis, flags each projection expression as constant (no input refs) or not, and (if necessary)
    * selects an equi-condition's right column to use as a match indicator for {@link #nullGateOuterJoin}.
@@ -629,9 +709,10 @@ public class DruidJoinRule extends RelRule<DruidJoinRule.Config>
   }
 
   /**
-   * Wrap a right-side constant expression in a CASE keyed on {@code matchIndicator}, so it evaluates to NULL
-   * for non-matching rows of an outer join. Non-constant expressions don't need this because their input refs
-   * are already NULL-extended by the join.
+   * Wrap an expression from one side of an outer join in a CASE keyed on {@code matchIndicator}, a column of the same side,
+   * so it evaluates to NULL for rows without a match on that side.
+   * Expressions that are NULL if all their input refs are NULL don't need this,
+   * because their input refs are already NULL-extended by the join.
    */
   private static RexNode nullGateOuterJoin(
       final RexNode rexNode,

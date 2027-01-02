@@ -21,6 +21,7 @@ package org.apache.druid.segment.join;
 
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.ints.IntList;
+import org.apache.druid.query.filter.ValueMatcher;
 import org.apache.druid.segment.DimensionSelector;
 import org.apache.druid.segment.data.IndexedInts;
 import org.junit.jupiter.api.Assertions;
@@ -97,6 +98,26 @@ public class PossiblyNullDimensionSelectorTest
   {
     Assertions.assertEquals(0, onNonnullSelector.idLookup().lookupId(null));
     Assertions.assertEquals(1, onNonnullSelector.idLookup().lookupId("foo"));
+  }
+
+  @Test
+  public void test_lookupId_missingValue()
+  {
+    Assertions.assertTrue(onNullSelector.idLookup().lookupId("bar") < 0);
+    Assertions.assertTrue(onNonnullSelector.idLookup().lookupId("bar") < 0);
+  }
+
+  @Test
+  public void test_makeValueMatcher_missingValue()
+  {
+    final ValueMatcher matcher = onNonnullSelector.makeValueMatcher("bar");
+
+    isNull = false;
+    Assertions.assertFalse(matcher.matches(false));
+
+    isNull = true;
+    Assertions.assertFalse(matcher.matches(false));
+    Assertions.assertTrue(matcher.matches(true));
   }
 
   @Test

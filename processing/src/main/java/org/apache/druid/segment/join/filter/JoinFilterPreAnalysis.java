@@ -41,7 +41,7 @@ import java.util.Set;
  * - The original filter that an analysis was performed ons
  * - A list of filter clauses from the original filter's CNF representation that only reference the base table
  * - A list of filter clauses from the original filter's CNF representation that reference RHS join tables
- * - A list of virtual columns that can only be computed post-join
+ * - A list of virtual columns that must be computed post-join
  * - The JoinFilterRewriteConfig that this pre-analysis is associated with.
  */
 public class JoinFilterPreAnalysis

@@ -137,7 +137,7 @@ public class HashJoinSegmentCursorFactory implements CursorFactory
     if (clauses.isEmpty()) {
       return new JoinCursorPlan(null, null, noClausesBaseSpec(spec, combinedFilter, physicalColumns));
     }
-    return planJoinCursor(spec, combinedFilter, physicalColumns);
+    return planJoinCursor(spec, physicalColumns);
   }
 
   /**
@@ -183,7 +183,6 @@ public class HashJoinSegmentCursorFactory implements CursorFactory
    */
   private JoinCursorPlan planJoinCursor(
       CursorBuildSpec spec,
-      @Nullable Filter combinedFilter,
       @Nullable Set<String> physicalColumns
   )
   {
@@ -196,7 +195,7 @@ public class HashJoinSegmentCursorFactory implements CursorFactory
             joinFilterPreAnalysis.getKey().getRewriteConfig(),
             clauses,
             spec.getVirtualColumns(),
-            combinedFilter
+            spec.getFilter()
         );
 
     final JoinFilterPreAnalysisKey keyCached = joinFilterPreAnalysis.getKey();
@@ -232,11 +231,13 @@ public class HashJoinSegmentCursorFactory implements CursorFactory
     if (joinFilterSplit.getBaseTableFilter().isPresent()) {
       cursorBuildSpecBuilder.setFilter(joinFilterSplit.getBaseTableFilter().get());
     }
+    // Join conditions can read virtual columns,
+    // so the ones that are only computed after the join because of a RIGHT or FULL JOIN must also be available before it.
     final VirtualColumns preJoinVirtualColumns = VirtualColumns.fromIterable(
         Iterables.concat(
             Sets.difference(
                 ImmutableSet.copyOf(spec.getVirtualColumns().getVirtualColumns()),
-                actualPreAnalysis.getPostJoinVirtualColumns()
+                actualPreAnalysis.getJoinableClauses().getVirtualColumnsFromJoin(spec.getVirtualColumns())
             ),
             joinFilterSplit.getPushDownVirtualColumns()
         )

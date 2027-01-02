@@ -21,6 +21,7 @@ package org.apache.druid.segment.join.filter;
 
 import org.apache.druid.java.util.common.ISE;
 import org.apache.druid.query.planning.PreJoinableClause;
+import org.apache.druid.segment.ColumnSelectorFactory;
 import org.apache.druid.segment.VirtualColumn;
 import org.apache.druid.segment.VirtualColumns;
 import org.apache.druid.segment.join.JoinPrefixUtils;
@@ -93,10 +94,45 @@ public class JoinableClauses
   }
 
   /**
+   * Retrieve subset of virtual columns which must be computed after the join.
+   * These are the ones that read the join table, see {@link #getVirtualColumnsFromJoin}.
+   * If there is a RIGHT or FULL JOIN, these are also the ones that aren't NULL in rows without a match in the base table,
+   * such as constants and COALESCE.
+   */
+  public Set<VirtualColumn> getPostJoinVirtualColumns(
+      final VirtualColumns virtualColumns
+  )
+  {
+    final Set<VirtualColumn> postJoinVirtualColumns = getVirtualColumnsFromJoin(virtualColumns);
+    if (hasRightyJoin()) {
+      // In rows without a match, the join returns NULL for everything that was computed before it.
+      final ColumnSelectorFactory rowWithoutMatch = virtualColumns.wrap(new AllNullColumnSelectorFactory());
+      for (VirtualColumn virtualColumn : virtualColumns.getVirtualColumns()) {
+        if (hasValue(rowWithoutMatch, virtualColumn.getOutputName())) {
+          postJoinVirtualColumns.add(virtualColumn);
+        }
+      }
+    }
+    return postJoinVirtualColumns;
+  }
+
+  private static boolean hasValue(final ColumnSelectorFactory selectorFactory, final String columnName)
+  {
+    try {
+      return selectorFactory.makeColumnValueSelector(columnName).getObject() != null;
+    }
+    catch (RuntimeException e) {
+      // Some expressions can't be computed from NULL: JSON_OBJECT fails if a key is NULL.
+      // They are computed before the join, and are NULL in rows without a match.
+      return false;
+    }
+  }
+
+  /**
    * Retrieve subset of virtual columns which require inputs which are only present on the join table, either
    * directly or through other virtual columns.
    */
-  public Set<VirtualColumn> getPostJoinVirtualColumns(
+  public Set<VirtualColumn> getVirtualColumnsFromJoin(
       final VirtualColumns virtualColumns
   )
   {
@@ -108,6 +144,14 @@ public class JoinableClauses
       }
     }
     return postJoinVirtualColumns;
+  }
+
+  /**
+   * Whether there is a RIGHT or FULL JOIN. These can return rows that have no match in the base table.
+   */
+  public boolean hasRightyJoin()
+  {
+    return joinableClauses.stream().anyMatch(clause -> clause.getJoinType().isRighty());
   }
 
   public boolean areSomeColumnsFromJoin(
