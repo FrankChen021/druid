@@ -1,0 +1,281 @@
+# Plans of queries on system tables.
+# The innermost Scans, whose datasource is a systemTable, are the ones that the Broker sends to each service.
+# The rest of the plan runs on the Broker.
+
+!set useDruidEngineForSystemTables true
+!set plannerStrategy COUPLED
+!use druidtest:///
+!set outputformat mysql
+
+# Filter.
+SELECT service_name
+FROM sys.server_properties
+WHERE property = 'druid.host';
+{
+  "queryType" : "scan",
+  "dataSource" : {
+    "type" : "query",
+    "query" : {
+      "queryType" : "scan",
+      "dataSource" : {
+        "type" : "systemTable",
+        "table" : "server_properties"
+      },
+      "intervals" : {
+        "type" : "intervals",
+        "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+      },
+      "resultFormat" : "compactedList",
+      "filter" : {
+        "type" : "equals",
+        "column" : "property",
+        "matchValueType" : "STRING",
+        "matchValue" : "druid.host"
+      },
+      "columns" : [ "service_name", "property" ],
+      "columnTypes" : [ "STRING", "STRING" ],
+      "granularity" : {
+        "type" : "all"
+      },
+      "legacy" : false
+    }
+  },
+  "intervals" : {
+    "type" : "intervals",
+    "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+  },
+  "resultFormat" : "compactedList",
+  "filter" : {
+    "type" : "equals",
+    "column" : "property",
+    "matchValueType" : "STRING",
+    "matchValue" : "druid.host"
+  },
+  "columns" : [ "service_name" ],
+  "columnTypes" : [ "STRING" ],
+  "granularity" : {
+    "type" : "all"
+  },
+  "legacy" : false
+}
+!nativePlan
+
+# Join, with a filter on the left table.
+SELECT l.service_name, r."value"
+FROM sys.server_properties l
+JOIN sys.server_properties r ON l.server = r.server AND l.property = r.property
+WHERE l.property = 'druid.host';
+{
+  "queryType" : "scan",
+  "dataSource" : {
+    "type" : "join",
+    "left" : {
+      "type" : "query",
+      "query" : {
+        "queryType" : "scan",
+        "dataSource" : {
+          "type" : "systemTable",
+          "table" : "server_properties"
+        },
+        "intervals" : {
+          "type" : "intervals",
+          "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+        },
+        "resultFormat" : "compactedList",
+        "columns" : [ "server", "service_name", "node_roles", "property", "value", "error_message" ],
+        "columnTypes" : [ "STRING", "STRING", "STRING", "STRING", "STRING", "STRING" ],
+        "granularity" : {
+          "type" : "all"
+        },
+        "legacy" : false
+      }
+    },
+    "right" : {
+      "type" : "query",
+      "query" : {
+        "queryType" : "scan",
+        "dataSource" : {
+          "type" : "query",
+          "query" : {
+            "queryType" : "scan",
+            "dataSource" : {
+              "type" : "systemTable",
+              "table" : "server_properties"
+            },
+            "intervals" : {
+              "type" : "intervals",
+              "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+            },
+            "resultFormat" : "compactedList",
+            "columns" : [ "server", "property", "value" ],
+            "columnTypes" : [ "STRING", "STRING", "STRING" ],
+            "granularity" : {
+              "type" : "all"
+            },
+            "legacy" : false
+          }
+        },
+        "intervals" : {
+          "type" : "intervals",
+          "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+        },
+        "resultFormat" : "compactedList",
+        "columns" : [ "server", "property", "value" ],
+        "columnTypes" : [ "STRING", "STRING", "STRING" ],
+        "granularity" : {
+          "type" : "all"
+        },
+        "legacy" : false
+      }
+    },
+    "rightPrefix" : "j0.",
+    "condition" : "((\"server\" == \"j0.server\") && (\"property\" == \"j0.property\"))",
+    "joinType" : "INNER"
+  },
+  "intervals" : {
+    "type" : "intervals",
+    "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+  },
+  "resultFormat" : "compactedList",
+  "filter" : {
+    "type" : "equals",
+    "column" : "property",
+    "matchValueType" : "STRING",
+    "matchValue" : "druid.host"
+  },
+  "columns" : [ "service_name", "j0.value" ],
+  "columnTypes" : [ "STRING", "STRING" ],
+  "granularity" : {
+    "type" : "all"
+  },
+  "legacy" : false
+}
+!nativePlan
+
+# ORDER BY.
+SELECT service_name
+FROM sys.server_properties
+WHERE property = 'druid.host'
+ORDER BY service_name;
+{
+  "queryType" : "windowOperator",
+  "dataSource" : {
+    "type" : "query",
+    "query" : {
+      "queryType" : "scan",
+      "dataSource" : {
+        "type" : "systemTable",
+        "table" : "server_properties"
+      },
+      "intervals" : {
+        "type" : "intervals",
+        "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+      },
+      "resultFormat" : "compactedList",
+      "columns" : [ "server", "service_name", "node_roles", "property", "value", "error_message" ],
+      "columnTypes" : [ "STRING", "STRING", "STRING", "STRING", "STRING", "STRING" ],
+      "granularity" : {
+        "type" : "all"
+      },
+      "legacy" : false
+    }
+  },
+  "intervals" : {
+    "type" : "LegacySegmentSpec",
+    "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+  },
+  "outputSignature" : [ {
+    "name" : "service_name",
+    "type" : "STRING"
+  } ],
+  "operatorDefinition" : [ {
+    "type" : "naiveSort",
+    "columns" : [ {
+      "column" : "service_name",
+      "direction" : "ASC"
+    } ]
+  }, {
+    "type" : "scan",
+    "timeRange" : null,
+    "filter" : null,
+    "offsetLimit" : null,
+    "projectedColumns" : [ "service_name" ],
+    "virtualColumns" : null,
+    "ordering" : null
+  } ],
+  "leafOperators" : [ {
+    "type" : "scan",
+    "timeRange" : null,
+    "filter" : {
+      "type" : "equals",
+      "column" : "property",
+      "matchValueType" : "STRING",
+      "matchValue" : "druid.host"
+    },
+    "offsetLimit" : {
+      "offset" : 0,
+      "limit" : 9223372036854775807
+    },
+    "projectedColumns" : [ "service_name" ],
+    "virtualColumns" : null,
+    "ordering" : null
+  } ],
+  "granularity" : {
+    "type" : "all"
+  }
+}
+!nativePlan
+
+# The decoupled planner's plan shows the fetch too.
+!set plannerStrategy DECOUPLED
+SELECT service_name
+FROM sys.server_properties
+WHERE property = 'druid.host';
+{
+  "queryType" : "scan",
+  "dataSource" : {
+    "type" : "query",
+    "query" : {
+      "queryType" : "scan",
+      "dataSource" : {
+        "type" : "systemTable",
+        "table" : "server_properties"
+      },
+      "intervals" : {
+        "type" : "intervals",
+        "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+      },
+      "resultFormat" : "compactedList",
+      "filter" : {
+        "type" : "equals",
+        "column" : "property",
+        "matchValueType" : "STRING",
+        "matchValue" : "druid.host"
+      },
+      "columns" : [ "service_name", "property" ],
+      "columnTypes" : [ "STRING", "STRING" ],
+      "granularity" : {
+        "type" : "all"
+      },
+      "legacy" : false
+    }
+  },
+  "intervals" : {
+    "type" : "intervals",
+    "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+  },
+  "resultFormat" : "compactedList",
+  "filter" : {
+    "type" : "equals",
+    "column" : "property",
+    "matchValueType" : "STRING",
+    "matchValue" : "druid.host"
+  },
+  "columns" : [ "service_name" ],
+  "columnTypes" : [ "STRING" ],
+  "granularity" : {
+    "type" : "all"
+  },
+  "legacy" : false
+}
+!nativePlan

@@ -471,12 +471,11 @@ public abstract class QueryHandler extends SqlStatementHandler.BaseStatementHand
     ArrayNode nativeQueriesArrayNode = jsonMapper.createArrayNode();
 
     for (DruidQuery druidQuery : druidQueryList) {
-      Query<?> nativeQuery = druidQuery.getQuery();
+      final Query<?> explainedQuery = plannerContext.getEngine().explainQuery(druidQuery.getQuery());
 
-      plannerContext.dispatchHook(DruidHook.NATIVE_PLAN, nativeQuery);
+      plannerContext.dispatchHook(DruidHook.NATIVE_PLAN, explainedQuery);
 
       ObjectNode objectNode = jsonMapper.createObjectNode();
-      final Query<?> explainedQuery = plannerContext.getEngine().explainQuery(nativeQuery);
       objectNode.set("query", jsonMapper.convertValue(explainedQuery, ObjectNode.class));
       objectNode.set("signature", jsonMapper.convertValue(druidQuery.getOutputRowSignature(), ArrayNode.class));
       objectNode.set(
@@ -593,7 +592,10 @@ public abstract class QueryHandler extends SqlStatementHandler.BaseStatementHand
       final Supplier<QueryResponse<Object[]>> resultsSupplier = () -> plannerContext.getQueryMaker().runQuery(finalBaseQuery);
 
       if (explain != null) {
-        plannerContext.dispatchHook(DruidHook.NATIVE_PLAN, finalBaseQuery.getQuery());
+        plannerContext.dispatchHook(
+            DruidHook.NATIVE_PLAN,
+            plannerContext.getEngine().explainQuery(finalBaseQuery.getQuery())
+        );
         return planExplanation(modifiedRootQueryRel, newRoot, true);
       }
 

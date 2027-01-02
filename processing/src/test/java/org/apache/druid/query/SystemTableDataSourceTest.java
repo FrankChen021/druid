@@ -101,7 +101,14 @@ public class SystemTableDataSourceTest
     );
     Assertions.assertEquals(dataSource, mapper.readValue(json, DataSource.class));
     Assertions.assertEquals(
-        mapper.readTree("{\"type\": \"systemTable\", \"table\": \"server_properties\"}"),
+        mapper.readTree(
+            """
+            {
+              "type": "systemTable",
+              "table": "server_properties"
+            }
+            """
+        ),
         mapper.readTree(mapper.writeValueAsString(dataSource))
     );
   }
