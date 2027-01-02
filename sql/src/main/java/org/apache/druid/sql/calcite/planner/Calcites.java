@@ -620,14 +620,12 @@ public class Calcites
     @Override
     public RelDataType inferReturnType(SqlOperatorBinding opBinding)
     {
-      RelDataType type = opBinding.getOperandType(0);
-      if (SqlTypeUtil.isArray(type)) {
-        return withVaryingElements(opBinding, type);
-      }
-      return Calcites.createSqlArrayTypeWithNullability(
-          opBinding.getTypeFactory(),
-          type.getSqlTypeName(),
-          true
+      final RelDataType type = opBinding.getOperandType(0);
+      return withVaryingElements(
+          opBinding,
+          SqlTypeUtil.isArray(type)
+          ? type
+          : Calcites.createSqlArrayTypeWithNullability(opBinding.getTypeFactory(), type.getSqlTypeName(), true)
       );
     }
   }
@@ -637,14 +635,12 @@ public class Calcites
     @Override
     public RelDataType inferReturnType(SqlOperatorBinding opBinding)
     {
-      RelDataType type = opBinding.getOperandType(1);
-      if (SqlTypeUtil.isArray(type)) {
-        return withVaryingElements(opBinding, type);
-      }
-      return Calcites.createSqlArrayTypeWithNullability(
-          opBinding.getTypeFactory(),
-          type.getSqlTypeName(),
-          true
+      final RelDataType type = opBinding.getOperandType(1);
+      return withVaryingElements(
+          opBinding,
+          SqlTypeUtil.isArray(type)
+          ? type
+          : Calcites.createSqlArrayTypeWithNullability(opBinding.getTypeFactory(), type.getSqlTypeName(), true)
       );
     }
   }
