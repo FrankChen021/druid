@@ -323,6 +323,8 @@ Authorizer that requests should be directed to.<br />
 
 To use the Basic authorizer, add an authorizer with type `basic` to the authorizers list.
 
+Users can list the permissions that they hold through their roles by querying the [`sys.grants`](../../querying/sql-metadata-tables.md#grants-table) table. Users with `WRITE` permission on the `CONFIG` resource `security` can change the permissions of roles with the SQL statements [`GRANT` and `REVOKE`](../../querying/sql.md#grant-and-revoke), create roles, delete them, and give them to users with the [role statements](../../querying/sql.md#create-role-drop-role-grant-role-and-revoke-role), and add users to the authorizer with [`CREATE USER`](../../querying/sql.md#create-user-and-drop-user). Users with `READ` permission on that resource can list roles, users, and their permissions with the [`SHOW` statements](../../querying/sql.md#show-roles-show-users-and-show-grants-for).
+
 Use the following syntax to configure a named authorizer:
 
 ```
@@ -741,6 +743,14 @@ The "name" field for resources in the permission definitions are regexes used to
 Returns a 400 response, naming the index of the first offending entry, if any entry in the posted list is missing a `resource`, a resource `type`, a resource `name`, or an `action`.
 
 Please see [Defining permissions](../../operations/security-user-auth.md#defining-permissions) for more details.
+
+`POST(/druid-ext/basic-security/authorization/db/{authorizerName}/roles/{roleName}/permissions/grant)`<br />
+Add permissions to \{roleName} and keep the permissions that the role already has. A permission that the role already has is not added again.
+
+`POST(/druid-ext/basic-security/authorization/db/{authorizerName}/roles/{roleName}/permissions/revoke)`<br />
+Remove permissions from \{roleName} and keep its other permissions. A permission is removed if its resource type, resource name, and action are the same as in an entry of the posted list; the resource name is not matched as a pattern. A permission that the role doesn't have is ignored.
+
+For both APIs, the content is a list of JSON Resource-Action objects in the same format as for setting the permissions. Unlike reading the permissions of a role, changing the list, and setting it, these APIs don't lose a concurrent change to the role. They return a 400 response if the role doesn't exist, the list is empty, or an entry is malformed. The SQL statements [`GRANT` and `REVOKE`](../../querying/sql.md#grant-and-revoke) use these APIs.
 
 `GET(/druid-ext/basic-security/authorization/db/{authorizerName}/roles/{roleName}/permissions)`<br />
 Get the permissions of \{roleName}.

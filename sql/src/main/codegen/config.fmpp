@@ -63,9 +63,13 @@ data: {
       "org.apache.druid.sql.calcite.parser.DruidSqlAlterTable"
       "org.apache.druid.sql.calcite.parser.DruidSqlColumnDeclaration"
       "org.apache.druid.sql.calcite.parser.DruidSqlCreateTable"
+      "org.apache.druid.sql.calcite.parser.DruidSqlGrant"
       "org.apache.druid.sql.calcite.parser.DruidSqlInsert"
       "org.apache.druid.sql.calcite.parser.DruidSqlParserUtils"
       "org.apache.druid.sql.calcite.parser.DruidSqlPropertyAssignment"
+      "org.apache.druid.sql.calcite.parser.DruidSqlSecurityDdl"
+      "org.apache.druid.sql.calcite.parser.DruidSqlShowGrants"
+      "org.apache.druid.sql.calcite.parser.DruidSqlShowSecurity"
       "org.apache.druid.sql.calcite.external.ExtendOperator"
       "org.apache.druid.sql.calcite.external.ParameterizeOperator"
       "org.apache.druid.sql.calcite.parser.SqlProjectionSpec"
@@ -85,6 +89,9 @@ data: {
       "PROJECTION"
       "SEALED"
       "LONG"
+      "GRANTS"
+      "ROLES"
+      "USERS"
     ]
 
     nonReservedKeywordsToAdd: [
@@ -96,6 +103,9 @@ data: {
       "PROJECTION"
       "SEALED"
       "LONG"
+      "GRANTS"
+      "ROLES"
+      "USERS"
     ]
 
     # List of methods for parsing custom SQL statements.
@@ -106,6 +116,17 @@ data: {
       "DruidSqlExplain()"
       "DruidSqlReplaceEof()"
       "DruidSqlAlterTable()"
+      "DruidSqlShowGrants()"
+      "DruidSqlShowRoles()"
+      "DruidSqlShowUsers()"
+      "DruidSqlCreateRole()"
+      "DruidSqlDropRole()"
+      "DruidSqlCreateUser()"
+      "DruidSqlDropUser()"
+      "DruidSqlGrantRole()"
+      "DruidSqlRevokeRole()"
+      "DruidSqlGrant()"
+      "DruidSqlRevoke()"
     ]
 
     # CREATE reaches DruidSqlCreateTable through Calcite's stock SqlCreate() production, which supplies the
@@ -142,6 +163,7 @@ data: {
       "common.ftl"
       "ddl.ftl"
       "explain.ftl"
+      "grants.ftl"
       "replace.ftl"
     ]
   }
