@@ -43,7 +43,6 @@ import org.apache.calcite.rel.rules.CoreRules;
 import org.apache.calcite.rel.rules.DateRangeRules;
 import org.apache.calcite.rel.rules.FilterCorrelateRule;
 import org.apache.calcite.rel.rules.FilterJoinRule.FilterIntoJoinRule.FilterIntoJoinRuleConfig;
-import org.apache.calcite.rel.rules.FilterMergeRule;
 import org.apache.calcite.rel.rules.FilterProjectTransposeRule;
 import org.apache.calcite.rel.rules.JoinExtractFilterRule;
 import org.apache.calcite.rel.rules.JoinPushThroughJoinRule;
@@ -327,11 +326,10 @@ public class CalciteRulesManager
     builder.addRuleInstance(projectMergeRule(plannerContext));
     builder.addRuleInstance(ProjectRemoveRule.Config.DEFAULT.toRule());
 
+    final JoinLeftInputPullUpProgram pullUpProgram = new JoinLeftInputPullUpProgram(plannerContext);
     final HepProgramBuilder cleanupRules = HepProgram.builder();
     cleanupRules.addRuleInstance(filterProjectTransposeRule(plannerContext));
-    cleanupRules.addRuleInstance(
-        FilterMergeRule.Config.DEFAULT.withRelBuilderFactory(JoinLeftInputPullUpProgram.REL_BUILDER).toRule()
-    );
+    cleanupRules.addRuleInstance(pullUpProgram.filterMergeRule());
     cleanupRules.addRuleInstance(projectMergeRule(plannerContext));
     cleanupRules.addRuleInstance(AggregateProjectMergeRule.Config.DEFAULT.toRule());
     // The last rule may add a projection between a GROUP BY and its HAVING. Only a HAVING directly above the GROUP BY is a part of its query.
@@ -340,7 +338,7 @@ public class CalciteRulesManager
     return Programs.sequence(
         Programs.of(builder.build(), true, DefaultRelMetadataProvider.INSTANCE),
         new DruidTrimFieldsProgram(),
-        new JoinLeftInputPullUpProgram(plannerContext),
+        pullUpProgram,
         Programs.of(cleanupRules.build(), true, DefaultRelMetadataProvider.INSTANCE)
     );
   }
