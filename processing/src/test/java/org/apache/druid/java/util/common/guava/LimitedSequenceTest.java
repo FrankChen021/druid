@@ -21,10 +21,12 @@ package org.apache.druid.java.util.common.guava;
 
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Lists;
+import org.apache.druid.common.guava.CombiningSequence;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
@@ -64,6 +66,37 @@ public class LimitedSequenceTest
         Sequences.simple(NUMS).limit(threshold),
         Lists.newArrayList(Iterables.limit(NUMS, threshold))
     );
+  }
+
+  @Test
+  public void testConcat() throws Exception
+  {
+    for (int limit = 1; limit <= NUMS.size() + 1; limit++) {
+      final List<Integer> expected = Lists.newArrayList(Iterables.limit(NUMS, limit));
+      expected.addAll(NUMS);
+
+      SequenceTestHelper.testAll(
+          "limit[" + limit + "]",
+          Sequences.concat(Sequences.simple(NUMS).limit(limit), Sequences.simple(NUMS)),
+          expected
+      );
+    }
+  }
+
+  @Test
+  public void testCombining() throws Exception
+  {
+    for (int limit = 1; limit <= NUMS.size() + 1; limit++) {
+      SequenceTestHelper.testAll(
+          "limit[" + limit + "]",
+          CombiningSequence.create(
+              Sequences.simple(NUMS).limit(limit),
+              Comparator.naturalOrder(),
+              (left, right) -> left
+          ),
+          Lists.newArrayList(Iterables.limit(NUMS, limit))
+      );
+    }
   }
 
   @Test

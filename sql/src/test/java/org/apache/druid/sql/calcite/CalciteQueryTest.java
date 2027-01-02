@@ -12108,6 +12108,35 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testTimeseriesWithLimitOfSeveralRows()
+  {
+    testQuery(
+        """
+            SELECT FLOOR(__time TO DAY) AS "day", SUM(cnt)
+            FROM foo
+            GROUP BY 1
+            ORDER BY 1
+            LIMIT 4""",
+        ImmutableList.of(
+            Druids.newTimeseriesQueryBuilder()
+                  .dataSource(CalciteTests.DATASOURCE1)
+                  .intervals(querySegmentSpec(Filtration.eternity()))
+                  .granularity(Granularities.DAY)
+                  .aggregators(aggregators(new LongSumAggregatorFactory("a0", "cnt")))
+                  .limit(4)
+                  .context(getTimeseriesContextWithFloorTime(TIMESERIES_CONTEXT_BY_GRAN, "d0"))
+                  .build()
+        ),
+        ImmutableList.of(
+            new Object[]{timestamp("2000-01-01"), 1L},
+            new Object[]{timestamp("2000-01-02"), 1L},
+            new Object[]{timestamp("2000-01-03"), 1L},
+            new Object[]{timestamp("2001-01-01"), 1L}
+        )
+    );
+  }
+
+  @Test
   public void testTimeseriesWithLimitAndOffset()
   {
     // Timeseries cannot handle offsets, so the query morphs into a groupBy.

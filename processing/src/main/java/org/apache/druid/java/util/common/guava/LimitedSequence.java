@@ -59,6 +59,7 @@ final class LimitedSequence<T> extends YieldingSequenceBase<T>
   {
     private final Yielder<OutType> subYielder;
     private final LimitedYieldingAccumulator<OutType> limitedAccumulator;
+    private final boolean done;
 
     LimitedYielder(
         Yielder<OutType> subYielder,
@@ -67,6 +68,18 @@ final class LimitedSequence<T> extends YieldingSequenceBase<T>
     {
       this.subYielder = subYielder;
       this.limitedAccumulator = limitedAccumulator;
+
+      // Check this only once,
+      // because callers may reset the accumulator before they call isDone(), like CombiningSequence.
+      this.done = subYielder.isDone() ||
+                  (!limitedAccumulator.withinThreshold() &&
+                   (!limitedAccumulator.yielded() || limitedAccumulator.isInterruptYield()));
+
+      if (done) {
+        // Callers may check whether their accumulator has yielded instead of calling isDone(), like ConcatSequence.
+        // So clear the previous yield, or the one that only stopped the base sequence at the limit.
+        limitedAccumulator.reset();
+      }
     }
 
     @Override
@@ -79,23 +92,16 @@ final class LimitedSequence<T> extends YieldingSequenceBase<T>
     public Yielder<OutType> next(OutType initValue)
     {
       if (!limitedAccumulator.withinThreshold()) {
-        return Yielders.done(initValue, subYielder);
+        return new LimitedYielder<>(Yielders.done(initValue, subYielder), limitedAccumulator);
       }
 
-      Yielder<OutType> next = subYielder.next(initValue);
-      if (!limitedAccumulator.withinThreshold() && (!limitedAccumulator.yielded()
-                                                    || limitedAccumulator.isInterruptYield())) {
-        next = Yielders.done(next.get(), next);
-      }
-      return new LimitedYielder<>(next, limitedAccumulator);
+      return new LimitedYielder<>(subYielder.next(initValue), limitedAccumulator);
     }
 
     @Override
     public boolean isDone()
     {
-      return subYielder.isDone() ||
-             (!limitedAccumulator.withinThreshold() &&
-              (!limitedAccumulator.yielded() || limitedAccumulator.isInterruptYield()));
+      return done;
     }
 
     @Override

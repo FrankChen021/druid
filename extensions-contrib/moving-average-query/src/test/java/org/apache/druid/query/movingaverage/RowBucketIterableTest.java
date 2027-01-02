@@ -19,6 +19,7 @@
 
 package org.apache.druid.query.movingaverage;
 
+import org.apache.druid.common.guava.CombiningSequence;
 import org.apache.druid.data.input.MapBasedRow;
 import org.apache.druid.data.input.Row;
 import org.apache.druid.java.util.common.guava.Sequence;
@@ -34,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -159,6 +161,22 @@ public class RowBucketIterableTest
 
     actual = iter.next();
     Assertions.assertEquals(expectedDay4, actual.getRows());
+  }
+
+  @Test
+  public void testApplyLastDaySingleRowOfCombinedSequence()
+  {
+    // The Broker merges the results of the inner query with a CombiningSequence.
+    final Sequence<Row> seq = CombiningSequence.create(
+        Sequences.simple(List.of(JAN_1_M_10, JAN_2_M_10)),
+        Comparator.comparing(Row::getTimestamp),
+        (left, right) -> left
+    );
+    final Iterator<RowBucket> iter = new RowBucketIterable(seq, List.of(INTERVAL_JAN_1_2), ONE_DAY).iterator();
+
+    Assertions.assertEquals(List.of(JAN_1_M_10), iter.next().getRows());
+    Assertions.assertEquals(List.of(JAN_2_M_10), iter.next().getRows());
+    Assertions.assertFalse(iter.hasNext());
   }
 
   @Test
