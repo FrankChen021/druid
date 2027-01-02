@@ -110,6 +110,58 @@ public class RowKeyReaderTest extends InitializedNullHandlingTest
   }
 
   @Test
+  public void test_hasMultipleValues_strings()
+  {
+    final RowSignature stringSignature =
+        RowSignature.builder()
+                    .add("first", ColumnType.STRING)
+                    .add("middle", ColumnType.STRING)
+                    .add("last", ColumnType.STRING)
+                    .build();
+
+    final List<Object> values = Arrays.asList(
+        null,
+        "",
+        "foo",
+        "\u0001\u0002\u0003",
+        "\u00e9\u4e2d\ud83d\ude00",
+        Collections.emptyList(),
+        Collections.singletonList(null),
+        Collections.singletonList("foo"),
+        Arrays.asList(null, null),
+        Arrays.asList("", ""),
+        Arrays.asList(null, "foo"),
+        Arrays.asList("foo", null),
+        Arrays.asList("foo", "", "bar")
+    );
+
+    for (final FrameType frameType : FrameType.values()) {
+      if (!frameType.isRowBased()) {
+        continue;
+      }
+
+      final RowKeyReader stringKeyReader = RowKeyReader.create(stringSignature, frameType);
+
+      for (final Object first : values) {
+        for (final Object middle : values) {
+          for (final Object last : values) {
+            final Object[] row = {first, middle, last};
+            final RowKey stringKey = KeyTestUtils.createKey(stringSignature, frameType, row);
+
+            for (int i = 0; i < row.length; i++) {
+              Assertions.assertEquals(
+                  row[i] instanceof List && ((List<?>) row[i]).size() > 1,
+                  stringKeyReader.hasMultipleValues(stringKey, i),
+                  "field " + i + " of " + Arrays.toString(row)
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+
+  @Test
   public void test_trim_zero()
   {
     Assertions.assertEquals(RowKey.empty(), keyReader.trim(key, 0));

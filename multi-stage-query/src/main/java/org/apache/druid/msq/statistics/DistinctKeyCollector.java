@@ -24,7 +24,6 @@ import com.google.common.base.Preconditions;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
 import it.unimi.dsi.fastutil.objects.Object2LongRBTreeMap;
-import it.unimi.dsi.fastutil.objects.Object2LongSortedMap;
 import it.unimi.dsi.fastutil.objects.ObjectBidirectionalIterator;
 import org.apache.druid.frame.key.ClusterByPartition;
 import org.apache.druid.frame.key.ClusterByPartitions;
@@ -70,7 +69,7 @@ public class DistinctKeyCollector implements KeyCollector<DistinctKeyCollector>
    * The approach here is certainly more fragile than the one in QuantilesSketchKeyCollector, the other major key
    * collector type, which is based on a more solid statistical foundation.
    */
-  private final Object2LongSortedMap<RowKey> retainedKeys;
+  private Object2LongRBTreeMap<RowKey> retainedKeys;
   private int maxBytes;
   private int retainedBytes;
 
@@ -86,7 +85,7 @@ public class DistinctKeyCollector implements KeyCollector<DistinctKeyCollector>
 
   DistinctKeyCollector(
       final Comparator<RowKey> comparator,
-      final Object2LongSortedMap<RowKey> retainedKeys,
+      final Object2LongRBTreeMap<RowKey> retainedKeys,
       final int spaceReductionFactor
   )
   {
@@ -125,10 +124,17 @@ public class DistinctKeyCollector implements KeyCollector<DistinctKeyCollector>
         retainedBytes -= rowKey.estimatedObjectSizeBytes();
       }
 
-      if (retainedKeys.putIfAbsent(key, weight) == MISSING_KEY_WEIGHT) {
+      // Use "put", which searches the tree once. To add a key, "putIfAbsent" searches it three times.
+      // Restoring an earlier weight takes a second search, but that is rare, because nearly all rows have weight 1.
+      final long previousWeight = retainedKeys.put(key, weight);
+
+      if (previousWeight == MISSING_KEY_WEIGHT) {
         // We did add this key. (Previous value was zero, meaning absent.)
         totalWeightUnadjusted += weight;
         retainedBytes += key.estimatedObjectSizeBytes();
+      } else if (previousWeight != weight) {
+        // Keep the weight first encountered for this key.
+        retainedKeys.put(key, previousWeight);
       }
 
       while (retainedBytes >= maxBytes) {
@@ -146,7 +152,7 @@ public class DistinctKeyCollector implements KeyCollector<DistinctKeyCollector>
 
     if (retainedKeys.isEmpty()) {
       this.spaceReductionFactor = other.spaceReductionFactor;
-      this.retainedKeys.putAll(other.retainedKeys);
+      this.retainedKeys = other.retainedKeys.clone(); // Copies the tree without comparing keys.
       this.maxBytes = other.maxBytes;
       this.totalWeightUnadjusted = other.totalWeightUnadjusted;
     } else {

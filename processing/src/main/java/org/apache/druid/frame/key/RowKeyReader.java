@@ -27,10 +27,10 @@ import org.apache.druid.frame.field.FieldReader;
 import org.apache.druid.frame.field.FieldReaders;
 import org.apache.druid.frame.field.RowMemoryFieldPointer;
 import org.apache.druid.frame.field.RowReader;
+import org.apache.druid.frame.field.StringFieldReader;
 import org.apache.druid.frame.segment.row.ConstantFrameRowPointer;
 import org.apache.druid.java.util.common.IAE;
 import org.apache.druid.segment.ColumnValueSelector;
-import org.apache.druid.segment.DimensionSelector;
 import org.apache.druid.segment.column.ColumnCapabilities;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
@@ -107,6 +107,18 @@ public class RowKeyReader
     if (columnType.isNumeric() || columnType.is(ValueType.COMPLEX)) {
       // Numeric, complex types can never have multiple values.
       return false;
+    } else if (columnType.is(ValueType.STRING)) {
+      final byte[] keyBytes = key.array();
+      final int fieldStartPosition =
+          fieldNumber == 0
+          ? Integer.BYTES * rowReader.fieldCount()
+          : fieldEndPosition(keyBytes, fieldNumber - 1);
+
+      return StringFieldReader.hasMultipleValues(
+          keyBytes,
+          fieldStartPosition,
+          fieldEndPosition(keyBytes, fieldNumber)
+      );
     } else {
       // Need to check the key.
       final Memory keyMemory = Memory.wrap(key.array());
@@ -117,19 +129,11 @@ public class RowKeyReader
           rowReader.fieldCount()
       );
 
-      if (columnType.is(ValueType.STRING)) {
-        final DimensionSelector selector =
-            rowReader.fieldReader(fieldNumber)
-                     .makeDimensionSelector(keyMemory, fieldPointer, null);
+      final ColumnValueSelector<?> selector =
+          rowReader.fieldReader(fieldNumber)
+                   .makeColumnValueSelector(keyMemory, fieldPointer);
 
-        return selector.getRow().size() > 1;
-      } else {
-        final ColumnValueSelector<?> selector =
-            rowReader.fieldReader(fieldNumber)
-                     .makeColumnValueSelector(keyMemory, fieldPointer);
-
-        return selector.getObject() instanceof List || selector.getObject() instanceof Object[];
-      }
+      return selector.getObject() instanceof List || selector.getObject() instanceof Object[];
     }
   }
 

@@ -99,6 +99,27 @@ public class StringFieldReader implements FieldReader
     this.asArray = asArray;
   }
 
+  /**
+   * Returns whether a field written by {@link StringFieldWriter} has more than one value, without decoding the values.
+   *
+   * @param bytes array that contains the field
+   * @param start position of the first byte of the field
+   * @param end   position just past the last byte of the field
+   */
+  public static boolean hasMultipleValues(final byte[] bytes, final int start, final int end)
+  {
+    // The last value is followed by a value terminator and the row terminator.
+    // Values cannot contain the value terminator, so if there is an earlier one, then there is more than one value.
+    // Empty and null rows are at most two bytes long, so they never enter the loop.
+    for (int i = start; i < end - 2; i++) {
+      if (bytes[i] == StringFieldWriter.VALUE_TERMINATOR) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   @Override
   public ColumnValueSelector<?> makeColumnValueSelector(Memory memory, ReadableFieldPointer fieldPointer)
   {

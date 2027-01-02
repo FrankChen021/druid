@@ -32,7 +32,11 @@ import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.segment.serde.ComplexMetricSerde;
 
 import javax.annotation.Nullable;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.Arrays;
 import java.util.List;
 import java.util.function.Supplier;
 
@@ -49,6 +53,12 @@ public class FrameReaderUtils
       FrameColumnSelectorFactory.ROW_SIGNATURE_COLUMN,
       FrameColumnSelectorFactory.ROW_MEMORY_COLUMN
   );
+
+  /**
+   * Reads longs from byte arrays in big-endian order, so that comparing them as unsigned matches unsigned byte ordering.
+   */
+  private static final VarHandle BIG_ENDIAN_LONG =
+      MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.BIG_ENDIAN);
 
   /**
    * Returns a ByteBuffer containing data from the provided {@link Memory}. The ByteBuffer is always newly
@@ -202,8 +212,17 @@ public class FrameReaderUtils
   )
   {
     final int commonLength = (int) Math.min(length1, length2);
+    int i = 0;
 
-    for (int i = 0; i < commonLength; i++) {
+    for (; i <= commonLength - Long.BYTES; i += Long.BYTES) {
+      final long long1 = Long.reverseBytes(memory.getLong(position1 + i));
+      final long long2 = (long) BIG_ENDIAN_LONG.get(array, position2 + i);
+      if (long1 != long2) {
+        return Long.compareUnsigned(long1, long2);
+      }
+    }
+
+    for (; i < commonLength; i++) {
       final byte byte1 = memory.getByte(position1 + i);
       final byte byte2 = array[position2 + i];
       final int cmp = (byte1 & 0xFF) - (byte2 & 0xFF); // Unsigned comparison
@@ -227,18 +246,14 @@ public class FrameReaderUtils
       final int length2
   )
   {
-    final int commonLength = Math.min(length1, length2);
-
-    for (int i = 0; i < commonLength; i++) {
-      final byte byte1 = array1[position1 + i];
-      final byte byte2 = array2[position2 + i];
-      final int cmp = (byte1 & 0xFF) - (byte2 & 0xFF); // Unsigned comparison
-      if (cmp != 0) {
-        return cmp;
-      }
-    }
-
-    return Integer.compare(length1, length2);
+    return Arrays.compareUnsigned(
+        array1,
+        position1,
+        position1 + length1,
+        array2,
+        position2,
+        position2 + length2
+    );
   }
 
   public static int compareComplexTypes(
