@@ -62,6 +62,8 @@ import org.apache.druid.query.filter.AndDimFilter;
 import org.apache.druid.query.filter.DimFilter;
 import org.apache.druid.query.filter.EqualityFilter;
 import org.apache.druid.query.filter.ExpressionDimFilter;
+import org.apache.druid.query.filter.NullFilter;
+import org.apache.druid.query.filter.OrDimFilter;
 import org.apache.druid.query.filter.SelectorDimFilter;
 import org.apache.druid.query.scan.ScanQuery;
 import org.apache.druid.query.scan.ScanResultValue;
@@ -90,6 +92,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentMatchers;
@@ -479,19 +482,21 @@ public class SystemTableQueryClientTest
   }
 
   /**
-   * The columns that a join reads can't be attributed to one of its system tables, so each node reads every column.
+   * The node scans of a join's left table read the columns the query and the join condition read from it.
+   * The columns of the right table have the join's prefix and aren't attributed to it, so its node scans read every
+   * column.
    */
   @Test
-  public void testNodeScansOfJoinReadEveryColumn()
+  public void testNodeScansOfJoinReadOnlyQueriedColumnsOfTheLeftTable()
   {
     final ServerPropertiesTableDescriptor descriptor = new ServerPropertiesTableDescriptor();
 
-    final List<ScanQuery> nodeQueries = captureNodeQueries(descriptor, selfJoin(descriptor), null, List.of("property"));
+    final List<ScanQuery> nodeQueries =
+        captureNodeQueries(descriptor, selfJoin(descriptor), null, List.of("value", "j.server"));
 
-    Assertions.assertFalse(nodeQueries.isEmpty());
-    for (final ScanQuery nodeQuery : nodeQueries) {
-      Assertions.assertEquals(descriptor.getRowSignature().getColumnNames(), nodeQuery.getColumns());
-    }
+    Assertions.assertEquals(2, nodeQueries.size());
+    Assertions.assertEquals(List.of("property", "value"), nodeQueries.get(0).getColumns());
+    Assertions.assertEquals(descriptor.getRowSignature().getColumnNames(), nodeQueries.get(1).getColumns());
   }
 
   /**
@@ -673,26 +678,245 @@ public class SystemTableQueryClientTest
    * SELECT l.value
    * FROM sys.server_properties AS l
    * JOIN sys.server_properties AS r ON l.property = r.property
-   * WHERE r.value = 'match'   -- or the unprefixed l.value = 'match'
+   * WHERE r.value = 'match'   -- or l.value = 'match'
    * }</pre>
    *
-   * A root filter belongs to the join result, whether or not it uses the right-side join prefix. It must remain on
-   * the Broker instead of being copied into either node-local system table scan.
+   * A root filter on the left table reaches only the left table's node scans.
+   * A root filter on the right table, which uses the join's prefix, stays on the Broker.
    */
   @ParameterizedTest
-  @ValueSource(strings = {"j.value", "value"})
-  public void testJoinRootFilterIsNotPushedIntoSystemTableLeaves(final String filterColumn)
+  @CsvSource({"value,true", "j.value,false"})
+  public void testJoinRootFilterReachesOnlyTheLeftTable(final String filterColumn, final boolean pushed)
   {
     final SystemTableDescriptor descriptor = new ServerPropertiesTableDescriptor();
+    final DimFilter filter = new SelectorDimFilter(filterColumn, "match", null);
+    final List<ScanQuery> nodeQueries = captureNodeQueries(descriptor, selfJoin(descriptor), filter);
+
+    Assertions.assertEquals(2, nodeQueries.size());
+    Assertions.assertEquals(pushed ? filter : null, nodeQueries.get(0).getFilter());
+    Assertions.assertNull(nodeQueries.get(1).getFilter());
+  }
+
+  /**
+   * RIGHT and FULL joins return rows whose left side is null, so nothing is pushed into their left table.
+   * INNER and LEFT joins keep every left row's columns, so filters are pushed even if they match null.
+   */
+  @ParameterizedTest
+  @CsvSource({"INNER,true", "LEFT,true", "RIGHT,false", "FULL,false"})
+  public void testJoinTypeDecidesWhetherTheLeftTableIsFiltered(final JoinType joinType, final boolean pushed)
+  {
+    final SystemTableDescriptor descriptor = new ServerPropertiesTableDescriptor();
+    final DimFilter left = new SelectorDimFilter("server", "a", null);
+    final DimFilter leftNull = NullFilter.forColumn("node_roles");
+    final DimFilter right = new SelectorDimFilter("j.value", "b", null);
+    final DimFilter both = new OrDimFilter(left, right);
     final List<ScanQuery> nodeQueries = captureNodeQueries(
         descriptor,
-        selfJoin(descriptor),
-        new SelectorDimFilter(filterColumn, "match", null)
+        joinOnProperty(systemTable(descriptor), systemTable(descriptor), "j.", joinType, null),
+        new AndDimFilter(left, new AndDimFilter(leftNull, right), both),
+        List.of("value", "j.value")
     );
 
     Assertions.assertEquals(2, nodeQueries.size());
-    Assertions.assertNull(nodeQueries.get(0).getFilter());
+    Assertions.assertEquals(pushed ? new AndDimFilter(left, leftNull) : null, nodeQueries.get(0).getFilter());
+    Assertions.assertEquals(
+        pushed ? List.of("server", "node_roles", "property", "value") : descriptor.getRowSignature().getColumnNames(),
+        nodeQueries.get(0).getColumns()
+    );
     Assertions.assertNull(nodeQueries.get(1).getFilter());
+  }
+
+  /**
+   * The join's own left filter applies to the left table before the join, so it's pushed with the query's filter.
+   */
+  @Test
+  public void testLeftFilterOfJoinIsPushed()
+  {
+    final SystemTableDescriptor descriptor = new ServerPropertiesTableDescriptor();
+    final DimFilter leftFilter = new SelectorDimFilter("server", "a", null);
+    final DimFilter rootFilter = new SelectorDimFilter("value", "b", null);
+    final DataSource join =
+        joinOnProperty(clusterTable(descriptor), clusterTable(descriptor), "j.", JoinType.INNER, leftFilter);
+
+    final ScanQuery nodeQuery = captureNodeQueries(descriptor, join, rootFilter, List.of("value")).get(0);
+
+    Assertions.assertEquals(new AndDimFilter(rootFilter, leftFilter), nodeQuery.getFilter());
+    Assertions.assertEquals(List.of("server", "property", "value"), nodeQuery.getColumns());
+  }
+
+  /**
+   * In a chain of joins, filters and columns reach the leftmost table unless a RIGHT or FULL join is in between.
+   * A filter on a table joined in the middle isn't pushed.
+   */
+  @ParameterizedTest
+  @CsvSource({"INNER,LEFT,true", "LEFT,INNER,true", "FULL,INNER,false", "INNER,RIGHT,false"})
+  public void testChainedJoinsFilterTheLeftmostTable(
+      final JoinType innerType,
+      final JoinType outerType,
+      final boolean pushed
+  )
+  {
+    final SystemTableDescriptor descriptor = new ServerPropertiesTableDescriptor();
+    final DimFilter leftmost = new SelectorDimFilter("server", "a", null);
+    final DataSource innerJoin =
+        joinOnProperty(systemTable(descriptor), systemTable(descriptor), "j0.", innerType, null);
+    final List<ScanQuery> nodeQueries = captureNodeQueries(
+        descriptor,
+        joinOnProperty(innerJoin, systemTable(descriptor), "_j0.", outerType, null),
+        new AndDimFilter(
+            leftmost,
+            new SelectorDimFilter("j0.server", "b", null),
+            new SelectorDimFilter("_j0.server", "c", null)
+        ),
+        List.of("value")
+    );
+
+    Assertions.assertEquals(3, nodeQueries.size());
+    Assertions.assertEquals(pushed ? leftmost : null, nodeQueries.get(0).getFilter());
+    Assertions.assertEquals(
+        pushed ? List.of("server", "property", "value") : descriptor.getRowSignature().getColumnNames(),
+        nodeQueries.get(0).getColumns()
+    );
+    Assertions.assertNull(nodeQueries.get(1).getFilter());
+    Assertions.assertNull(nodeQueries.get(2).getFilter());
+  }
+
+  /**
+   * A join in a subquery is filtered by the subquery's own filter, not by the outer query's.
+   */
+  @Test
+  public void testJoinInSubqueryUsesItsOwnFilterAndColumns()
+  {
+    final SystemTableDescriptor descriptor = new ServerPropertiesTableDescriptor();
+    final DimFilter innerFilter = new SelectorDimFilter("server", "a", null);
+    final ScanQuery subquery = Druids.ScanQueryBuilder.copy(query(descriptor, Collections.emptyMap()))
+                                                      .dataSource(selfJoin(descriptor))
+                                                      .filters(innerFilter)
+                                                      .columns("value")
+                                                      .build();
+    final List<ScanQuery> nodeQueries = captureNodeQueries(
+        descriptor,
+        new QueryDataSource(subquery),
+        new SelectorDimFilter("value", "outer", null)
+    );
+
+    Assertions.assertEquals(2, nodeQueries.size());
+    Assertions.assertEquals(innerFilter, nodeQueries.get(0).getFilter());
+    Assertions.assertEquals(List.of("server", "property", "value"), nodeQueries.get(0).getColumns());
+    Assertions.assertNull(nodeQueries.get(1).getFilter());
+  }
+
+  /**
+   * A filter on a virtual column isn't pushed, whether the virtual column reads the left table, the right table or
+   * both. The left table's columns that virtual columns read are still gathered.
+   */
+  @Test
+  public void testJoinFilterOnVirtualColumnIsNotPushed()
+  {
+    final SystemTableDescriptor descriptor = new ServerPropertiesTableDescriptor();
+    final DimFilter leftFilter = new SelectorDimFilter("server", "a", null);
+    final ScanQuery query = Druids.newScanQueryBuilder()
+                                  .dataSource(selfJoin(descriptor))
+                                  .eternityInterval()
+                                  .virtualColumns(
+                                      expression("v0", "upper(\"service_name\")"),
+                                      expression("v1", "concat(\"value\", \"j.value\")")
+                                  )
+                                  .filters(
+                                      new AndDimFilter(
+                                          leftFilter,
+                                          new SelectorDimFilter("v0", "b", null),
+                                          new SelectorDimFilter("v1", "c", null)
+                                      )
+                                  )
+                                  .columns("v0")
+                                  .build();
+
+    final ScanQuery nodeQuery = captureNodeQueries(descriptor, query).get(0);
+
+    Assertions.assertEquals(leftFilter, nodeQuery.getFilter());
+    Assertions.assertEquals(List.of("server", "service_name", "property", "value"), nodeQuery.getColumns());
+    Assertions.assertEquals(VirtualColumns.EMPTY, nodeQuery.getVirtualColumns());
+  }
+
+  /**
+   * A virtual column may have the name of the left table's column that the join condition reads.
+   * The table's own column must still be gathered, so every column is, and a filter on the name isn't pushed.
+   */
+  @Test
+  public void testJoinWithVirtualColumnShadowingJoinKeyReadsEveryColumn()
+  {
+    final SystemTableDescriptor descriptor = new ServerPropertiesTableDescriptor();
+    final ScanQuery query = Druids.newScanQueryBuilder()
+                                  .dataSource(selfJoin(descriptor))
+                                  .eternityInterval()
+                                  .virtualColumns(expression("property", "upper(\"value\")"))
+                                  .filters(new SelectorDimFilter("property", "DRUID.HOST", null))
+                                  .columns("property")
+                                  .build();
+
+    final ScanQuery nodeQuery = captureNodeQueries(descriptor, query).get(0);
+
+    Assertions.assertNull(nodeQuery.getFilter());
+    Assertions.assertEquals(descriptor.getRowSignature().getColumnNames(), nodeQuery.getColumns());
+  }
+
+  /**
+   * The join's left filter reads the table's own column, even if a virtual column that reads the right table has the
+   * same name, so the column must still be gathered.
+   */
+  @Test
+  public void testJoinWithVirtualColumnShadowingLeftFilterColumnReadsEveryColumn()
+  {
+    final SystemTableDescriptor descriptor = new ServerPropertiesTableDescriptor();
+    final ScanQuery query = Druids.newScanQueryBuilder()
+                                  .dataSource(
+                                      joinOnProperty(
+                                          clusterTable(descriptor),
+                                          clusterTable(descriptor),
+                                          "j.",
+                                          JoinType.INNER,
+                                          new SelectorDimFilter("error_message", "a", null)
+                                      )
+                                  )
+                                  .eternityInterval()
+                                  .virtualColumns(expression("error_message", "upper(\"j.value\")"))
+                                  .columns("value")
+                                  .build();
+
+    final ScanQuery nodeQuery = captureNodeQueries(descriptor, query).get(0);
+
+    Assertions.assertEquals(descriptor.getRowSignature().getColumnNames(), nodeQuery.getColumns());
+  }
+
+  /**
+   * The left table of a join gets the same protection as a table read directly: with row-level authorization, a
+   * conjunct that could fail on a hidden row stays on the Broker.
+   */
+  @Test
+  public void testRowAuthorizedLeftTableKeepsUnsafeConjunctsOffNodeScans()
+  {
+    final SystemTableDescriptor descriptor = new SupervisorTableDescriptor();
+    final DimFilter safeFilter = new EqualityFilter("datasource", ColumnType.STRING, "secret", null);
+    final DataSource join = JoinDataSource.create(
+        systemTable(descriptor),
+        systemTable(descriptor),
+        "j.",
+        "supervisor_id == \"j.supervisor_id\"",
+        JoinType.INNER,
+        null,
+        ExprMacroTable.nil(),
+        null,
+        JoinAlgorithm.BROADCAST
+    );
+
+    final ScanQuery nodeQuery = captureNodeQueries(
+        descriptor,
+        join,
+        new AndDimFilter(safeFilter, new ExpressionDimFilter("strlen(spec) > 100", ExprMacroTable.nil()))
+    ).get(0);
+
+    Assertions.assertEquals(safeFilter, nodeQuery.getFilter());
   }
 
   /**
@@ -1301,17 +1525,38 @@ public class SystemTableQueryClientTest
 
   private static DataSource selfJoin(final SystemTableDescriptor descriptor)
   {
+    return joinOnProperty(systemTable(descriptor), systemTable(descriptor), "j.", JoinType.INNER, null);
+  }
+
+  private static DataSource systemTable(final SystemTableDescriptor descriptor)
+  {
+    return new SystemTableDataSource(descriptor.getTableName());
+  }
+
+  private static DataSource joinOnProperty(
+      final DataSource left,
+      final DataSource right,
+      final String rightPrefix,
+      final JoinType joinType,
+      @Nullable final DimFilter leftFilter
+  )
+  {
     return JoinDataSource.create(
-        new SystemTableDataSource(descriptor.getTableName()),
-        new SystemTableDataSource(descriptor.getTableName()),
-        "j.",
-        "property == \"j.property\"",
-        JoinType.INNER,
-        null,
+        left,
+        right,
+        rightPrefix,
+        "property == \"" + rightPrefix + "property\"",
+        joinType,
+        leftFilter,
         ExprMacroTable.nil(),
         null,
         JoinAlgorithm.BROADCAST
     );
+  }
+
+  private static ExpressionVirtualColumn expression(final String name, final String expression)
+  {
+    return new ExpressionVirtualColumn(name, expression, ColumnType.STRING, ExprMacroTable.nil());
   }
 
   /**
@@ -1352,6 +1597,23 @@ public class SystemTableQueryClientTest
       @Nullable final List<String> columns
   )
   {
+    return captureNodeQueries(
+        descriptor,
+        Druids.newScanQueryBuilder()
+              .dataSource(dataSource)
+              .eternityInterval()
+              .resultFormat(ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST)
+              .filters(filter)
+              .columns(columns)
+              .build()
+    );
+  }
+
+  /**
+   * Resolves the query and returns the Scans sent to its only node.
+   */
+  private static List<ScanQuery> captureNodeQueries(final SystemTableDescriptor descriptor, final ScanQuery query)
+  {
     final List<ScanQuery> nodeQueries = new ArrayList<>();
     final SystemTableNodeLocator nodeLocator = Mockito.mock(SystemTableNodeLocator.class);
     final DiscoveryDruidNode discoveryNode = testNode();
@@ -1379,13 +1641,6 @@ public class SystemTableQueryClientTest
         ),
         queryRunner
     );
-    final ScanQuery query = Druids.newScanQueryBuilder()
-                                 .dataSource(dataSource)
-                                 .eternityInterval()
-                                 .resultFormat(ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST)
-                                 .filters(filter)
-                                 .columns(columns)
-                                 .build();
 
     client.createRunner(query)
           .run(QueryPlus.wrap(query), ResponseContext.createEmpty())
