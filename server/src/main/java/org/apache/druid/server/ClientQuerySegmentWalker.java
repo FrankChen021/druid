@@ -942,18 +942,24 @@ public class ClientQuerySegmentWalker implements QuerySegmentWalker
    * <p>
    * {@link QueryToolChest#resultArraySignature} has no type for an aggregator whose intermediate and final types differ,
    * because it doesn't know which of the two the results have.
-   * The context of the subquery tells that.
+   * This method uses the final type, if the subquery finalizes its results.
    * The type must be known, because a sort above a join returns null for each column without a type.
+   * <p>
+   * Intermediate values still have no type.
+   * Data servers get them as JSON and don't convert them back, so they would fail to read them by their type.
    */
   private static <T, QueryType extends Query<T>> RowSignature getResultSignature(
       final QueryType query,
       final QueryToolChest<T, QueryType> toolChest
   )
   {
-    final RowSignature signature = query.getResultRowSignature(
-        query.context().isFinalize(true) ? RowSignature.Finalization.YES : RowSignature.Finalization.NO
-    );
-    return signature == null ? toolChest.resultArraySignature(query) : signature;
+    if (query.context().isFinalize(true)) {
+      final RowSignature signature = query.getResultRowSignature(RowSignature.Finalization.YES);
+      if (signature != null) {
+        return signature;
+      }
+    }
+    return toolChest.resultArraySignature(query);
   }
 
   private static String byteLimitExceededMessage(final long memoryLimit)
