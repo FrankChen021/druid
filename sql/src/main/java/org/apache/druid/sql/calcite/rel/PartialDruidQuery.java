@@ -38,10 +38,12 @@ import org.apache.calcite.rel.core.Sort;
 import org.apache.calcite.rel.core.Window;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rex.RexBuilder;
+import org.apache.calcite.rex.RexCall;
 import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.rex.RexUtil;
 import org.apache.calcite.sql.SqlKind;
+import org.apache.calcite.sql.type.SqlTypeUtil;
 import org.apache.calcite.tools.RelBuilder;
 import org.apache.calcite.util.ImmutableIntList;
 import org.apache.calcite.util.Util;
@@ -545,9 +547,8 @@ public class PartialDruidQuery
         final RelCollation collation = leafRelTraits.getTrait(RelCollationTraitDef.INSTANCE);
         if (plannerContext.featureAvailable(EngineFeature.GROUPBY_IMPLICITLY_SORTS)
             && (collation == null || collation.getFieldCollations().isEmpty())
-            && aggregate.getGroupSets().size() == 1) {
+            && isSortedByGroupingKeys(aggregate, selectProject)) {
           // Druid sorts by grouping keys when grouping. Add the collation.
-          // Note: [aggregate.getGroupSets().size() == 1] above means that collation isn't added for GROUPING SETS.
           return leafRelTraits.plus(convention).plus(computeGroupingCollation());
         }
         // Fall through.
@@ -627,7 +628,10 @@ public class PartialDruidQuery
     } else if (sort != null) {
       return projectCollation(sort.getCollation(), sortProject);
     } else if (aggregate != null) {
-      return isSortedByGroupingKeys(plannerContext) ? computeGroupingCollation() : RelCollations.EMPTY;
+      return plannerContext.featureAvailable(EngineFeature.GROUPBY_IMPLICITLY_SORTS)
+             && isSortedByGroupingKeys(aggregate, selectProject)
+             ? computeGroupingCollation()
+             : RelCollations.EMPTY;
     } else {
       return plannerContext.featureAvailable(EngineFeature.WINDOW_KEEPS_ORDER)
              ? projectCollation(inputCollation, selectProject)
@@ -636,28 +640,39 @@ public class PartialDruidQuery
   }
 
   /**
-   * Whether the groups of {@link #aggregate} are sorted by the grouping keys.
+   * Whether the native engine returns the groups of an aggregate sorted by the grouping keys.
    *
-   * If a key between the first and the last one is a FLOOR of __time, the native engine sorts the groups by time first.
-   * To keep this simple, any expression counts as a FLOOR here.
+   * If one of the keys is a FLOOR of __time, the engine sorts the groups by time first, or last if it is the last key.
+   * So they have another order if the FLOOR lies between other keys.
+   * To keep this simple, any expression with a TIMESTAMP or DATE in it counts as a FLOOR here.
+   * The input column doesn't help, because a subquery can rename __time or cast it to a BIGINT.
+   *
+   * @param keyProject the projection that computes the grouping keys, null if there is none
    */
-  private boolean isSortedByGroupingKeys(final PlannerContext plannerContext)
+  public static boolean isSortedByGroupingKeys(final Aggregate aggregate, @Nullable final Project keyProject)
   {
-    if (!plannerContext.featureAvailable(EngineFeature.GROUPBY_IMPLICITLY_SORTS)
-        || aggregate.getGroupSets().size() != 1) {
+    if (aggregate.getGroupSets().size() != 1) {
+      // GROUPING SETS
       return false;
     }
 
-    if (selectProject != null) {
+    if (keyProject != null) {
       final List<Integer> groupingKeys = aggregate.getGroupSet().asList();
       for (int i = 1; i < groupingKeys.size() - 1; i++) {
-        if (!(selectProject.getProjects().get(groupingKeys.get(i)) instanceof RexInputRef)) {
+        final RexNode key = keyProject.getProjects().get(groupingKeys.get(i));
+        if (!(key instanceof RexInputRef) && usesDatetime(key)) {
           return false;
         }
       }
     }
 
     return true;
+  }
+
+  private static boolean usesDatetime(final RexNode expression)
+  {
+    return SqlTypeUtil.isDatetime(expression.getType())
+           || expression instanceof RexCall call && call.getOperands().stream().anyMatch(PartialDruidQuery::usesDatetime);
   }
 
   /**

@@ -28,8 +28,10 @@ import org.apache.calcite.rel.RelFieldCollation;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.convert.ConverterRule;
 import org.apache.calcite.rel.core.Aggregate;
+import org.apache.calcite.rel.core.Project;
 import org.apache.calcite.rel.logical.LogicalAggregate;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
+import org.apache.druid.sql.calcite.rel.PartialDruidQuery;
 import org.apache.druid.sql.calcite.rel.logical.DruidAggregate;
 import org.apache.druid.sql.calcite.rel.logical.DruidLogicalConvention;
 
@@ -74,9 +76,10 @@ public class DruidAggregateRule extends ConverterRule
   private RelTraitSet deriveTraits(Aggregate aggregate, RelTraitSet traits)
   {
     final RelCollation collation = traits.getTrait(RelCollationTraitDef.INSTANCE);
-    if ((collation == null || collation.getFieldCollations().isEmpty()) && aggregate.getGroupSets().size() == 1) {
+    final Project keyProject = aggregate.getInput().stripped() instanceof Project project ? project : null;
+    if ((collation == null || collation.getFieldCollations().isEmpty())
+        && PartialDruidQuery.isSortedByGroupingKeys(aggregate, keyProject)) {
       // Druid sorts by grouping keys when grouping. Add the collation.
-      // Note: [aggregate.getGroupSets().size() == 1] above means that collation isn't added for GROUPING SETS.
       final List<RelFieldCollation> sortFields = new ArrayList<>();
       for (int i = 0; i < aggregate.getGroupCount(); i++) {
         sortFields.add(new RelFieldCollation(i));

@@ -19,6 +19,7 @@
 
 package org.apache.druid.sql.calcite.rel;
 
+import org.apache.calcite.avatica.util.TimeUnitRange;
 import org.apache.calcite.plan.Convention;
 import org.apache.calcite.plan.ConventionTraitDef;
 import org.apache.calcite.plan.RelOptCluster;
@@ -270,18 +271,44 @@ public class PartialDruidQueryTest extends InitializedNullHandlingTest
   @Test
   public void test_computeInputCollation_groupsWithExpression()
   {
-    final PartialDruidQuery query = PartialDruidQuery.create(input);
-    final PartialDruidQuery projected = query.withSelectProject(
+    // A subquery can rename __time.
+    final RelDataType rowType = DruidTypeSystem.TYPE_FACTORY.builder()
+                                                            .add("a", SqlTypeName.BIGINT)
+                                                            .add("renamed_time", SqlTypeName.TIMESTAMP)
+                                                            .add("c", SqlTypeName.BIGINT)
+                                                            .build();
+    final PartialDruidQuery query = PartialDruidQuery.create(builder.values(rowType).build());
+
+    final PartialDruidQuery timeExpression = query.withSelectProject(
         (Project) builder.push(query.leafRel())
-                         .project(builder.field(A), plusOne(B), builder.field(C))
+                         .project(builder.field(A), floorToMonth(builder.field(B)), builder.field(C))
                          .build()
     );
-
     // The native engine sorts by time first if this expression is a FLOOR of __time.
-    assertInputOrder(outerQuery(groupBy(projected, ImmutableBitSet.of(A, B, C))));
+    assertInputOrder(outerQuery(groupBy(timeExpression, ImmutableBitSet.of(A, B, C))));
     // But not if it's the first or the last grouping key.
-    assertInputOrder(outerQuery(groupBy(projected, ImmutableBitSet.of(B, C))), asc(0), asc(1));
-    assertInputOrder(outerQuery(groupBy(projected, ImmutableBitSet.of(A, B))), asc(0), asc(1));
+    assertInputOrder(outerQuery(groupBy(timeExpression, ImmutableBitSet.of(B, C))), asc(0), asc(1));
+    assertInputOrder(outerQuery(groupBy(timeExpression, ImmutableBitSet.of(A, B))), asc(0), asc(1));
+
+    // A subquery can also cast __time to a BIGINT.
+    final PartialDruidQuery castExpression = query.withSelectProject(
+        (Project) builder.push(query.leafRel())
+                         .project(
+                             builder.field(A),
+                             floorToMonth(builder.cast(builder.field(C), SqlTypeName.TIMESTAMP)),
+                             builder.field(B)
+                         )
+                         .build()
+    );
+    assertInputOrder(outerQuery(groupBy(castExpression, ImmutableBitSet.of(A, B, C))));
+
+    // Expressions without a time don't change the order.
+    final PartialDruidQuery otherExpression = query.withSelectProject(
+        (Project) builder.push(query.leafRel())
+                         .project(builder.field(A), plusOne(C), builder.field(B))
+                         .build()
+    );
+    assertInputOrder(outerQuery(groupBy(otherExpression, ImmutableBitSet.of(A, B, C))), asc(A), asc(B), asc(C));
   }
 
   @Test
@@ -435,6 +462,11 @@ public class PartialDruidQueryTest extends InitializedNullHandlingTest
   private static Sort sort(final PartialDruidQuery query, final RelFieldCollation... orderBy)
   {
     return LogicalSort.create(query.leafRel(), RelCollations.of(orderBy), null, null);
+  }
+
+  private RexNode floorToMonth(final RexNode time)
+  {
+    return builder.call(SqlStdOperatorTable.FLOOR, time, builder.getRexBuilder().makeFlag(TimeUnitRange.MONTH));
   }
 
   private RexNode plusOne(final int column)
