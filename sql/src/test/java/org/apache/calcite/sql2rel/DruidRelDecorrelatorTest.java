@@ -26,6 +26,7 @@ import org.apache.calcite.rel.core.JoinRelType;
 import org.apache.calcite.sql.fun.SqlStdOperatorTable;
 import org.apache.calcite.tools.Frameworks;
 import org.apache.calcite.tools.RelBuilder;
+import org.apache.calcite.util.ImmutableBitSet;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -78,6 +79,18 @@ public class DruidRelDecorrelatorTest
                   .aggregate(relBuilder.groupKey(0), relBuilder.max(relBuilder.field(0)))
                   .build();
     Assertions.assertEquals(List.of(true, false), isNeverNull(innerAggregate));
+
+    // The columns are l.x, l.y and r.x. Only l.y is in both GROUPING SETS.
+    final RelNode groupingSets =
+        relBuilder.push(join(JoinRelType.INNER))
+                  .aggregate(
+                      relBuilder.groupKey(
+                          ImmutableBitSet.of(0, 1, 2),
+                          List.of(ImmutableBitSet.of(0, 1), ImmutableBitSet.of(1, 2))
+                      )
+                  )
+                  .build();
+    Assertions.assertEquals(List.of(false, true, false), isNeverNull(groupingSets));
 
     final RelNode project =
         relBuilder.push(join(JoinRelType.INNER))

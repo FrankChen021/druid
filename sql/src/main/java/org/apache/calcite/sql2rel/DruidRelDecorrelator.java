@@ -32,27 +32,34 @@ import org.apache.calcite.rel.core.Filter;
 import org.apache.calcite.rel.core.Join;
 import org.apache.calcite.rel.core.JoinRelType;
 import org.apache.calcite.rel.core.Project;
-import org.apache.calcite.rex.RexCall;
+import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.rex.RexNode;
-import org.apache.calcite.rex.RexUtil;
-import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.tools.RelBuilder;
 import org.apache.calcite.util.ImmutableBitSet;
+import org.apache.calcite.util.Pair;
 import org.apache.druid.error.DruidException;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.NavigableMap;
+import java.util.TreeMap;
 
 /**
  * Turns correlated subqueries into joins like {@link RelDecorrelator}, but without losing rows with a NULL.
  *
  * The join compares the outer columns that a subquery uses with "IS NOT DISTINCT FROM",
  * or with "=" if a column can't be NULL.
- * {@link RelDecorrelator} takes every outer column in the condition of a LEFT JOIN for one that can't be NULL.
- * But "foo l LEFT JOIN foo r ON l.dim2 = r.dim1" also returns the rows with a NULL in "l.dim2".
- * With "=", these rows would not find the result of their subquery.
+ * {@link RelDecorrelator} also uses "=" for some columns that can be NULL,
+ * and then the rows with a NULL don't find the result of their subquery:
+ * <ul>
+ * <li>Columns in the condition of a LEFT JOIN.
+ * But "foo l LEFT JOIN foo r ON l.dim2 = r.dim1" also returns the rows with a NULL in "l.dim2".</li>
+ * <li>Columns that aren't in all GROUPING SETS.</li>
+ * </ul>
  *
  * This class is in a package of Calcite, because the class Frame is only visible there.
  */
@@ -92,6 +99,11 @@ public class DruidRelDecorrelator extends RelDecorrelator
     return RelOptUtil.propagateRelHints(newRootRel, true);
   }
 
+  /**
+   * Turns a correlated subquery into a join.
+   * Does the same as {@link RelDecorrelator}, except that {@link #isNeverNull} decides how the join compares a column.
+   * The check of {@link RelDecorrelator} is private, so this method can't call the one that it overrides.
+   */
   @Nullable
   @Override
   public Frame decorrelateRel(
@@ -100,45 +112,65 @@ public class DruidRelDecorrelator extends RelDecorrelator
       final boolean parentPropagatesNullValues
   )
   {
-    final Frame frame = super.decorrelateRel(rel, isCorVarDefined, parentPropagatesNullValues);
-    if (frame == null || !(frame.r instanceof Join join)) {
-      return frame;
+    final Frame leftFrame = getInvoke(rel.getLeft(), isCorVarDefined, rel, parentPropagatesNullValues);
+    if (leftFrame == null) {
+      return null;
     }
+
+    frameStack.push(Pair.of(rel.getCorrelationId(), leftFrame));
+    final Frame rightFrame = getInvoke(
+        rel.getRight(),
+        true,
+        rel,
+        rel.getJoinType() == JoinRelType.LEFT || parentPropagatesNullValues
+    );
+    frameStack.pop();
+    if (rightFrame == null || rightFrame.corDefOutputs.isEmpty()) {
+      return null;
+    }
+
+    final RelDataType leftType = leftFrame.r.getRowType();
+    final RelDataType rightType = rightFrame.r.getRowType();
+    final int leftFieldCount = leftType.getFieldCount();
 
     // Each condition compares an outer column on the left side with the same column on the right side,
     // which contains the result of the subquery for each value.
-    final int leftFieldCount = join.getLeft().getRowType().getFieldCount();
+    // The outer columns that come from nodes above this one are compared there.
     final List<RexNode> conditions = new ArrayList<>();
-    boolean changed = false;
-    for (final RexNode condition : RelOptUtil.conjunctions(join.getCondition())) {
-      if (condition.isA(SqlKind.EQUALS)
-          && ((RexCall) condition).getOperands().get(1) instanceof RexInputRef rightRef
-          && rightRef.getIndex() >= leftFieldCount
-          && !isNeverNull(join.getRight(), rightRef.getIndex() - leftFieldCount)) {
-        conditions.add(relBuilder.isNotDistinctFrom(((RexCall) condition).getOperands().get(0), rightRef));
-        changed = true;
+    final NavigableMap<CorDef, Integer> corDefOutputs = new TreeMap<>();
+    for (final Map.Entry<CorDef, Integer> entry : rightFrame.corDefOutputs.entrySet()) {
+      final CorDef corDef = entry.getKey();
+      final int rightColumn = entry.getValue();
+      if (corDef.corr.equals(rel.getCorrelationId())) {
+        final RexNode leftRef = RexInputRef.of(leftFrame.oldToNewOutputs.get(corDef.field), leftType);
+        final RexNode rightRef =
+            new RexInputRef(leftFieldCount + rightColumn, rightType.getFieldList().get(rightColumn).getType());
+        conditions.add(
+            isNeverNull(rightFrame.r, rightColumn)
+            ? relBuilder.equals(leftRef, rightRef)
+            : relBuilder.isNotDistinctFrom(leftRef, rightRef)
+        );
       } else {
-        conditions.add(condition);
+        corDefOutputs.put(corDef, leftFieldCount + rightColumn);
       }
     }
-    if (!changed) {
-      return frame;
-    }
+    corDefOutputs.putAll(leftFrame.corDefOutputs);
 
-    final RelNode newJoin = join.copy(
-        join.getTraitSet(),
-        RexUtil.composeConjunction(relBuilder.getRexBuilder(), conditions),
-        join.getLeft(),
-        join.getRight(),
-        join.getJoinType(),
-        join.isSemiJoinDone()
+    final int oldLeftFieldCount = rel.getLeft().getRowType().getFieldCount();
+    final Map<Integer, Integer> oldToNewOutputs = new HashMap<>(leftFrame.oldToNewOutputs);
+    rightFrame.oldToNewOutputs.forEach(
+        (oldColumn, newColumn) -> oldToNewOutputs.put(oldLeftFieldCount + oldColumn, leftFieldCount + newColumn)
     );
-    return register(rel, newJoin, frame.oldToNewOutputs, frame.corDefOutputs);
+
+    final RelNode join =
+        relBuilder.push(leftFrame.r).push(rightFrame.r).join(rel.getJoinType(), conditions).build();
+    return register(rel, join, oldToNewOutputs, corDefOutputs);
   }
 
   /**
    * Returns true only if a column can't be NULL.
-   * {@link RelDecorrelator} has the same check, but there the condition of an outer join counts, too.
+   * {@link RelDecorrelator} has the same check, but that one is wrong for outer joins and GROUPING SETS,
+   * and fails if the column is the result of an aggregate function.
    * Here a join condition only counts if the join removes all rows without a match.
    */
   @VisibleForTesting
@@ -150,7 +182,9 @@ public class DruidRelDecorrelator extends RelDecorrelator
       return project.getProjects().get(column) instanceof RexInputRef inputRef
              && isNeverNull(project.getInput(), inputRef.getIndex());
     } else if (rel instanceof Aggregate aggregate) {
+      // A GROUPING SET without the column returns a NULL for it.
       return column < aggregate.getGroupCount()
+             && ImmutableBitSet.allContain(aggregate.getGroupSets(), aggregate.getGroupSet().nth(column))
              && isNeverNull(aggregate.getInput(), aggregate.getGroupSet().nth(column));
     } else if (rel instanceof Filter filter) {
       return Strong.isNotTrue(filter.getCondition(), ImmutableBitSet.of(column))

@@ -3102,6 +3102,49 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testNestedCorrelatedSubqueriesOverLeftJoin()
+  {
+    // The subqueries read joins with the distinct values of the outer columns, which can't be vectorized.
+    cannotVectorize();
+
+    // Counts the rows with the same dim2, without the first one. The inner subquery uses columns of both outer queries.
+    // dim2 is NULL for m1 = 2 and m1 = 6.
+    testBuilder()
+        .sql(
+            """
+                SELECT
+                  l.m1,
+                  (
+                    SELECT COUNT(*)
+                    FROM foo q
+                    WHERE q.m1 > (
+                      SELECT MIN(n.m1)
+                      FROM foo n
+                      WHERE n.dim2 IS NOT DISTINCT FROM l.dim2 AND n.dim2 IS NOT DISTINCT FROM q.dim2
+                    )
+                  )
+                FROM foo l
+                LEFT JOIN foo r ON l.dim2 = r.dim1"""
+        )
+        // Unordered, since sort-merge joins return rows in join key order.
+        .expectedResults(
+            new UnorderedResultsVerifier(
+                ImmutableList.of(
+                    new Object[]{1.0f, 1L},
+                    new Object[]{2.0f, 1L},
+                    new Object[]{3.0f, 0L},
+                    new Object[]{4.0f, 1L},
+                    new Object[]{5.0f, 0L},
+                    new Object[]{6.0f, 1L}
+                ),
+                ResultMatchMode.EQUALS,
+                null
+            )
+        )
+        .run();
+  }
+
+  @Test
   public void testLateralSubqueryOverLeftJoin()
   {
     // The subquery reads the join with the distinct values of dim2, which can't be vectorized.
