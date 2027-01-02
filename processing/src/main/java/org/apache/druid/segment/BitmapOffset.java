@@ -123,6 +123,14 @@ public class BitmapOffset extends Offset
   }
 
   private final String fullness;
+  /**
+   * First offset, inclusive, that this object may return. Set bits of the bitmap below this are skipped.
+   */
+  private final int startOffset;
+  /**
+   * Last offset, exclusive, that this object may return. Set bits of the bitmap at or above this are skipped.
+   */
+  private final int endOffset;
   private IntIterator iterator;
   private final IntIterator iteratorForReset;
   private final int valueForReset;
@@ -153,16 +161,39 @@ public class BitmapOffset extends Offset
 
   public static BitmapOffset of(ImmutableBitmap bitmapIndex, boolean descending, long numRows)
   {
-    return new BitmapOffset(bitmapIndex, descending, numRows);
+    return new BitmapOffset(bitmapIndex, descending, numRows, 0, Integer.MAX_VALUE);
   }
 
-  private BitmapOffset(ImmutableBitmap bitmapIndex, boolean descending, long numRows)
+  /**
+   * Creates an offset over the set bits of "bitmapIndex" that are in the range from "startOffset" (inclusive) to
+   * "endOffset" (exclusive). Set bits outside of the range are skipped without being returned.
+   *
+   * @param bitmapIndex bitmap of offsets
+   * @param descending  whether to iterate from the highest offset to the lowest
+   * @param numRows     number of rows of the segment, used to compute the fullness of the bitmap
+   * @param startOffset first offset that may be returned, inclusive
+   * @param endOffset   last offset that may be returned, exclusive
+   */
+  public static BitmapOffset of(
+      ImmutableBitmap bitmapIndex,
+      boolean descending,
+      long numRows,
+      int startOffset,
+      int endOffset
+  )
+  {
+    return new BitmapOffset(bitmapIndex, descending, numRows, startOffset, endOffset);
+  }
+
+  private BitmapOffset(ImmutableBitmap bitmapIndex, boolean descending, long numRows, int startOffset, int endOffset)
   {
     this.fullness = factorizeFullness(bitmapIndex.size(), numRows);
+    this.startOffset = startOffset;
+    this.endOffset = endOffset;
     this.iterator = newIterator(bitmapIndex, descending);
-    increment();
-    // It's important to set iteratorForReset and valueForReset after calling increment(), because only after that the
-    // iterator and the value are in proper initial state.
+    this.value = seekToFirstValue(iterator, descending, startOffset, endOffset);
+    // It's important to set iteratorForReset and valueForReset after seeking to the first value, because only after
+    // that the iterator and the value are in proper initial state.
     this.iteratorForReset = iterator.clone();
     this.valueForReset = value;
   }
@@ -177,10 +208,41 @@ public class BitmapOffset extends Offset
   }
 
   /**
+   * Advances "iterator" past the values that come before the range from "startOffset" (inclusive) to "endOffset"
+   * (exclusive) in iteration order, and returns the first value in the range, or {@link #INVALID_VALUE} if there is
+   * none. Uses {@link PeekableIntIterator#advanceIfNeeded} to skip those values when the iterator supports it.
+   */
+  private static int seekToFirstValue(
+      final IntIterator iterator,
+      final boolean descending,
+      final int startOffset,
+      final int endOffset
+  )
+  {
+    if (startOffset >= endOffset) {
+      return INVALID_VALUE;
+    }
+    if (iterator instanceof PeekableIntIterator) {
+      // For descending iterators (see getReverseBitmapOffsetIterator), advanceIfNeeded skips values that are larger
+      // than its argument.
+      ((PeekableIntIterator) iterator).advanceIfNeeded(descending ? endOffset - 1 : startOffset);
+    }
+    while (iterator.hasNext()) {
+      final int next = iterator.next();
+      if (descending ? next < endOffset : next >= startOffset) {
+        return next >= startOffset && next < endOffset ? next : INVALID_VALUE;
+      }
+    }
+    return INVALID_VALUE;
+  }
+
+  /**
    * Constructor for {@link #clone()}.
    */
   private BitmapOffset(
       String fullness,
+      int startOffset,
+      int endOffset,
       IntIterator iterator,
       int value,
       @Nullable IntIterator iteratorForMark,
@@ -188,6 +250,8 @@ public class BitmapOffset extends Offset
   )
   {
     this.fullness = fullness;
+    this.startOffset = startOffset;
+    this.endOffset = endOffset;
     this.iterator = iterator;
     this.iteratorForReset = iterator.clone();
     this.valueForReset = value;
@@ -200,7 +264,9 @@ public class BitmapOffset extends Offset
   public void increment()
   {
     if (iterator.hasNext()) {
-      value = iterator.next();
+      final int next = iterator.next();
+      // Values are visited in order, so once one is outside of the range, all the following ones are too.
+      value = next >= startOffset && next < endOffset ? next : INVALID_VALUE;
     } else {
       value = INVALID_VALUE;
     }
@@ -233,6 +299,8 @@ public class BitmapOffset extends Offset
   {
     return new BitmapOffset(
         fullness,
+        startOffset,
+        endOffset,
         iterator.clone(),
         value,
         iteratorForMark != null ? iteratorForMark.clone() : null,

@@ -26,17 +26,28 @@ import org.apache.druid.segment.data.ReadableOffset;
 public class SimpleDescendingOffset extends SimpleSettableOffset
 {
   private final int rowCount;
+  private final int minOffset;
   private final int initialOffset;
   private int currentOffset;
 
   public SimpleDescendingOffset(int rowCount)
   {
-    this(rowCount - 1, rowCount);
+    this(0, rowCount);
   }
 
-  private SimpleDescendingOffset(int initialOffset, int rowCount)
+  /**
+   * Creates an offset that iterates, in descending order, over the rows from "rowCount - 1" down to "minOffset"
+   * (inclusive).
+   */
+  public SimpleDescendingOffset(int minOffset, int rowCount)
+  {
+    this(rowCount - 1, minOffset, rowCount);
+  }
+
+  private SimpleDescendingOffset(int initialOffset, int minOffset, int rowCount)
   {
     this.rowCount = rowCount;
+    this.minOffset = minOffset;
     this.initialOffset = initialOffset;
     this.currentOffset = initialOffset;
   }
@@ -50,7 +61,7 @@ public class SimpleDescendingOffset extends SimpleSettableOffset
   @Override
   public boolean withinBounds()
   {
-    return currentOffset >= 0;
+    return currentOffset >= minOffset;
   }
 
   @Override
@@ -68,7 +79,7 @@ public class SimpleDescendingOffset extends SimpleSettableOffset
   @Override
   public Offset clone()
   {
-    return new SimpleDescendingOffset(currentOffset, rowCount);
+    return new SimpleDescendingOffset(currentOffset, minOffset, rowCount);
   }
 
   @Override

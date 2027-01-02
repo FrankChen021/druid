@@ -34,7 +34,10 @@ public class SimpleAscendingOffset extends SimpleSettableOffset
     this(0, rowCount);
   }
 
-  private SimpleAscendingOffset(int initialOffset, int rowCount)
+  /**
+   * Creates an offset that iterates over the rows from "initialOffset" (inclusive) to "rowCount" (exclusive).
+   */
+  public SimpleAscendingOffset(int initialOffset, int rowCount)
   {
     this.initialOffset = initialOffset;
     this.currentOffset = initialOffset;
