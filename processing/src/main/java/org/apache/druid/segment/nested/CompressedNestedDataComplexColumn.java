@@ -22,22 +22,25 @@ package org.apache.druid.segment.nested;
 import com.google.common.base.Supplier;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
-import com.google.common.collect.Sets;
 import com.google.common.primitives.Doubles;
 import org.apache.druid.collections.bitmap.ImmutableBitmap;
 import org.apache.druid.common.semantic.SemanticUtils;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.java.util.common.IAE;
 import org.apache.druid.java.util.common.ISE;
+import org.apache.druid.java.util.common.Numbers;
 import org.apache.druid.java.util.common.Pair;
 import org.apache.druid.java.util.common.RE;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.java.util.common.io.Closer;
+import org.apache.druid.math.expr.ExprEval;
+import org.apache.druid.math.expr.ExpressionType;
 import org.apache.druid.query.extraction.ExtractionFn;
 import org.apache.druid.query.monomorphicprocessing.RuntimeShapeInspector;
 import org.apache.druid.segment.BaseSingleValueDimensionSelector;
 import org.apache.druid.segment.ColumnSelectorFactory;
 import org.apache.druid.segment.ColumnValueSelector;
+import org.apache.druid.segment.DimensionHandlerUtils;
 import org.apache.druid.segment.DimensionSelector;
 import org.apache.druid.segment.NilColumnValueSelector;
 import org.apache.druid.segment.ObjectColumnSelector;
@@ -49,7 +52,6 @@ import org.apache.druid.segment.column.ColumnIndexSupplier;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.DictionaryEncodedColumn;
 import org.apache.druid.segment.column.StringEncodingStrategies;
-import org.apache.druid.segment.column.TypeSignature;
 import org.apache.druid.segment.column.TypeStrategies;
 import org.apache.druid.segment.column.TypeStrategy;
 import org.apache.druid.segment.column.ValueType;
@@ -87,10 +89,13 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
@@ -574,45 +579,24 @@ public abstract class CompressedNestedDataComplexColumn<TKeyDictionary extends I
       ).getColumn();
       return col.makeDimensionSelector(readableOffset, extractionFn);
     } else if (field instanceof NestedArrayElement) {
-      final NestedArrayElement arrayField = (NestedArrayElement) field;
-      final int elementNumber = arrayField.elementNumber;
-      if (elementNumber < 0) {
-        throw new IAE(
-            "Cannot make array element selector for path [%s], negative array index not supported for this selector",
-            path
-        );
-      }
-      ColumnValueSelector<?> arraySelector = getColumnHolder(
-          arrayField.nestedField.fieldName,
-          arrayField.nestedField.fieldIndex
-      ).getColumn().makeColumnValueSelector(readableOffset);
+      final ColumnValueSelector<?> elementSelector = makeColumnValueSelector(field, readableOffset);
       return new BaseSingleValueDimensionSelector()
       {
         @Nullable
         @Override
         protected String getValue()
         {
-          Object o = arraySelector.getObject();
-          if (o instanceof Object[]) {
-            Object[] array = (Object[]) o;
-            if (elementNumber < array.length) {
-              Object element = array[elementNumber];
-              if (element == null) {
-                return null;
-              }
-              return String.valueOf(element);
-            }
-          }
-          return null;
+          final Object element = elementSelector.getObject();
+          final String value = element == null || element instanceof Object[] ? null : String.valueOf(element);
+          return extractionFn == null ? value : extractionFn.apply(value);
         }
 
         @Override
         public void inspectRuntimeShape(RuntimeShapeInspector inspector)
         {
-          arraySelector.inspectRuntimeShape(inspector);
+          elementSelector.inspectRuntimeShape(inspector);
         }
       };
-
     }
     return DimensionSelector.constant(null);
   }
@@ -631,74 +615,72 @@ public abstract class CompressedNestedDataComplexColumn<TKeyDictionary extends I
       ReadableOffset readableOffset
   )
   {
-    Field field = getNestedFieldOrNestedArrayElementFromPath(path);
+    return makeColumnValueSelector(getNestedFieldOrNestedArrayElementFromPath(path), readableOffset);
+  }
+
+  private ColumnValueSelector<?> makeColumnValueSelector(@Nullable Field field, ReadableOffset readableOffset)
+  {
     if (field instanceof NestedField) {
       final NestedField nestedField = (NestedField) field;
       return getColumnHolder(nestedField.fieldName, nestedField.fieldIndex).getColumn()
                                                                            .makeColumnValueSelector(readableOffset);
     } else if (field instanceof NestedArrayElement) {
-      final NestedArrayElement arrayField = (NestedArrayElement) field;
-      final int elementNumber = arrayField.elementNumber;
+      final NestedArrayElement arrayElement = (NestedArrayElement) field;
+      final int elementNumber = arrayElement.elementNumber;
       if (elementNumber < 0) {
         throw DruidException.forPersona(DruidException.Persona.USER)
                             .ofCategory(DruidException.Category.INVALID_INPUT)
                             .build(
-                                "Cannot make array element selector for path [%s], negative array index not supported for this selector",
-                                path
+                                "Cannot make array element selector for path [%s[%s]], negative array index not supported for this selector",
+                                arrayElement.arrayField.fieldName,
+                                elementNumber
                             );
       }
-      ColumnValueSelector<?> arraySelector = getColumnHolder(
-          arrayField.nestedField.fieldName,
-          arrayField.nestedField.fieldIndex
-      ).getColumn().makeColumnValueSelector(readableOffset);
+      final ColumnValueSelector<?> arraySelector = makeColumnValueSelector(arrayElement.arrayField, readableOffset);
+      final ColumnValueSelector<?> elementSelector = makeColumnValueSelector(arrayElement.elementField, readableOffset);
       return new ColumnValueSelector<>()
       {
         @Override
         public boolean isNull()
         {
-          Object o = getObject();
-          return !(o instanceof Number);
+          return DimensionHandlerUtils.isNumericNull(getObject());
         }
 
         @Override
         public long getLong()
         {
-          Object o = getObject();
-          return o instanceof Number ? ((Number) o).longValue() : 0L;
+          return Numbers.tryParseLong(getObject(), 0L);
         }
 
         @Override
         public float getFloat()
         {
-          Object o = getObject();
-          return o instanceof Number ? ((Number) o).floatValue() : 0f;
+          return Numbers.tryParseFloat(getObject(), 0f);
         }
 
         @Override
         public double getDouble()
         {
-          Object o = getObject();
-          return o instanceof Number ? ((Number) o).doubleValue() : 0.0;
+          return Numbers.tryParseDouble(getObject(), 0.0);
         }
 
         @Override
         public void inspectRuntimeShape(RuntimeShapeInspector inspector)
         {
-          arraySelector.inspectRuntimeShape(inspector);
+          inspector.visit("arraySelector", arraySelector);
+          inspector.visit("elementSelector", elementSelector);
         }
 
         @Nullable
         @Override
         public Object getObject()
         {
-          Object o = arraySelector.getObject();
+          final Object o = arraySelector.getObject();
           if (o instanceof Object[]) {
-            Object[] array = (Object[]) o;
-            if (elementNumber < array.length) {
-              return array[elementNumber];
-            }
+            final Object[] array = (Object[]) o;
+            return elementNumber < array.length ? array[elementNumber] : null;
           }
-          return null;
+          return elementSelector.getObject();
         }
 
         @Override
@@ -727,9 +709,10 @@ public abstract class CompressedNestedDataComplexColumn<TKeyDictionary extends I
           nestedField.fieldIndex
       ).getColumn();
       return col.makeSingleValueDimensionVectorSelector(readableOffset);
-    } else {
-      return NilVectorSelector.create(readableOffset);
+    } else if (field instanceof NestedArrayElement) {
+      throw DruidException.defensive("Array element [%s] is not dictionary encoded", path);
     }
+    return NilVectorSelector.create(readableOffset);
   }
 
   /**
@@ -746,26 +729,32 @@ public abstract class CompressedNestedDataComplexColumn<TKeyDictionary extends I
       ReadableVectorOffset readableOffset
   )
   {
-    final Field field = getNestedFieldOrNestedArrayElementFromPath(path);
+    return makeVectorObjectSelector(getNestedFieldOrNestedArrayElementFromPath(path), readableOffset);
+  }
+
+  private VectorObjectSelector makeVectorObjectSelector(@Nullable Field field, ReadableVectorOffset readableOffset)
+  {
     if (field instanceof NestedField) {
       NestedField nestedField = (NestedField) field;
       return getColumnHolder(nestedField.fieldName, nestedField.fieldIndex).getColumn()
                                                                            .makeVectorObjectSelector(readableOffset);
     } else if (field instanceof NestedArrayElement) {
-      final NestedArrayElement arrayField = (NestedArrayElement) field;
-      final int elementNumber = arrayField.elementNumber;
+      final NestedArrayElement arrayElement = (NestedArrayElement) field;
+      final int elementNumber = arrayElement.elementNumber;
       if (elementNumber < 0) {
         throw DruidException.forPersona(DruidException.Persona.USER)
                             .ofCategory(DruidException.Category.INVALID_INPUT)
                             .build(
-                                "Cannot make array element selector for path [%s], negative array index not supported for this selector",
-                                path
+                                "Cannot make array element selector for path [%s[%s]], negative array index not supported for this selector",
+                                arrayElement.arrayField.fieldName,
+                                elementNumber
                             );
       }
-      VectorObjectSelector arraySelector = getColumnHolder(
-          arrayField.nestedField.fieldName,
-          arrayField.nestedField.fieldIndex
-      ).getColumn().makeVectorObjectSelector(readableOffset);
+      if (arrayElement.elementField != null
+          || getFieldTypes(arrayElement.arrayField).stream().anyMatch(type -> !type.isArray())) {
+        return makeRowByRowVectorObjectSelector(arrayElement, readableOffset);
+      }
+      final VectorObjectSelector arraySelector = makeVectorObjectSelector(arrayElement.arrayField, readableOffset);
       return new VectorObjectSelector()
       {
         private final Object[] elements = new Object[arraySelector.getMaxVectorSize()];
@@ -832,21 +821,7 @@ public abstract class CompressedNestedDataComplexColumn<TKeyDictionary extends I
       return getColumnHolder(nestedField.fieldName, nestedField.fieldIndex).getColumn()
                                                                            .makeVectorValueSelector(readableOffset);
     } else if (field instanceof NestedArrayElement) {
-      final NestedArrayElement arrayField = (NestedArrayElement) field;
-      final int elementNumber = arrayField.elementNumber;
-      if (elementNumber < 0) {
-        throw DruidException.forPersona(DruidException.Persona.USER)
-                            .ofCategory(DruidException.Category.INVALID_INPUT)
-                            .build(
-                                "Cannot make array element selector for path [%s], negative array index not supported for this selector",
-                                path
-                            );
-      }
-      VectorObjectSelector arraySelector = getColumnHolder(
-          arrayField.nestedField.fieldName,
-          arrayField.nestedField.fieldIndex
-      ).getColumn().makeVectorObjectSelector(readableOffset);
-
+      final VectorObjectSelector elementSelector = makeVectorObjectSelector(field, readableOffset);
       return new VectorValueSelector()
       {
         private final long[] longs = new long[readableOffset.getMaxVectorSize()];
@@ -858,49 +833,23 @@ public abstract class CompressedNestedDataComplexColumn<TKeyDictionary extends I
         private void computeNumbers()
         {
           if (readableOffset.getId() != id) {
-            final Object[] maybeArrays = arraySelector.getObjectVector();
-            for (int i = 0; i < arraySelector.getCurrentVectorSize(); i++) {
-              Object maybeArray = maybeArrays[i];
-              if (maybeArray instanceof Object[]) {
-                Object[] anArray = (Object[]) maybeArray;
-                if (elementNumber < anArray.length) {
-                  if (anArray[elementNumber] instanceof Number) {
-                    Number n = (Number) anArray[elementNumber];
-                    longs[i] = n.longValue();
-                    doubles[i] = n.doubleValue();
-                    floats[i] = n.floatValue();
-                    nulls[i] = false;
-                  } else {
-                    Double d = anArray[elementNumber] instanceof String
-                               ? Doubles.tryParse((String) anArray[elementNumber])
-                               : null;
-                    if (d != null) {
-                      longs[i] = d.longValue();
-                      doubles[i] = d;
-                      floats[i] = d.floatValue();
-                      nulls[i] = false;
-                    } else {
-                      nullElement(i);
-                    }
-                  }
-                } else {
-                  nullElement(i);
-                }
+            final Object[] elements = elementSelector.getObjectVector();
+            for (int i = 0; i < elementSelector.getCurrentVectorSize(); i++) {
+              final Number number;
+              if (elements[i] instanceof Number) {
+                number = (Number) elements[i];
+              } else if (elements[i] instanceof String) {
+                number = Doubles.tryParse((String) elements[i]);
               } else {
-                // not an array?
-                nullElement(i);
+                number = null;
               }
+              longs[i] = number == null ? 0L : number.longValue();
+              doubles[i] = number == null ? 0.0 : number.doubleValue();
+              floats[i] = number == null ? 0f : number.floatValue();
+              nulls[i] = number == null;
             }
             id = readableOffset.getId();
           }
-        }
-
-        private void nullElement(int i)
-        {
-          longs[i] = 0L;
-          doubles[i] = 0L;
-          floats[i] = 0L;
-          nulls[i] = true;
         }
 
         @Override
@@ -943,38 +892,88 @@ public abstract class CompressedNestedDataComplexColumn<TKeyDictionary extends I
         @Override
         public int getMaxVectorSize()
         {
-          return arraySelector.getMaxVectorSize();
+          return elementSelector.getMaxVectorSize();
         }
 
         @Override
         public int getCurrentVectorSize()
         {
-          return arraySelector.getCurrentVectorSize();
+          return elementSelector.getCurrentVectorSize();
         }
       };
     }
     return NilVectorSelector.create(readableOffset);
   }
 
+  /**
+   * Makes a vector selector on top of {@link #makeColumnValueSelector(Field, ReadableOffset)}.
+   * The vector selectors of the fields can't be used for an element that is in two fields,
+   * because each of them casts its values to the type of its own field.
+   * They can't be used for a field with arrays and scalars either,
+   * because they turn the scalars into arrays with one element.
+   */
+  private VectorObjectSelector makeRowByRowVectorObjectSelector(
+      NestedArrayElement arrayElement,
+      ReadableVectorOffset readableOffset
+  )
+  {
+    final AtomicInteger row = new AtomicInteger(-1);
+    final ColumnValueSelector<?> selector = makeColumnValueSelector(arrayElement, new AtomicIntegerReadableOffset(row));
+    final ExpressionType type = ExpressionType.fromColumnTypeStrict(
+        ColumnType.leastRestrictiveType(getFieldTypes(arrayElement))
+    );
+    return new VectorObjectSelector()
+    {
+      private final Object[] objects = new Object[readableOffset.getMaxVectorSize()];
+      private int id = ReadableVectorInspector.NULL_ID;
+
+      @Override
+      public Object[] getObjectVector()
+      {
+        if (readableOffset.getId() != id) {
+          for (int i = 0; i < readableOffset.getCurrentVectorSize(); i++) {
+            row.set(readableOffset.getOffset(i));
+            objects[i] = ExprEval.ofType(type, selector.getObject()).value();
+          }
+          id = readableOffset.getId();
+        }
+        return objects;
+      }
+
+      @Override
+      public int getMaxVectorSize()
+      {
+        return readableOffset.getMaxVectorSize();
+      }
+
+      @Override
+      public int getCurrentVectorSize()
+      {
+        return readableOffset.getCurrentVectorSize();
+      }
+    };
+  }
 
   @Nullable
   @Override
   public Set<ColumnType> getFieldTypes(List<NestedPathPart> path)
   {
-    final Field field = getNestedFieldOrNestedArrayElementFromPath(path);
+    return getFieldTypes(getNestedFieldOrNestedArrayElementFromPath(path));
+  }
+
+  @Nullable
+  private Set<ColumnType> getFieldTypes(@Nullable Field field)
+  {
     if (field instanceof NestedField) {
       return FieldTypeInfo.convertToSet(fieldInfo.getTypes(((NestedField) field).fieldIndex).getByteValue());
     } else if (field instanceof NestedArrayElement) {
-      final NestedArrayElement arrayField = (NestedArrayElement) field;
-      final Set<ColumnType> arrayFieldTypes = FieldTypeInfo.convertToSet(fieldInfo.getTypes(arrayField.nestedField.fieldIndex)
-                                                                                  .getByteValue());
-      final Set<ColumnType> elementTypes = Sets.newHashSetWithExpectedSize(arrayFieldTypes.size());
-      for (ColumnType type : arrayFieldTypes) {
-        if (type.isArray()) {
-          elementTypes.add((ColumnType) type.getElementType());
-        } else {
-          elementTypes.add(type);
-        }
+      final NestedArrayElement arrayElement = (NestedArrayElement) field;
+      final Set<ColumnType> elementTypes = new HashSet<>();
+      for (ColumnType type : getFieldTypes(arrayElement.arrayField)) {
+        elementTypes.add(type.isArray() ? (ColumnType) type.getElementType() : type);
+      }
+      if (arrayElement.elementField != null) {
+        elementTypes.addAll(getFieldTypes(arrayElement.elementField));
       }
       return elementTypes;
     }
@@ -985,30 +984,8 @@ public abstract class CompressedNestedDataComplexColumn<TKeyDictionary extends I
   @Override
   public ColumnType getFieldLogicalType(List<NestedPathPart> path)
   {
-    final Field field = getNestedFieldOrNestedArrayElementFromPath(path);
-    if (field instanceof NestedField) {
-      final Set<ColumnType> fieldTypes = FieldTypeInfo.convertToSet(fieldInfo.getTypes(((NestedField) field).fieldIndex)
-                                                                             .getByteValue());
-      return ColumnType.leastRestrictiveType(fieldTypes);
-    } else if (field instanceof NestedArrayElement) {
-      final NestedArrayElement arrayField = (NestedArrayElement) field;
-      final Set<ColumnType> arrayFieldTypes = FieldTypeInfo.convertToSet(fieldInfo.getTypes(arrayField.nestedField.fieldIndex)
-                                                                                  .getByteValue());
-      ColumnType leastRestrictiveType = null;
-      for (ColumnType type : arrayFieldTypes) {
-        if (type.isArray()) {
-          leastRestrictiveType = ColumnType.leastRestrictiveType(
-              leastRestrictiveType,
-              (ColumnType) type.getElementType()
-          );
-        } else {
-          leastRestrictiveType = ColumnType.leastRestrictiveType(leastRestrictiveType, type);
-        }
-      }
-      return leastRestrictiveType;
-
-    }
-    return null;
+    final Set<ColumnType> types = getFieldTypes(path);
+    return types == null ? null : ColumnType.leastRestrictiveType(types);
   }
 
   @Nullable
@@ -1016,11 +993,10 @@ public abstract class CompressedNestedDataComplexColumn<TKeyDictionary extends I
   public BaseColumnHolder getColumnHolder(List<NestedPathPart> path)
   {
     final Field field = getNestedFieldOrNestedArrayElementFromPath(path);
-    if (field instanceof NestedField) {
-      final NestedField nestedField = (NestedField) field;
-      return getColumnHolder(nestedField.fieldName, nestedField.fieldIndex);
-    }
-    return null;
+    final NestedField nestedField = field instanceof NestedArrayElement
+                                    ? ((NestedArrayElement) field).elementField
+                                    : (NestedField) field;
+    return nestedField == null ? null : getColumnHolder(nestedField.fieldName, nestedField.fieldIndex);
   }
 
   @Nullable
@@ -1040,24 +1016,9 @@ public abstract class CompressedNestedDataComplexColumn<TKeyDictionary extends I
   @Override
   public boolean isNumeric(List<NestedPathPart> path)
   {
-    final Field field = getNestedFieldOrNestedArrayElementFromPath(path);
-    if (field instanceof NestedField) {
-      final NestedField nestedField = (NestedField) field;
-      return getColumnHolder(nestedField.fieldName, nestedField.fieldIndex).getCapabilities().isNumeric();
-    } else if (field instanceof NestedArrayElement) {
-      final NestedArrayElement element = (NestedArrayElement) field;
-      final TypeSignature<ValueType> elementType = getColumnHolder(
-          element.nestedField.fieldName,
-          element.nestedField.fieldIndex
-      ).getCapabilities().getElementType();
-      if (elementType != null) {
-        return elementType.isNumeric();
-      }
-      // if element type is null, the field was not an array, so don't consider it as numeric
-      return false;
-    }
+    final ColumnType type = getFieldLogicalType(path);
     // a non-existent field can be considered numeric via a nil selector
-    return field == null;
+    return type == null || type.isNumeric();
   }
 
   @SuppressWarnings("unchecked")
@@ -1307,27 +1268,39 @@ public abstract class CompressedNestedDataComplexColumn<TKeyDictionary extends I
   @Nullable
   private Field getNestedFieldOrNestedArrayElementFromPath(List<NestedPathPart> path)
   {
-    TKeyDictionary fields = fieldsSupplier.get();
-    List<List<NestedPathPart>> parsed = new ArrayList<>(fields.size());
-    for (int i = 0; i < fields.size(); i++) {
-      String field = StringUtils.fromUtf8(fields.get(i));
-      parsed.add(parsePath(field));
-      if (parsed.get(i).equals(path)) {
-        return new NestedField(field, i);
+    final TKeyDictionary fields = fieldsSupplier.get();
+    final boolean isArrayElement = !path.isEmpty() && path.get(path.size() - 1) instanceof NestedPathArrayElement;
+    final List<NestedPathPart> arrayPath = isArrayElement ? path.subList(0, path.size() - 1) : null;
+    NestedField arrayField = null;
+    NestedField field = null;
+    // fields are sorted by name, and an array has a shorter name than its elements,
+    // so the array is found before the loop ends at the element
+    for (int i = 0; i < fields.size() && field == null; i++) {
+      final String fieldName = StringUtils.fromUtf8(fields.get(i));
+      final List<NestedPathPart> fieldPath = parsePath(fieldName);
+      if (fieldPath.equals(path)) {
+        field = new NestedField(fieldName, i);
+      } else if (fieldPath.equals(arrayPath)) {
+        arrayField = new NestedField(fieldName, i);
       }
     }
-    if (!path.isEmpty() && path.get(path.size() - 1) instanceof NestedPathArrayElement) {
-      List<NestedPathPart> arrayPath = path.subList(0, path.size() - 1);
-      for (int i = 0; i < fields.size(); i++) {
-        if (parsed.get(i).equals(arrayPath)) {
-          return new NestedArrayElement(
-              new NestedField(StringUtils.fromUtf8(fields.get(i)), i),
-              ((NestedPathArrayElement) path.get(path.size() - 1)).getIndex()
-          );
-        }
-      }
+    if (arrayField == null || (field != null && !hasArrayElements(arrayField))) {
+      return field;
     }
-    return null;
+    return new NestedArrayElement(arrayField, ((NestedPathArrayElement) path.get(path.size() - 1)).getIndex(), field);
+  }
+
+  /**
+   * Checks if a field has an array with at least one element that is not null.
+   * Values are sorted: arrays come last, and arrays with only null elements before all other arrays.
+   * So it is enough to check the last value.
+   */
+  private boolean hasArrayElements(NestedField field)
+  {
+    final NestedFieldDictionaryEncodedColumn<?> column =
+        (NestedFieldDictionaryEncodedColumn<?>) getColumnHolder(field.fieldName, field.fieldIndex).getColumn();
+    final Object lastValue = column.lookupObject(column.getCardinality() - 1);
+    return lastValue instanceof Object[] && Arrays.stream((Object[]) lastValue).anyMatch(Objects::nonNull);
   }
 
   /**
@@ -1353,17 +1326,26 @@ public abstract class CompressedNestedDataComplexColumn<TKeyDictionary extends I
   }
 
   /**
-   * Represents an element located within an array field inside a nested object hierarchy.
+   * Represents an element of an array inside a nested object hierarchy.
+   * An array of only strings or numbers is stored as a single field, any other array as a field per element.
+   * If a segment has both kinds of arrays at the same path, the values of an element are in two fields,
+   * but for each row at most one of them has a value.
    */
   private static class NestedArrayElement implements Field
   {
-    private final NestedField nestedField;
+    private final NestedField arrayField;
     private final int elementNumber;
+    /**
+     * The field of the element itself, or null if all arrays are in {@link #arrayField}.
+     */
+    @Nullable
+    private final NestedField elementField;
 
-    NestedArrayElement(NestedField nestedField, int elementNumber)
+    NestedArrayElement(NestedField arrayField, int elementNumber, @Nullable NestedField elementField)
     {
-      this.nestedField = nestedField;
+      this.arrayField = arrayField;
       this.elementNumber = elementNumber;
+      this.elementField = elementField;
     }
   }
 }

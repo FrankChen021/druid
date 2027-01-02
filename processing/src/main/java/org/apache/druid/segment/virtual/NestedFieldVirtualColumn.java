@@ -536,21 +536,23 @@ public class NestedFieldVirtualColumn implements VirtualColumn
         );
       }
       final ColumnType leastRestrictiveType = nestedTypeInspector.getFieldLogicalType(fieldSpec.parts);
+      // same as in capabilities, a field without an expected type is a string
+      final ColumnType castTo = fieldSpec.expectedType == null ? ColumnType.STRING : fieldSpec.expectedType;
       if (leastRestrictiveType != null
           && leastRestrictiveType.isNumeric()
-          && !Types.isNumeric(fieldSpec.expectedType)) {
+          && !Types.isNumeric(castTo)) {
         return ExpressionVectorSelectors.castValueSelectorToObject(
             offset,
             columnName,
             nestedColumnSelectorFactory.makeVectorValueSelector(fieldSpec.parts, selectorFactory, offset),
             leastRestrictiveType,
-            fieldSpec.expectedType == null ? ColumnType.STRING : fieldSpec.expectedType
+            castTo
         );
       }
       final VectorObjectSelector objectSelector =
           nestedColumnSelectorFactory.makeVectorObjectSelector(fieldSpec.parts, selectorFactory, offset);
 
-      return castVectorObjectSelectorIfNeeded(columnName, offset, leastRestrictiveType, objectSelector);
+      return castVectorObjectSelectorIfNeeded(columnName, offset, leastRestrictiveType, castTo, objectSelector);
     }
     // not a nested column, but we can still do stuff if path is the 'root', indicated by an empty path parts
     if (fieldSpec.parts.isEmpty()) {
@@ -571,7 +573,13 @@ public class NestedFieldVirtualColumn implements VirtualColumn
         );
       }
       final VectorObjectSelector delegate = selectorFactory.makeObjectSelector(fieldSpec.columnName);
-      return castVectorObjectSelectorIfNeeded(columnName, offset, capabilities.toColumnType(), delegate);
+      return castVectorObjectSelectorIfNeeded(
+          columnName,
+          offset,
+          capabilities.toColumnType(),
+          fieldSpec.expectedType,
+          delegate
+      );
     }
 
     if (isRootArrayElementPathAndArrayColumn(column)) {
@@ -917,20 +925,21 @@ public class NestedFieldVirtualColumn implements VirtualColumn
            && theColumn instanceof VariantColumn;
   }
 
-  private VectorObjectSelector castVectorObjectSelectorIfNeeded(
+  private static VectorObjectSelector castVectorObjectSelectorIfNeeded(
       String columnName,
       ReadableVectorOffset offset,
       ColumnType leastRestrictiveType,
+      @Nullable ColumnType castTo,
       VectorObjectSelector objectSelector
   )
   {
-    if (fieldSpec.expectedType != null && !Objects.equals(fieldSpec.expectedType, leastRestrictiveType)) {
+    if (castTo != null && !Objects.equals(castTo, leastRestrictiveType)) {
       return ExpressionVectorSelectors.castObject(
           offset,
           columnName,
           objectSelector,
           leastRestrictiveType,
-          fieldSpec.expectedType
+          castTo
       );
     }
     return objectSelector;
