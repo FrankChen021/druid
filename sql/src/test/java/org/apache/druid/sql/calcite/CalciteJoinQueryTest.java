@@ -2399,6 +2399,88 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
 
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
+  public void testInnerJoinDoubleAggregatorWithFloatColumn(Map<String, Object> queryContext)
+  {
+    cannotVectorize();
+
+    // The join casts max_m2 to FLOAT.
+    // So the subquery has to return it twice, as DOUBLE and as FLOAT.
+    testBuilder()
+        .sql(
+            """
+                SELECT t1.max_m2, t2.dim1, COUNT(*)
+                FROM (SELECT dim2, MAX(m2) AS max_m2 FROM foo GROUP BY dim2) t1
+                INNER JOIN foo t2 ON t1.max_m2 = t2.m1
+                GROUP BY t1.max_m2, t2.dim1
+                ORDER BY t1.max_m2"""
+        )
+        .queryContext(queryContext)
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{3.0, "2", 1L},
+                new Object[]{4.0, "1", 1L},
+                new Object[]{5.0, "def", 1L},
+                new Object[]{6.0, "abc", 1L}
+            )
+        )
+        .run();
+  }
+
+  @MethodSource("provideQueryContexts")
+  @ParameterizedTest(name = "{0}")
+  public void testInnerJoinDoubleAggregatorOnlyInCondition(Map<String, Object> queryContext)
+  {
+    cannotVectorize();
+
+    // Sort-merge joins only find rows if both keys have the same type.
+    testBuilder()
+        .sql(
+            """
+                SELECT t2.dim1, COUNT(*)
+                FROM (SELECT dim2, MAX(m2) AS max_m2 FROM foo GROUP BY dim2) t1
+                INNER JOIN foo t2 ON t1.max_m2 = t2.m1
+                GROUP BY t2.dim1
+                ORDER BY t2.dim1"""
+        )
+        .queryContext(queryContext)
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"1", 1L},
+                new Object[]{"2", 1L},
+                new Object[]{"abc", 1L},
+                new Object[]{"def", 1L}
+            )
+        )
+        .run();
+  }
+
+  @MethodSource("provideQueryContexts")
+  @ParameterizedTest(name = "{0}")
+  public void testInnerJoinAggregatorCastToFloat(Map<String, Object> queryContext)
+  {
+    cannotVectorize();
+
+    // As DOUBLE, 0.1 is a different number than as FLOAT.
+    // So the join only finds it if the subquery really casts it.
+    testBuilder()
+        .sql(
+            """
+                SELECT t1.x, t2.dim1, COUNT(*)
+                FROM (SELECT dim1, MAX(f1) AS x FROM numfoo GROUP BY dim1) t1
+                INNER JOIN (SELECT dim1, CAST(MAX(m2 * 0.1) AS FLOAT) AS x FROM foo GROUP BY dim1) t2 ON t1.x = t2.x
+                GROUP BY t1.x, t2.dim1"""
+        )
+        .queryContext(queryContext)
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{0.1f, "", 1L}
+            )
+        )
+        .run();
+  }
+
+  @MethodSource("provideQueryContexts")
+  @ParameterizedTest(name = "{0}")
   public void testInnerJoinMismatchedTypes(Map<String, Object> queryContext)
   {
     // foo.m1 is FLOAT, l.k is STRING. Comparing them generates a CAST.

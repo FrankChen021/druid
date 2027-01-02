@@ -175,7 +175,7 @@ public class Projection
           postAggregatorVisitor.getOutputNamePrefix() + postAggregatorVisitor.getAndIncrementCounter(),
           postAggregatorExpression.getExpression(),
           null,
-          postAggregatorExpression.getDruidType(),
+          getPostAggregatorType(postAggregatorExpression, postAggregatorRexNode),
           plannerContext.parseExpression(postAggregatorExpression.getExpression())
       );
       postAggregatorVisitor.addPostAgg(postAggregator);
@@ -309,13 +309,34 @@ public class Projection
       return true;
     }
 
+    final ColumnType rexNodeType = Calcites.getColumnTypeForRelDataType(rexNode.getType());
+
+    // Expressions have the same type for FLOAT and DOUBLE, so compare the types of the columns.
+    if (isFloatOrDouble(columnValueType) && isFloatOrDouble(rexNodeType)) {
+      return columnValueType.equals(rexNodeType);
+    }
+
     // Check if a cast is necessary.
     final ExpressionType toExprType = ExpressionType.fromColumnTypeStrict(columnValueType);
-    final ExpressionType fromExprType = ExpressionType.fromColumnTypeStrict(
-        Calcites.getColumnTypeForRelDataType(rexNode.getType())
-    );
+    final ExpressionType fromExprType = ExpressionType.fromColumnTypeStrict(rexNodeType);
 
     return toExprType.equals(fromExprType);
+  }
+
+  /**
+   * Returns the type of the values of a post-aggregation expression.
+   * Expressions leave out casts between FLOAT and DOUBLE, so the {@link RexNode} decides between these two types.
+   */
+  private static ColumnType getPostAggregatorType(final DruidExpression expression, final RexNode rexNode)
+  {
+    final ColumnType expressionType = expression.getDruidType();
+    final ColumnType rexNodeType = Calcites.getColumnTypeForRelDataType(rexNode.getType());
+    return isFloatOrDouble(expressionType) && isFloatOrDouble(rexNodeType) ? rexNodeType : expressionType;
+  }
+
+  private static boolean isFloatOrDouble(@Nullable final ColumnType columnType)
+  {
+    return ColumnType.FLOAT.equals(columnType) || ColumnType.DOUBLE.equals(columnType);
   }
 
   public List<PostAggregator> getPostAggregators()

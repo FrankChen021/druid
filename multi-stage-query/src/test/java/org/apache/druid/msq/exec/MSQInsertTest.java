@@ -1187,6 +1187,41 @@ public class MSQInsertTest extends MSQTestBase
 
   @MethodSource("data")
   @ParameterizedTest(name = "{index}:with context {0}")
+  public void testInsertSumCastToFloat(String contextName, Map<String, Object> context)
+  {
+    testIngestQuery()
+        .setSql(
+            """
+                INSERT INTO foo1
+                SELECT __time, CAST(SUM(m2) AS FLOAT) AS sum_m2
+                FROM foo
+                GROUP BY __time
+                PARTITIONED BY ALL"""
+        )
+        .setExpectedDataSource("foo1")
+        .setQueryContext(context)
+        .setExpectedRowSignature(
+            RowSignature.builder()
+                        .add("__time", ColumnType.LONG)
+                        .add("sum_m2", ColumnType.FLOAT)
+                        .build()
+        )
+        .setExpectedSegments(ImmutableSet.of(SegmentId.of("foo1", Intervals.ETERNITY, "test", 0)))
+        .setExpectedResultRows(
+            ImmutableList.of(
+                new Object[]{DateTimes.of("2000-01-01").getMillis(), 1.0f},
+                new Object[]{DateTimes.of("2000-01-02").getMillis(), 2.0f},
+                new Object[]{DateTimes.of("2000-01-03").getMillis(), 3.0f},
+                new Object[]{DateTimes.of("2001-01-01").getMillis(), 4.0f},
+                new Object[]{DateTimes.of("2001-01-02").getMillis(), 5.0f},
+                new Object[]{DateTimes.of("2001-01-03").getMillis(), 6.0f}
+            )
+        )
+        .verifyResults();
+  }
+
+  @MethodSource("data")
+  @ParameterizedTest(name = "{index}:with context {0}")
   public void testInsertOnFoo1WithStringMinAndMax(String contextName, Map<String, Object> context)
   {
     final List<Object[]> expectedRows = Arrays.asList(
