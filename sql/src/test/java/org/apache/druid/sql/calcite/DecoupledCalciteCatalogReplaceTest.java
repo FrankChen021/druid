@@ -17,15 +17,18 @@
  * under the License.
  */
 
-package org.apache.druid.msq.exec;
+package org.apache.druid.sql.calcite;
 
-import org.apache.druid.sql.calcite.planner.PlannerConfig;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
-public class DecoupledPlanningMSQParseExceptionsTest extends MSQParseExceptionsTest
+public class DecoupledCalciteCatalogReplaceTest extends CalciteCatalogReplaceTest
 {
+  @RegisterExtension
+  final DecoupledExtension decoupledExtension = new DecoupledExtension(this);
+
   @Override
-  protected PlannerConfig plannerConfig()
+  protected QueryTestBuilder testBuilder()
   {
-    return PLANNER_CONFIG_DECOUPLED;
+    return decoupledExtension.testBuilder();
   }
 }

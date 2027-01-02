@@ -21,7 +21,7 @@ package org.apache.druid.msq.exec;
 
 import org.apache.druid.sql.calcite.planner.PlannerConfig;
 
-public class DecoupledPlanningMSQExportTest extends MSQExportTest
+public class DecoupledMSQParseExceptionsTest extends MSQParseExceptionsTest
 {
   @Override
   protected PlannerConfig plannerConfig()

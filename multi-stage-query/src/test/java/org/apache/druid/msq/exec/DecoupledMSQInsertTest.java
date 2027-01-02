@@ -28,7 +28,7 @@ import org.apache.druid.sql.calcite.planner.PlannerConfig;
 import org.apache.druid.timeline.SegmentId;
 import org.junit.jupiter.api.Test;
 
-public class DecoupledPlanningMSQInsertTest extends MSQInsertTest
+public class DecoupledMSQInsertTest extends MSQInsertTest
 {
   @Override
   protected PlannerConfig plannerConfig()

@@ -17,11 +17,11 @@
  * under the License.
  */
 
-package org.apache.druid.msq.indexing.error;
+package org.apache.druid.msq.exec;
 
 import org.apache.druid.sql.calcite.planner.PlannerConfig;
 
-public class DecoupledPlanningMSQWarningsTest extends MSQWarningsTest
+public class DecoupledMSQExportTest extends MSQExportTest
 {
   @Override
   protected PlannerConfig plannerConfig()

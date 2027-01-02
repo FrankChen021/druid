@@ -44,7 +44,7 @@ import org.apache.druid.sql.calcite.planner.PlannerConfig;
 import org.apache.druid.sql.calcite.util.CalciteTests;
 import org.junit.jupiter.api.Test;
 
-public class DecoupledPlanningMSQFaultsTest extends MSQFaultsTest
+public class DecoupledMSQFaultsTest extends MSQFaultsTest
 {
   @Override
   protected PlannerConfig plannerConfig()

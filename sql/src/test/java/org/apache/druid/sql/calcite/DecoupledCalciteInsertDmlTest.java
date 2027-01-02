@@ -28,7 +28,7 @@ import org.apache.druid.sql.calcite.filtration.Filtration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
-public class DecoupledPlanningCalciteInsertDmlTest extends CalciteInsertDmlTest
+public class DecoupledCalciteInsertDmlTest extends CalciteInsertDmlTest
 {
   @RegisterExtension
   final DecoupledExtension decoupledExtension = new DecoupledExtension(this);

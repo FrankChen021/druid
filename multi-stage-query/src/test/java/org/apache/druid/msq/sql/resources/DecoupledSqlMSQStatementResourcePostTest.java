@@ -17,21 +17,15 @@
  * under the License.
  */
 
-package org.apache.druid.sql.calcite;
+package org.apache.druid.msq.sql.resources;
 
-import org.junit.jupiter.api.extension.RegisterExtension;
+import org.apache.druid.sql.calcite.planner.PlannerConfig;
 
-public class DecoupledPlanningIngestTableFunctionTest extends IngestTableFunctionTest
+public class DecoupledSqlMSQStatementResourcePostTest extends SqlMSQStatementResourcePostTest
 {
-  @RegisterExtension
-  final DecoupledExtension decoupledExtension = new DecoupledExtension(this);
-
   @Override
-  protected QueryTestBuilder testBuilder()
+  protected PlannerConfig plannerConfig()
   {
-    final QueryTestBuilder builder = decoupledExtension.testBuilder();
-    // The expected plans contain the query context, so select the decoupled planner only in the planner config.
-    builder.queryContext = QUERY_CONTEXT_DEFAULT;
-    return builder;
+    return PLANNER_CONFIG_DECOUPLED;
   }
 }

@@ -17,11 +17,11 @@
  * under the License.
  */
 
-package org.apache.druid.msq.sql.resources;
+package org.apache.druid.msq.exec;
 
 import org.apache.druid.sql.calcite.planner.PlannerConfig;
 
-public class DecoupledPlanningSqlMSQStatementResourcePostTest extends SqlMSQStatementResourcePostTest
+public class DecoupledMSQReplaceTest extends MSQReplaceTest
 {
   @Override
   protected PlannerConfig plannerConfig()

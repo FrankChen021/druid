@@ -21,7 +21,7 @@ package org.apache.druid.sql.calcite;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 
-public class DecoupledPlanningCalciteReplaceDmlTest extends CalciteReplaceDmlTest
+public class DecoupledCalciteCatalogInsertTest extends CalciteCatalogInsertTest
 {
   @RegisterExtension
   final DecoupledExtension decoupledExtension = new DecoupledExtension(this);
@@ -29,9 +29,6 @@ public class DecoupledPlanningCalciteReplaceDmlTest extends CalciteReplaceDmlTes
   @Override
   protected QueryTestBuilder testBuilder()
   {
-    final QueryTestBuilder builder = decoupledExtension.testBuilder();
-    // The expected plans contain the query context, so select the decoupled planner only in the planner config.
-    builder.queryContext = QUERY_CONTEXT_DEFAULT;
-    return builder;
+    return decoupledExtension.testBuilder();
   }
 }

@@ -21,7 +21,7 @@ package org.apache.druid.msq.exec;
 
 import org.apache.druid.sql.calcite.planner.PlannerConfig;
 
-public class DecoupledPlanningMSQComplexGroupByTest extends MSQComplexGroupByTest
+public class DecoupledMSQComplexGroupByTest extends MSQComplexGroupByTest
 {
   @Override
   protected PlannerConfig plannerConfig()
