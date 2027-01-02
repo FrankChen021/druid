@@ -19,6 +19,11 @@
 
 package org.apache.druid.server.http;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -33,6 +38,7 @@ import org.apache.druid.java.util.common.granularity.Granularities;
 import org.apache.druid.java.util.common.guava.Comparators;
 import org.apache.druid.metadata.SegmentsMetadataManager;
 import org.apache.druid.metadata.SortOrder;
+import org.apache.druid.segment.TestHelper;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
 import org.apache.druid.segment.metadata.AvailableSegmentMetadata;
@@ -55,10 +61,15 @@ import org.mockito.Mockito;
 import org.mockito.stubbing.Answer;
 
 import javax.servlet.http.HttpServletRequest;
+import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response;
+import javax.ws.rs.core.StreamingOutput;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -67,6 +78,7 @@ import java.util.stream.Collectors;
 
 public class MetadataResourceTest
 {
+  private static final ObjectMapper JSON_MAPPER = TestHelper.makeJsonMapper();
   private static final String DATASOURCE1 = "datasource1";
   private static final String SEGMENT_START_INTERVAL = "2012-10-24";
   private static final int NUM_PARTITIONS = 2;
@@ -145,14 +157,69 @@ public class MetadataResourceTest
         storageCoordinator,
         AuthTestUtils.TEST_AUTHORIZER_MAPPER,
         coordinator,
-        null
+        null,
+        JSON_MAPPER
     );
+  }
+
+  @Test
+  public void testGetAllSegmentsWithOvershadowedStatusExcludingFields() throws IOException
+  {
+    final Response response = metadataResource.getAllUsedSegments(
+        request,
+        null,
+        "includeOvershadowedStatus",
+        null,
+        // names may be repeated or separated by commas, and fields that cannot be excluded are ignored
+        new LinkedHashSet<>(List.of("loadSpec,shardSpec", "identifier", "bogus"))
+    );
+    Assertions.assertEquals(200, response.getStatus());
+    Assertions.assertEquals(MediaType.APPLICATION_JSON_TYPE, response.getMetadata().getFirst("Content-Type"));
+
+    final ByteArrayOutputStream out = new ByteArrayOutputStream();
+    ((StreamingOutput) response.getEntity()).write(out);
+    final JsonNode actual = JSON_MAPPER.readTree(out.toByteArray());
+
+    // the full response, with the excluded fields removed
+    final ArrayNode expected = (ArrayNode) JSON_MAPPER.readTree(
+        JSON_MAPPER.writeValueAsBytes(
+            extractResponseList(metadataResource.getAllUsedSegments(request, null, "includeOvershadowedStatus", null, null))
+        )
+    );
+    for (JsonNode segment : expected) {
+      Assertions.assertTrue(segment.has("loadSpec"));
+      Assertions.assertTrue(segment.has("identifier"));
+      ((ObjectNode) segment).remove(List.of("loadSpec", "identifier"));
+    }
+    Assertions.assertEquals(4, actual.size());
+    Assertions.assertEquals(expected, actual);
+    Assertions.assertTrue(actual.get(0).has("shardSpec"));
+
+    final List<SegmentStatusInCluster> resultList = JSON_MAPPER.readValue(
+        out.toByteArray(),
+        new TypeReference<>() {}
+    );
+    Assertions.assertEquals(new SegmentStatusInCluster(segments[0], false, 2, null, false, true), resultList.get(0));
+    Assertions.assertEquals(new SegmentStatusInCluster(segments[3], true, 0, null, false, true), resultList.get(3));
+  }
+
+  @Test
+  public void testGetAllSegmentsWithOvershadowedStatusExcludingOnlyUnknownFields()
+  {
+    final Response response = metadataResource.getAllUsedSegments(
+        request,
+        null,
+        "includeOvershadowedStatus",
+        null,
+        Set.of("bogus,shardSpec")
+    );
+    Assertions.assertEquals(4, extractResponseList(response).size());
   }
 
   @Test
   public void testGetAllSegmentsWithOvershadowedStatus()
   {
-    Response response = metadataResource.getAllUsedSegments(request, null, "includeOvershadowedStatus", null);
+    Response response = metadataResource.getAllUsedSegments(request, null, "includeOvershadowedStatus", null, null);
 
     final List<SegmentStatusInCluster> resultList = extractResponseList(response);
     Assertions.assertEquals(resultList.size(), 4);
@@ -259,10 +326,11 @@ public class MetadataResourceTest
         storageCoordinator,
         AuthTestUtils.TEST_AUTHORIZER_MAPPER,
         coordinator,
-        coordinatorSegmentMetadataCache
+        coordinatorSegmentMetadataCache,
+        JSON_MAPPER
     );
 
-    Response response = metadataResource.getAllUsedSegments(request, null, "includeOvershadowedStatus", "includeRealtimeSegments");
+    Response response = metadataResource.getAllUsedSegments(request, null, "includeOvershadowedStatus", "includeRealtimeSegments", null);
 
     final List<SegmentStatusInCluster> resultList = extractResponseList(response);
     Assertions.assertEquals(7, resultList.size());
@@ -319,7 +387,8 @@ public class MetadataResourceTest
         storageCoordinator,
         AuthTestUtils.TEST_AUTHORIZER_MAPPER,
         coordinator,
-        coordinatorSegmentMetadataCache
+        coordinatorSegmentMetadataCache,
+        JSON_MAPPER
     );
 
     // The used segment of datasource1 is in the cache, but is not part of this request.
@@ -330,7 +399,8 @@ public class MetadataResourceTest
                 request,
                 Set.of(dataSource2),
                 "includeOvershadowedStatus",
-                "includeRealtimeSegments"
+                "includeRealtimeSegments",
+                null
             )
         )
     );
@@ -348,7 +418,8 @@ public class MetadataResourceTest
                 request,
                 Set.of(DATASOURCE1),
                 "includeOvershadowedStatus",
-                "includeRealtimeSegments"
+                "includeRealtimeSegments",
+                null
             )
         )
     );
@@ -545,7 +616,8 @@ public class MetadataResourceTest
         storageCoordinator,
         AuthTestUtils.TEST_AUTHORIZER_MAPPER,
         coordinator,
-        coordinatorSegmentMetadataCache
+        coordinatorSegmentMetadataCache,
+        JSON_MAPPER
     );
 
     Response response = metadataResource.getDataSourceInformation(request, Collections.singletonList(DATASOURCE1));

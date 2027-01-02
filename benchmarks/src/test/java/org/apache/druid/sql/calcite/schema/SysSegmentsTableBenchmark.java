@@ -52,6 +52,7 @@ import org.apache.druid.server.security.Authorizer;
 import org.apache.druid.server.security.AuthorizerMapper;
 import org.apache.druid.server.security.Escalator;
 import org.apache.druid.timeline.DataSegment;
+import org.apache.druid.timeline.ExcludableSegmentField;
 import org.apache.druid.timeline.SegmentId;
 import org.apache.druid.timeline.SegmentStatusInCluster;
 import org.apache.druid.timeline.partition.LinearShardSpec;
@@ -70,6 +71,7 @@ import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.Warmup;
 import org.openjdk.jmh.infra.Blackhole;
 
+import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumMap;
@@ -183,7 +185,8 @@ public class SysSegmentsTableBenchmark
       @Override
       public ListenableFuture<ResourceHolder<Iterator<SegmentStatusInCluster>>> fetchAllUsedSegmentsWithOvershadowedStatus(
           Set<String> watchedDataSources,
-          boolean includeRealtimeSegments
+          boolean includeRealtimeSegments,
+          @Nullable Set<ExcludableSegmentField> excludedFields
       )
       {
         return Futures.immediateFuture(StupidResourceHolder.create(publishedSegments.iterator()));
