@@ -2456,6 +2456,31 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
 
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
+  public void testInnerJoinAggregatorCastToFloat(Map<String, Object> queryContext)
+  {
+    cannotVectorize();
+
+    // As DOUBLE, 0.1 is a different number than as FLOAT.
+    // So the join only finds it if the subquery really casts it.
+    testBuilder()
+        .sql(
+            """
+                SELECT t1.x, t2.dim1, COUNT(*)
+                FROM (SELECT dim1, MAX(f1) AS x FROM numfoo GROUP BY dim1) t1
+                INNER JOIN (SELECT dim1, CAST(MAX(m2 * 0.1) AS FLOAT) AS x FROM foo GROUP BY dim1) t2 ON t1.x = t2.x
+                GROUP BY t1.x, t2.dim1"""
+        )
+        .queryContext(queryContext)
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{0.1f, "", 1L}
+            )
+        )
+        .run();
+  }
+
+  @MethodSource("provideQueryContexts")
+  @ParameterizedTest(name = "{0}")
   public void testInnerJoinMismatchedTypes(Map<String, Object> queryContext)
   {
     // foo.m1 is FLOAT, l.k is STRING. Comparing them generates a CAST.
