@@ -22,6 +22,7 @@ package org.apache.druid.query.groupby.epinephelinae;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.base.Function;
 import com.google.common.base.Predicates;
+import com.google.common.base.Supplier;
 import com.google.common.base.Suppliers;
 import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableList;
@@ -36,7 +37,6 @@ import org.apache.druid.error.DruidException;
 import org.apache.druid.java.util.common.ISE;
 import org.apache.druid.java.util.common.Pair;
 import org.apache.druid.java.util.common.StringUtils;
-import org.apache.druid.java.util.common.guava.Accumulator;
 import org.apache.druid.java.util.common.guava.BaseSequence;
 import org.apache.druid.java.util.common.guava.Sequence;
 import org.apache.druid.java.util.common.io.Closer;
@@ -212,10 +212,9 @@ public class GroupByMergingQueryRunner implements QueryRunner<ResultRow>
                                                                                       mergeBufferHolders.get(1) :
                                                                                       null;
 
-              Pair<Grouper<RowBasedKey>, Accumulator<AggregateResult, ResultRow>> pair =
-                  RowBasedGrouperHelper.createGrouperAccumulatorPair(
+              final Pair<Grouper<RowBasedKey>, Supplier<RowBasedGrouperHelper.BufferingAccumulator>> pair =
+                  RowBasedGrouperHelper.createGrouperBufferingAccumulatorPair(
                       query,
-                      null,
                       config,
                       processingConfig,
                       Suppliers.ofInstance(mergeBufferHolder.get()),
@@ -231,7 +230,7 @@ public class GroupByMergingQueryRunner implements QueryRunner<ResultRow>
                       perQueryStats
                   );
               final Grouper<RowBasedKey> grouper = pair.lhs;
-              final Accumulator<AggregateResult, ResultRow> accumulator = pair.rhs;
+              final Supplier<RowBasedGrouperHelper.BufferingAccumulator> accumulatorSupplier = pair.rhs;
               grouper.init();
 
               final ReferenceCountingResourceHolder<Grouper<RowBasedKey>> grouperHolder =
@@ -263,9 +262,18 @@ public class GroupByMergingQueryRunner implements QueryRunner<ResultRow>
                                       Closeable grouperReleaser = grouperHolder.increment()
                                   ) {
                                     try {
-                                      // Return false if resources were exhausted.
-                                      return input.run(queryPlusForRunners, responseContext)
-                                                  .accumulate(AggregateResult.ok(), accumulator);
+                                      // The accumulator may buffer rows, so it must be flushed while the releasers
+                                      // above are still held. Rows that are aggregated by the flush are aggregated
+                                      // after the sequence of "input" is done, so the time this takes is not part of
+                                      // what the runners behind "input" measure, such as query/segment/time and
+                                      // query/cpu/time.
+                                      final RowBasedGrouperHelper.BufferingAccumulator accumulator =
+                                          accumulatorSupplier.get();
+                                      // Return true if OK, false if resources were exhausted.
+                                      return accumulator.flush(
+                                          input.run(queryPlusForRunners, responseContext)
+                                               .accumulate(AggregateResult.ok(), accumulator)
+                                      );
                                     }
                                     finally {
                                       // Clear worker references before releasing the grouper and its merge buffer.
