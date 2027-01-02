@@ -7105,7 +7105,7 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                       new TableDataSource(CalciteTests.DATASOURCE1),
                       expressionVirtualColumn(
                           "j0.unnest",
-                          "array_slice(nvl(filter((element) -> 1, string_to_array(\"dim2\",'b')), array(null)), 0)",
+                          "mv_harmonize_nulls(string_to_array(\"dim2\",'b'))",
                           ColumnType.STRING_ARRAY
                       ),
                       null
@@ -7236,7 +7236,7 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                           new TableDataSource(CalciteTests.DATASOURCE1),
                           expressionVirtualColumn(
                               "j0.unnest",
-                              "array_slice(nvl(filter((element) -> 1, string_to_array(\"dim2\",'b')), array(null)), 0)",
+                              "mv_harmonize_nulls(string_to_array(\"dim2\",'b'))",
                               ColumnType.STRING_ARRAY
                           ),
                           null
