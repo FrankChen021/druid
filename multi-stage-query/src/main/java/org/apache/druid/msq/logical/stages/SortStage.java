@@ -32,13 +32,19 @@ import org.apache.druid.sql.calcite.planner.querygen.DruidQueryGenerator.DruidNo
 import javax.annotation.Nullable;
 import java.util.List;
 
+/**
+ * Sorts all rows into a single partition.
+ *
+ * Several partitions don't work here. The next stage would read them in parallel, so the order would get lost.
+ * If there is no next stage, the controller reads the results, and it starts before the bounds of several partitions are known.
+ */
 public class SortStage extends AbstractShuffleStage
 {
   protected final List<KeyColumn> keyColumns;
 
   /**
-   * Non-null when this sort feeds a downstream {@link OffsetLimitStage}, in which case the shuffle output
-   * is funneled into a single sorted partition with a {@code limitHint} derived from the offset and limit.
+   * Non-null when this sort feeds a downstream {@link OffsetLimitStage}.
+   * The shuffle then has a {@code limitHint} derived from the offset and limit.
    */
   @Nullable
   protected final OffsetLimit offsetLimit;
@@ -62,14 +68,8 @@ public class SortStage extends AbstractShuffleStage
   @Override
   public ShuffleSpec buildShuffleSpec()
   {
-    final ClusterBy clusterBy = new ClusterBy(keyColumns, 0);
-    if (offsetLimit != null) {
-      // Funnel everything through a single sorted partition so the downstream OffsetLimitStage can apply the
-      // offset and limit.
-      return ShuffleSpecFactories.singlePartitionWithLimit(computeLimitHint(offsetLimit)).build(clusterBy, false);
-    } else {
-      return ShuffleSpecFactories.globalSortWithTargetPartitions().build(clusterBy, false);
-    }
+    final long limitHint = offsetLimit == null ? ShuffleSpec.UNLIMITED : computeLimitHint(offsetLimit);
+    return ShuffleSpecFactories.singlePartitionWithLimit(limitHint).build(new ClusterBy(keyColumns, 0), false);
   }
 
   /**
