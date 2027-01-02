@@ -165,7 +165,7 @@ public class AutoTypeColumnMerger implements DimensionMergerV9
           sortedLongLookups[i] = dimValues.getSortedLongs();
           sortedDoubleLookups[i] = dimValues.getSortedDoubles();
           sortedArrayLookups[i] = dimValues.getSortedArrays();
-          hasArrays = sortedArrayLookups[i].size() > 0;
+          hasArrays = hasArrays || sortedArrayLookups[i].size() > 0;
           numMergeIndex++;
         }
       }
