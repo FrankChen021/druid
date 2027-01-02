@@ -61,6 +61,7 @@ FROM { <table> | (<subquery>) | <o1> [ INNER | LEFT ] JOIN <o2> ON condition }
 [PIVOT (aggregation_function(column_to_aggregate) FOR column_with_values_to_pivot IN (pivoted_column1 [, pivoted_column2 ...]))]
 [UNPIVOT (values_column FOR names_column IN (unpivoted_column1 [, unpivoted_column2 ... ]))]
 [ CROSS JOIN UNNEST(source_expression) as table_alias_name(column_alias_name) ]
+[ LEFT JOIN UNNEST(source_expression) as table_alias_name(column_alias_name) ON condition ]
 [ WHERE expr ]
 [ GROUP BY [ exprs | GROUPING SETS ( (exprs), ... ) | ROLLUP (exprs) | CUBE (exprs) ] ]
 [ HAVING expr ]
@@ -224,10 +225,22 @@ CROSS JOIN UNNEST(source_expression2) AS table_alias_name2(column_alias_name2) .
   * `ARRAY_CONCAT(dim1,dim2)` if you want to concatenate two multi-value dimensions. 
 * The `AS table_alias_name(column_alias_name)` clause  is not required but is highly recommended. Use it to specify the output, which can be an existing column or a new one. Replace `table_alias_name` and `column_alias_name` with a table and column name you want to alias the unnested results to. If you don't provide this, Druid uses a nondescriptive name, such as `EXPR$0`.
 
+To keep the rows whose array is empty or null, use LEFT JOIN instead of CROSS JOIN. The unnested column is null in these rows:
+
+```sql
+SELECT column_alias_name
+FROM datasource
+LEFT JOIN UNNEST(source_expression) AS table_alias_name(column_alias_name) ON condition
+```
+
+* Use `ON TRUE` to unnest all elements of the array.
+* Use a condition on the unnested column to unnest only some of the elements, such as `ON column_alias_name > 3`. If no element of an array matches, Druid keeps the row, and the unnested column is null. If you use the condition in the WHERE clause instead, Druid drops the row.
+* The condition can't refer to other columns.
+
 Keep the following things in mind when writing your query:
 
 - You can unnest multiple source expressions in a single query.
-- Notice the CROSS JOIN between the datasource and the UNNEST function. This is needed in most cases of the UNNEST function. Specifically, it is not needed when you're unnesting an inline array since the array itself is the datasource.
+- Notice the CROSS JOIN or LEFT JOIN between the datasource and the UNNEST function. This is needed in most cases of the UNNEST function. Specifically, it is not needed when you're unnesting an inline array since the array itself is the datasource.
 - If you view the native explanation of a SQL UNNEST, you'll notice that Druid uses `j0.unnest` as a virtual column to perform the unnest. An underscore is added for each unnest, so you may notice virtual columns named `_j0.unnest` or `__j0.unnest`.
 - UNNEST preserves the ordering of the source array that is being unnested.
 

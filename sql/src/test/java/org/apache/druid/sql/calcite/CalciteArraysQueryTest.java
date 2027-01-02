@@ -7091,6 +7091,425 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testLeftJoinUnnest()
+  {
+    testQuery(
+        """
+            SELECT dim1, u
+            FROM foo
+            LEFT JOIN UNNEST(STRING_TO_ARRAY(dim2, 'b')) AS t(u) ON TRUE""",
+        QUERY_CONTEXT_UNNEST,
+        ImmutableList.of(
+            Druids.newScanQueryBuilder()
+                  .dataSource(UnnestDataSource.create(
+                      new TableDataSource(CalciteTests.DATASOURCE1),
+                      expressionVirtualColumn(
+                          "j0.unnest",
+                          "mv_harmonize_nulls(string_to_array(\"dim2\",'b'))",
+                          ColumnType.STRING_ARRAY
+                      ),
+                      null
+                  ))
+                  .eternityInterval()
+                  .resultFormat(ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST)
+                  .context(QUERY_CONTEXT_UNNEST)
+                  .columns("dim1", "j0.unnest")
+                  .columnTypes(ColumnType.STRING, ColumnType.STRING)
+                  .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"", "a"},
+            new Object[]{"10.1", null},
+            new Object[]{"2", ""},
+            new Object[]{"1", "a"},
+            new Object[]{"def", "a"},
+            new Object[]{"def", "c"},
+            new Object[]{"abc", null}
+        )
+    );
+  }
+
+  @Test
+  public void testLeftJoinUnnestWithCondition()
+  {
+    testQuery(
+        """
+            SELECT dim1, u
+            FROM foo
+            LEFT JOIN UNNEST(ARRAY[m1, m2]) AS t(u) ON u > 3""",
+        QUERY_CONTEXT_UNNEST,
+        ImmutableList.of(
+            Druids.newScanQueryBuilder()
+                  .dataSource(UnnestDataSource.create(
+                      new TableDataSource(CalciteTests.DATASOURCE1),
+                      expressionVirtualColumn(
+                          "j0.unnest",
+                          "array_slice(nvl(filter((element) -> (\"element\" > CAST(3, 'DOUBLE')), array(\"m1\",\"m2\")), array(null)), 0)",
+                          ColumnType.ofArray(ColumnType.FLOAT)
+                      ),
+                      null
+                  ))
+                  .eternityInterval()
+                  .resultFormat(ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST)
+                  .context(QUERY_CONTEXT_UNNEST)
+                  .columns("dim1", "j0.unnest")
+                  .columnTypes(ColumnType.STRING, ColumnType.FLOAT)
+                  .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"", null},
+            new Object[]{"10.1", null},
+            new Object[]{"2", null},
+            new Object[]{"1", 4.0f},
+            new Object[]{"1", 4.0f},
+            new Object[]{"def", 5.0f},
+            new Object[]{"def", 5.0f},
+            new Object[]{"abc", 6.0f},
+            new Object[]{"abc", 6.0f}
+        )
+    );
+  }
+
+  @Test
+  public void testLeftJoinUnnestWithConditionThatIsNeverTrue()
+  {
+    // No element can match, so the query doesn't need to unnest anything.
+    testQuery(
+        """
+            SELECT dim1, u
+            FROM foo
+            LEFT JOIN UNNEST(ARRAY[m1, m2]) AS t(u) ON u > 3 AND u < 2""",
+        QUERY_CONTEXT_UNNEST,
+        ImmutableList.of(
+            Druids.newScanQueryBuilder()
+                  .dataSource(CalciteTests.DATASOURCE1)
+                  .eternityInterval()
+                  .virtualColumns(expressionVirtualColumn("v0", "null", ColumnType.FLOAT))
+                  .resultFormat(ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST)
+                  .context(QUERY_CONTEXT_UNNEST)
+                  .columns("dim1", "v0")
+                  .columnTypes(ColumnType.STRING, ColumnType.FLOAT)
+                  .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"", null},
+            new Object[]{"10.1", null},
+            new Object[]{"2", null},
+            new Object[]{"1", null},
+            new Object[]{"def", null},
+            new Object[]{"abc", null}
+        )
+    );
+  }
+
+  @Test
+  public void testLeftJoinUnnestWithConditionThatIsNeverTrueAndFilter()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, u
+                FROM foo
+                LEFT JOIN UNNEST(ARRAY[m1, m2]) AS t(u) ON u > 3 AND u < 2
+                WHERE u IS NOT NULL"""
+        )
+        .expectedResults(ImmutableList.of())
+        .run();
+  }
+
+  @Test
+  public void testLeftJoinUnnestWithFilter()
+  {
+    // The filter drops the rows without a match of the second join, so only the first join needs a new array.
+    testQuery(
+        """
+            SELECT dim1, u
+            FROM foo
+            LEFT JOIN UNNEST(STRING_TO_ARRAY(dim2, 'b')) AS t(u) ON TRUE
+            LEFT JOIN UNNEST(STRING_TO_ARRAY(dim1, '0')) AS s(w) ON TRUE
+            WHERE w = '1'""",
+        QUERY_CONTEXT_UNNEST,
+        ImmutableList.of(
+            Druids.newScanQueryBuilder()
+                  .dataSource(UnnestDataSource.create(
+                      UnnestDataSource.create(
+                          new TableDataSource(CalciteTests.DATASOURCE1),
+                          expressionVirtualColumn(
+                              "j0.unnest",
+                              "mv_harmonize_nulls(string_to_array(\"dim2\",'b'))",
+                              ColumnType.STRING_ARRAY
+                          ),
+                          null
+                      ),
+                      expressionVirtualColumn("_j0.unnest", "string_to_array(\"dim1\",'0')", ColumnType.STRING_ARRAY),
+                      null
+                  ))
+                  .eternityInterval()
+                  .resultFormat(ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST)
+                  .context(QUERY_CONTEXT_UNNEST)
+                  .filters(equality("_j0.unnest", "1", ColumnType.STRING))
+                  .columns("dim1", "j0.unnest")
+                  .columnTypes(ColumnType.STRING, ColumnType.STRING)
+                  .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"10.1", null},
+            new Object[]{"1", "a"}
+        )
+    );
+  }
+
+  @Test
+  public void testLeftJoinUnnestWithFilterOnNull()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, u
+                FROM foo
+                LEFT JOIN UNNEST(STRING_TO_ARRAY(dim2, 'b')) AS t(u) ON TRUE
+                WHERE u IS NULL"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"10.1", null},
+                new Object[]{"abc", null}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testLeftJoinUnnestCount()
+  {
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT COUNT(*)
+                FROM foo
+                LEFT JOIN UNNEST(STRING_TO_ARRAY(dim2, 'b')) AS t(u) ON TRUE"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{7L}))
+        .run();
+  }
+
+  @Test
+  public void testLeftJoinUnnestArrayColumn()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT label, u
+                FROM larry
+                LEFT JOIN UNNEST(l_arr) AS t(u) ON TRUE"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"[1]", 1L},
+                new Object[]{"[2,3]", 2L},
+                new Object[]{"[2,3]", 3L},
+                new Object[]{"[]", null},
+                new Object[]{"[null]", null},
+                new Object[]{"null", null}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testLeftJoinUnnestMvToArray()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, u
+                FROM foo
+                LEFT JOIN UNNEST(MV_TO_ARRAY(dim3)) AS t(u) ON TRUE"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", "a"},
+                new Object[]{"", "b"},
+                new Object[]{"10.1", "b"},
+                new Object[]{"10.1", "c"},
+                new Object[]{"2", "d"},
+                new Object[]{"1", ""},
+                new Object[]{"def", null},
+                new Object[]{"abc", null}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testLeftJoinUnnestJson()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT arrayNestedLong, u
+                FROM arrays
+                LEFT JOIN UNNEST(JSON_QUERY_ARRAY(arrayNestedLong, '$')) AS t(u) ON TRUE
+                WHERE arrayDouble IS NULL"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{null, null},
+                new Object[]{"[[1],[1,2,null]]", "[1]"},
+                new Object[]{"[[1],[1,2,null]]", "[1,2,null]"},
+                new Object[]{null, null},
+                new Object[]{"[]", null}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testLeftJoinUnnestLateral()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, u
+                FROM foo
+                LEFT JOIN LATERAL (
+                  SELECT u
+                  FROM UNNEST(STRING_TO_ARRAY(dim2, 'b')) AS t(u)
+                  WHERE u <> 'a'
+                ) ON TRUE"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", null},
+                new Object[]{"10.1", null},
+                new Object[]{"2", ""},
+                new Object[]{"1", null},
+                new Object[]{"def", "c"},
+                new Object[]{"abc", null}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testLeftJoinUnnestLateralWithTwoNamesOfTheColumn()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, a, b
+                FROM foo
+                LEFT JOIN LATERAL (
+                  SELECT
+                    u AS a,
+                    u AS b
+                  FROM UNNEST(ARRAY[m1, m2]) AS t(u)
+                ) ON a > 3 AND b < 5"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", null, null},
+                new Object[]{"10.1", null, null},
+                new Object[]{"2", null, null},
+                new Object[]{"1", 4.0f, 4.0f},
+                new Object[]{"1", 4.0f, 4.0f},
+                new Object[]{"def", null, null},
+                new Object[]{"abc", null, null}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testLeftJoinUnnestSubquery()
+  {
+    cannotVectorize();
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, u
+                FROM (
+                  SELECT
+                    dim1,
+                    ARRAY_AGG(dim2) FILTER (WHERE dim2 <> '') AS a
+                  FROM foo
+                  GROUP BY dim1
+                )
+                LEFT JOIN UNNEST(a) AS t(u) ON TRUE"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", "a"},
+                new Object[]{"1", "a"},
+                new Object[]{"10.1", null},
+                new Object[]{"2", null},
+                new Object[]{"abc", null},
+                new Object[]{"def", "abc"}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testLeftJoinUnnestWithConditionOnLeftColumn()
+  {
+    testQueryThrows(
+        """
+            SELECT dim1, u
+            FROM foo
+            LEFT JOIN UNNEST(ARRAY[m1, 4]) AS t(u) ON u > m2""",
+        invalidSqlIs(
+            "LEFT JOIN UNNEST only supports conditions on the unnested column [u], not on columns of the left side"
+        )
+    );
+  }
+
+  @Test
+  public void testLeftJoinUnnestComputedColumn()
+  {
+    testQueryThrows(
+        """
+            SELECT dim1, v
+            FROM foo
+            LEFT JOIN LATERAL (
+              SELECT u || 'x' AS v
+              FROM UNNEST(STRING_TO_ARRAY(dim2, 'b')) AS t(u)
+            ) ON TRUE""",
+        invalidSqlIs(
+            "LEFT JOIN UNNEST can only return the unnested column, but the right side returns columns [v]"
+        )
+    );
+  }
+
+  @Test
+  public void testLeftJoinUnnestWindowFunctions()
+  {
+    // The conditions are on different row numbers, so they don't contradict each other:
+    // the second element is the first row of the outer window.
+    testQueryThrows(
+        """
+            SELECT dim1, u
+            FROM foo
+            LEFT JOIN LATERAL (
+              SELECT
+                u,
+                ROW_NUMBER() OVER () AS n2
+              FROM (
+                SELECT
+                  u,
+                  ROW_NUMBER() OVER () AS n1
+                FROM UNNEST(ARRAY[m1, m2]) AS t(u)
+              )
+              WHERE n1 = 2
+            ) ON n2 = 1""",
+        invalidSqlIs(
+            "LEFT JOIN UNNEST can only return the unnested column, but the right side returns columns [u, n2]"
+        )
+    );
+  }
+
+  @Test
   public void testArrayToMvPostaggInline()
   {
     cannotVectorize();

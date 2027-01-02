@@ -74,6 +74,7 @@ import org.apache.druid.sql.calcite.rule.FilterDecomposeConcatRule;
 import org.apache.druid.sql.calcite.rule.FilterJoinExcludePushToChildRule;
 import org.apache.druid.sql.calcite.rule.FlattenConcatRule;
 import org.apache.druid.sql.calcite.rule.InlineValuesSubQueryRule;
+import org.apache.druid.sql.calcite.rule.LeftJoinUnnestShuttle;
 import org.apache.druid.sql.calcite.rule.ProjectAggregatePruneUnusedCallRule;
 import org.apache.druid.sql.calcite.rule.ReverseLookupRule;
 import org.apache.druid.sql.calcite.rule.RewriteFirstValueLastValueRule;
@@ -589,7 +590,8 @@ public class CalciteRulesManager
     {
       final RelBuilder relBuilder = RelFactories.LOGICAL_BUILDER.create(rel.getCluster(), null);
       final RelNode decorrelatedRel = RelDecorrelator.decorrelateQuery(rel, relBuilder);
-      RelNode ret = new DruidRelFieldTrimmer(null, relBuilder).trim(decorrelatedRel);
+      final RelNode unnestedRel = decorrelatedRel.accept(new LeftJoinUnnestShuttle(relBuilder));
+      RelNode ret = new DruidRelFieldTrimmer(null, relBuilder).trim(unnestedRel);
       return ret;
     }
 

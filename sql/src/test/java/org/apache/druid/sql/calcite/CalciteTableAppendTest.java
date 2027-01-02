@@ -119,6 +119,64 @@ public class CalciteTableAppendTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testAppendLeftJoinUnnestOfMissingColumn()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, u
+                FROM TABLE(APPEND('foo', 'numfoo'))
+                LEFT JOIN UNNEST(ARRAY[l1, 5]) AS t(u) ON u > 5"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[] {"", null},
+                new Object[] {"10.1", null},
+                new Object[] {"2", null},
+                new Object[] {"1", null},
+                new Object[] {"def", null},
+                new Object[] {"abc", null},
+                new Object[] {"", 7L},
+                new Object[] {"10.1", 325323L},
+                new Object[] {"2", null},
+                new Object[] {"1", null},
+                new Object[] {"def", null},
+                new Object[] {"abc", null}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testAppendLeftJoinUnnestOfMissingMultiValueColumn()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, u
+                FROM TABLE(APPEND('foo', 'numfoo'))
+                LEFT JOIN UNNEST(MV_TO_ARRAY(dim4)) AS t(u) ON TRUE"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[] {"", null},
+                new Object[] {"10.1", null},
+                new Object[] {"2", null},
+                new Object[] {"1", null},
+                new Object[] {"def", null},
+                new Object[] {"abc", null},
+                new Object[] {"", "a"},
+                new Object[] {"10.1", "a"},
+                new Object[] {"2", "a"},
+                new Object[] {"1", "b"},
+                new Object[] {"def", "b"},
+                new Object[] {"abc", "b"}
+            )
+        )
+        .run();
+  }
+
+  @Test
   public void testAppendSameTableMultipleTimes()
   {
     testBuilder()
