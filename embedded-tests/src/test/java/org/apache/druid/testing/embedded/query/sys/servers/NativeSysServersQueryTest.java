@@ -27,7 +27,6 @@ import org.apache.druid.java.util.http.client.response.StatusResponseHandler;
 import org.apache.druid.java.util.http.client.response.StatusResponseHolder;
 import org.apache.druid.query.Druids;
 import org.apache.druid.query.QueryContext;
-import org.apache.druid.query.QueryContexts;
 import org.apache.druid.query.SystemTableDataSource;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.scan.ScanQuery;
@@ -48,16 +47,13 @@ import java.util.Map;
 public class NativeSysServersQueryTest extends EmbeddedClusterTestBase
 {
   /**
-   * Context that runs SQL on the Druid engine for system tables. Only the coupled planner explains the native query,
-   * which lets a test check that the Druid engine ran it.
+   * Context that runs SQL on the Druid engine for system tables.
    */
   private static final Map<String, Object> DRUID_ENGINE_CONTEXT = QueryContext.ofMap(
       QueryContextParameters.ENGINE,
       NativeSqlEngine.NAME,
       QueryContextParameters.USE_DRUID_ENGINE_FOR_SYSTEM_TABLES,
-      true,
-      QueryContextParameters.PLANNER_STRATEGY,
-      QueryContexts.PlannerStrategy.COUPLED
+      true
   );
 
   private final EmbeddedCoordinator coordinator = new EmbeddedCoordinator();
