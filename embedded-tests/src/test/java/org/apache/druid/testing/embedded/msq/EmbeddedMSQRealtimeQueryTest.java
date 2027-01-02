@@ -24,6 +24,7 @@ import org.apache.druid.indexer.TaskState;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.msq.indexing.report.MSQTaskReportPayload;
 import org.apache.druid.query.DruidMetrics;
+import org.apache.druid.query.QueryContexts.PlannerStrategy;
 import org.apache.druid.query.http.SqlTaskStatus;
 import org.apache.druid.segment.TestIndex;
 import org.apache.druid.segment.metadata.Metric;
@@ -40,6 +41,8 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.util.Collections;
 import java.util.List;
@@ -251,6 +254,36 @@ public class EmbeddedMSQRealtimeQueryTest extends BaseRealtimeQueryTest
     );
   }
 
+  /**
+   * Unlike the default planner, the decoupled one reads the realtime data in a stage of its own.
+   * So the join only reads the results of other stages.
+   */
+  @Test
+  @Timeout(60)
+  public void test_selectBroadcastJoin_dart_decoupled()
+  {
+    final long selectedCount = Long.parseLong(
+        msqApis.runDartSql(
+            PlannerStrategy.DECOUPLED,
+            """
+                SELECT COUNT(*)
+                FROM "%s"
+                WHERE countryName IN (
+                  SELECT countryName
+                  FROM "%s"
+                  WHERE countryName IS NOT NULL
+                  GROUP BY 1
+                  ORDER BY COUNT(*) DESC
+                  LIMIT 1
+                )""",
+            dataSource,
+            dataSource
+        )
+    );
+
+    Assertions.assertEquals(528, selectedCount);
+  }
+
   @Test
   @Timeout(60)
   public void test_selectBroadcastJoin_task_withRealtime()
@@ -323,22 +356,26 @@ public class EmbeddedMSQRealtimeQueryTest extends BaseRealtimeQueryTest
     );
   }
 
-  @Test
+  @ParameterizedTest
+  @EnumSource(PlannerStrategy.class)
   @Timeout(60)
-  public void test_selectSortMergeJoin_dart()
+  public void test_selectSortMergeJoin_dart(PlannerStrategy plannerStrategy)
   {
     final long selectedCount = Long.parseLong(
         msqApis.runDartSql(
-            "SET sqlJoinAlgorithm = 'sortMerge';\n"
-            + "SELECT COUNT(*) FROM \"%s\"\n"
-            + "WHERE countryName IN (\n"
-            + "  SELECT countryName\n"
-            + "  FROM \"%s\"\n"
-            + "  WHERE countryName IS NOT NULL\n"
-            + "  GROUP BY 1\n"
-            + "  ORDER BY COUNT(*) DESC\n"
-            + "  LIMIT 1\n"
-            + ")",
+            plannerStrategy,
+            """
+                SET sqlJoinAlgorithm = 'sortMerge';
+                SELECT COUNT(*)
+                FROM "%s"
+                WHERE countryName IN (
+                  SELECT countryName
+                  FROM "%s"
+                  WHERE countryName IS NOT NULL
+                  GROUP BY 1
+                  ORDER BY COUNT(*) DESC
+                  LIMIT 1
+                )""",
             dataSource,
             dataSource
         )
@@ -378,29 +415,34 @@ public class EmbeddedMSQRealtimeQueryTest extends BaseRealtimeQueryTest
     );
   }
 
-  @Test
+  @ParameterizedTest
+  @EnumSource(PlannerStrategy.class)
   @Timeout(60)
-  public void test_selectJoinWithLookup_dart()
+  public void test_selectJoinWithLookup_dart(PlannerStrategy plannerStrategy)
   {
     final String sql = StringUtils.format(
-        "SELECT \n"
-        + " l.v AS newName, \n"
-        + " SUM(w.\"added\") AS total\n"
-        + "FROM \"%s\" w INNER JOIN lookup.%s l ON w.\"channel\" = l.k\n"
-        + "GROUP BY 1\n"
-        + "ORDER BY 2 DESC\n",
+        """
+            SELECT
+              l.v AS newName,
+              SUM(w."added") AS total
+            FROM "%s" w
+            INNER JOIN lookup.%s l ON w."channel" = l.k
+            GROUP BY 1
+            ORDER BY 2 DESC
+            """,
         dataSource,
         LOOKUP_TABLE
     );
 
-    final String result = msqApis.runDartSql(sql);
+    final String result = msqApis.runDartSql(plannerStrategy, sql);
 
     Assertions.assertEquals(
-        "English,3045299\n"
-        + "French,642555\n"
-        + "Arabic,153605\n"
-        + "Czech,132768\n"
-        + "European,6690",
+        """
+            English,3045299
+            French,642555
+            Arabic,153605
+            Czech,132768
+            European,6690""",
         result
     );
   }
@@ -452,32 +494,36 @@ public class EmbeddedMSQRealtimeQueryTest extends BaseRealtimeQueryTest
     Assertions.assertEquals(0, channelSums.bytes()); // Realtime queries do not report bytes
   }
 
-  @Test
+  @ParameterizedTest
+  @EnumSource(PlannerStrategy.class)
   @Timeout(60)
-  public void test_selectJoinWithConcatVirtualDimension_dart()
+  public void test_selectJoinWithConcatVirtualDimension_dart(PlannerStrategy plannerStrategy)
   {
     final String sql = StringUtils.format(
-        "SELECT\n"
-        + "  \"channel\",\n"
-        + "  \"countryIsoCode\",\n"
-        + "  CONCAT(w.\"cityName\", ': ', l.v),\n"
-        + "  \"user\"\n"
-        + "FROM %s w\n"
-        + "  INNER JOIN lookup.%s l ON w.\"channel\" = l.k\n"
-        + "WHERE\n"
-        + "  w.\"cityName\" IS NOT NULL\n"
-        + "  AND \"added\" > 1000 AND \"delta\" > 5000\n"
-        + "ORDER BY 3 DESC\n",
+        """
+            SELECT
+              "channel",
+              "countryIsoCode",
+              CONCAT(w."cityName", ': ', l.v),
+              "user"
+            FROM %s w
+            INNER JOIN lookup.%s l ON w."channel" = l.k
+            WHERE w."cityName" IS NOT NULL
+              AND "added" > 1000
+              AND "delta" > 5000
+            ORDER BY 3 DESC
+            """,
         dataSource,
         LOOKUP_TABLE
     );
 
-    final String results = msqApis.runDartSql(sql);
+    final String results = msqApis.runDartSql(plannerStrategy, sql);
 
     Assertions.assertEquals(
-        "#en.wikipedia,GB,London: English,78.145.31.93\n"
-        + "#ar.wikipedia,AE,Dubai: Arabic,86.98.5.51\n"
-        + "#en.wikipedia,IN,Bhopal: English,14.139.241.50",
+        """
+            #en.wikipedia,GB,London: English,78.145.31.93
+            #ar.wikipedia,AE,Dubai: Arabic,86.98.5.51
+            #en.wikipedia,IN,Bhopal: English,14.139.241.50""",
         results
     );
   }
@@ -506,21 +552,25 @@ public class EmbeddedMSQRealtimeQueryTest extends BaseRealtimeQueryTest
     );
   }
 
-  @Test
+  @ParameterizedTest
+  @EnumSource(PlannerStrategy.class)
   @Timeout(60)
-  public void test_scanWithFilter_dart()
+  public void test_scanWithFilter_dart(PlannerStrategy plannerStrategy)
   {
     final String sql = StringUtils.format(
-        "SELECT \"channel\", \"page\", \"user\", \"deleted\"\n"
-        + "FROM \"%s\"\n"
-        + "WHERE \"cityName\" = 'Sydney' AND \"delta\" > 10",
+        """
+            SELECT "channel", "page", "user", "deleted"
+            FROM "%s"
+            WHERE "cityName" = 'Sydney' AND "delta" > 10""",
         dataSource
     );
 
-    final String result = msqApis.runDartSql(sql);
+    final String result = msqApis.runDartSql(plannerStrategy, sql);
 
     Assertions.assertEquals(
-        "#en.wikipedia,Coca-Cola formula,124.169.17.234,0\n#en.wikipedia,List of Harry Potter characters,121.211.82.121,0",
+        """
+            #en.wikipedia,Coca-Cola formula,124.169.17.234,0
+            #en.wikipedia,List of Harry Potter characters,121.211.82.121,0""",
         result
     );
   }
@@ -599,26 +649,33 @@ public class EmbeddedMSQRealtimeQueryTest extends BaseRealtimeQueryTest
     );
   }
 
-  @Test
+  @ParameterizedTest
+  @EnumSource(PlannerStrategy.class)
   @Timeout(60)
-  public void test_scanWithFilterAfterJoin_dart()
+  public void test_scanWithFilterAfterJoin_dart(PlannerStrategy plannerStrategy)
   {
     final String sql = StringUtils.format(
-        "SELECT \n"
-        + "  \"page\", \n"
-        + "  \"user\", \n"
-        + "  \"added\"\n"
-        + "FROM %s w\n"
-        + "  INNER JOIN lookup.%s l ON w.\"channel\" = l.k\n"
-        + "WHERE CONCAT(w.\"cityName\", ': ', l.v) = 'London: English' AND \"comment\" IN ('/* Works */', '/* Early life */')\n",
+        """
+            SELECT
+              "page",
+              "user",
+              "added"
+            FROM %s w
+            INNER JOIN lookup.%s l ON w."channel" = l.k
+            WHERE CONCAT(w."cityName", ': ', l.v) = 'London: English'
+              AND "comment" IN ('/* Works */', '/* Early life */')
+            """,
         dataSource,
         LOOKUP_TABLE
     );
 
-    final String result = msqApis.runDartSql(sql);
+    final String result = msqApis.runDartSql(plannerStrategy, sql);
 
     Assertions.assertEquals(
-        "Andy Wilman,109.156.217.121,0\nAngharad Rees,89.240.46.182,578\nChazz Palminteri,81.178.229.60,10",
+        """
+            Andy Wilman,109.156.217.121,0
+            Angharad Rees,89.240.46.182,578
+            Chazz Palminteri,81.178.229.60,10""",
         result
     );
   }
