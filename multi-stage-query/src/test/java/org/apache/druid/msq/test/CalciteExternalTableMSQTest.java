@@ -49,6 +49,15 @@ public class CalciteExternalTableMSQTest extends BaseCalciteQueryTest
   private static final String TABLE_1 = externalTable("a,1\\nb,2\\nabc,3\\n,4");
   private static final String TABLE_2 = externalTable("a,10\\nb,20\\nc,30");
 
+  // MSQ can't pass a string with a null byte to the next stage, so a query fails there if it reads the column "unused".
+  private static final String TABLE_WITH_NULL_BYTE =
+      """
+          TABLE(EXTERN(
+            '{"type":"inline","data":"a,1,x\\u0000y\\nb,2,z"}',
+            '{"type":"csv","columns":["k","v","unused"]}',
+            '[{"name":"k","type":"string"},{"name":"v","type":"long"},{"name":"unused","type":"string"}]'
+          ))""";
+
   private static String externalTable(final String csv)
   {
     return StringUtils.format(
@@ -147,6 +156,47 @@ public class CalciteExternalTableMSQTest extends BaseCalciteQueryTest
             new Object[]{"a", 1L, "1"},
             new Object[]{"abc", 3L, "def"}
         )
+    );
+  }
+
+  @ParameterizedTest
+  @MethodSource("plannersAndJoinAlgorithms")
+  public void testJoinReadsOnlyUsedColumns(final PlannerStrategy plannerStrategy, final JoinAlgorithm joinAlgorithm)
+  {
+    testExternalQuery(
+        plannerStrategy,
+        joinAlgorithm,
+        StringUtils.format(
+            """
+                SELECT SUM(t1.v * t2.v)
+                FROM %s AS t1
+                INNER JOIN %s AS t2 ON t1.k = t2.k""",
+            TABLE_WITH_NULL_BYTE,
+            TABLE_2
+        ),
+        ImmutableList.<Object[]>of(new Object[]{50L})
+    );
+  }
+
+  @ParameterizedTest
+  @EnumSource(PlannerStrategy.class)
+  public void testSubqueryReadsOnlyUsedColumns(final PlannerStrategy plannerStrategy)
+  {
+    testExternalQuery(
+        plannerStrategy,
+        JoinAlgorithm.BROADCAST,
+        StringUtils.format(
+            """
+                SELECT SUM(v)
+                FROM (
+                  SELECT *
+                  FROM %s
+                  ORDER BY v
+                  LIMIT 1
+                )""",
+            TABLE_WITH_NULL_BYTE
+        ),
+        ImmutableList.<Object[]>of(new Object[]{1L})
     );
   }
 
