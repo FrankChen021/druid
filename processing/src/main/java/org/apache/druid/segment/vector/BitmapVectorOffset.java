@@ -70,6 +70,8 @@ public class BitmapVectorOffset implements VectorOffset
     while (currentVectorSize == 0 && iterator.hasNext()) {
       final int numRead = iterator.nextBatch(offsets);
 
+      // reset() skips the iterator to startOffset, so there should be nothing to drop here. The check is kept so that
+      // the rows of this offset do not depend on how exactly the iterator of a bitmap implements advanceIfNeeded.
       int from = 0;
       while (from < numRead && offsets[from] < startOffset) {
         from++;
@@ -143,6 +145,10 @@ public class BitmapVectorOffset implements VectorOffset
   public void reset()
   {
     iterator = bitmap.batchIterator();
+    if (startOffset > 0) {
+      // Skip to the first row at or after startOffset, rather than reading and discarding all of the rows before it.
+      iterator.advanceIfNeeded(startOffset);
+    }
     currentVectorSize = 0;
     pastEnd = false;
     isContiguous = false;
