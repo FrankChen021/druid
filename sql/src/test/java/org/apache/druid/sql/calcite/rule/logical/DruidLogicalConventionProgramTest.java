@@ -177,6 +177,48 @@ public class DruidLogicalConventionProgramTest extends InitializedNullHandlingTe
   }
 
   /**
+   * Increasing functions keep the order of a sort key, but not that of the next one, because different values can have the same result.
+   */
+  @Test
+  public void test_run_sortByFunctionOfSortKey()
+  {
+    final RelNode sorted = sort(input, 2, desc(1), asc(0));
+    final RelNode rounded = project(
+        sorted,
+        X,
+        REX_BUILDER.makeCall(SqlStdOperatorTable.FLOOR, Y),
+        REX_BUILDER.makeCall(SqlStdOperatorTable.CEIL, REX_BUILDER.makeAbstractCast(X.getType(), Y, false))
+    );
+    Assertions.assertEquals(
+        """
+            DruidProject($f0=[$0], $f1=[FLOOR($1)], $f2=[CEIL(CAST($1):BIGINT NOT NULL)], druid=[logical])
+              DruidSort(sort0=[$1], sort1=[$0], dir0=[DESC], dir1=[ASC], fetch=[2], druid=[logical])
+                DruidValues(tuples=[[{ 2, 1.5E0 }, { 1, 2.7E0 }, { 1, 2.5E0 }]])
+            """,
+        run(sort(rounded, null, desc(1), desc(2)), desc(1), desc(2))
+    );
+    Assertions.assertEquals(
+        """
+            DruidSort(sort0=[$1], sort1=[$0], dir0=[DESC], dir1=[ASC], druid=[logical])
+              DruidProject($f0=[$0], $f1=[FLOOR($1)], $f2=[CEIL(CAST($1):BIGINT NOT NULL)], druid=[logical])
+                DruidSort(sort0=[$1], sort1=[$0], dir0=[DESC], dir1=[ASC], fetch=[2], druid=[logical])
+                  DruidValues(tuples=[[{ 2, 1.5E0 }, { 1, 2.7E0 }, { 1, 2.5E0 }]])
+            """,
+        run(sort(rounded, null, desc(1), asc(0)), desc(1), asc(0))
+    );
+    // As text, numbers have another order.
+    Assertions.assertEquals(
+        """
+            DruidSort(sort0=[$0], dir0=[DESC], druid=[logical])
+              DruidProject($f0=[CAST($1):VARCHAR NOT NULL], druid=[logical])
+                DruidSort(sort0=[$1], sort1=[$0], dir0=[DESC], dir1=[ASC], fetch=[2], druid=[logical])
+                  DruidValues(tuples=[[{ 2, 1.5E0 }, { 1, 2.7E0 }, { 1, 2.5E0 }]])
+            """,
+        run(sort(project(sorted, REX_BUILDER.makeAbstractCast(DruidTypeSystem.TYPE_FACTORY.createSqlType(SqlTypeName.VARCHAR), Y, false)), null, desc(0)), desc(0))
+    );
+  }
+
+  /**
    * {@link CoreRules#SORT_REMOVE} removes a second sort if the rows are in its order already.
    */
   @Test
