@@ -26,6 +26,7 @@ import org.apache.druid.error.DruidException;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -113,8 +114,20 @@ public class StructuredDataBuilder
       );
     } else if (!list.isEmpty()) {
       List<Object> resultList = new ArrayList<>(list.size());
+      boolean onlyPrimitives = true;
       for (List<Element> elementList : list) {
-        resultList.add(new StructuredDataBuilder(elementList).buildObject());
+        final Object element = new StructuredDataBuilder(elementList).buildObject();
+        onlyPrimitives &= !(element instanceof Map || element instanceof List || element instanceof Object[]);
+        resultList.add(element);
+      }
+      if (onlyPrimitives) {
+        // An array of only primitives is stored as one field, but this one is stored as a field per element.
+        // So it also had an object or array without any values, for example {}, which is not stored.
+        // Use an empty object for it: otherwise, a merge would store the whole array as one field.
+        // Any of the missing elements can be that object, or one after the last known element.
+        if (!Collections.replaceAll(resultList, null, Map.of())) {
+          resultList.add(Map.of());
+        }
       }
       return resultList;
     }
