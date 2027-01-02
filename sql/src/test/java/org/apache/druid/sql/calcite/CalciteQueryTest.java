@@ -1298,6 +1298,34 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testEarliestByAndLatestByWithTimeFromString()
+  {
+    testQuery(
+        """
+            SELECT
+              EARLIEST_BY(dim1, MILLIS_TO_TIMESTAMP(CAST(dim1 AS BIGINT))),
+              LATEST_BY(m1, MILLIS_TO_TIMESTAMP(CAST(dim1 AS BIGINT)))
+            FROM foo""",
+        ImmutableList.of(
+            Druids.newTimeseriesQueryBuilder()
+                  .dataSource(CalciteTests.DATASOURCE1)
+                  .intervals(querySegmentSpec(Filtration.eternity()))
+                  .granularity(Granularities.ALL)
+                  .virtualColumns(expressionVirtualColumn("v0", "CAST(\"dim1\", 'LONG')", ColumnType.LONG))
+                  .aggregators(
+                      aggregators(
+                          new StringFirstAggregatorFactory("a0", "dim1", "v0", 1024),
+                          new FloatLastAggregatorFactory("a1", "m1", "v0")
+                      )
+                  )
+                  .context(QUERY_CONTEXT_DEFAULT)
+                  .build()
+        ),
+        ImmutableList.of(new Object[]{"1", 2.0F})
+    );
+  }
+
+  @Test
   public void testLatestByOnStringCastToNumberAboveSubquery()
   {
     skipVectorize();
