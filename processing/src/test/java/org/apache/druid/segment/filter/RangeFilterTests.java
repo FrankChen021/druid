@@ -567,12 +567,11 @@ public class RangeFilterTests
     @Test
     public void testNumericMatchNoLowerLimit()
     {
-      // strings are wierd...
+      // strings that aren't numbers count as null, so they don't match
       assertFilterMatches(
           new RangeFilter("dim1", ColumnType.LONG, null, 2L, false, true, null),
-          ImmutableList.of("0", "3", "4", "5", "6", "7")
+          ImmutableList.of("3", "6", "7")
       );
-      // numbers are sane though
       assertFilterMatches(
           new RangeFilter("d0", ColumnType.DOUBLE, null, 10.0, false, true, null),
           ImmutableList.of("0", "6")

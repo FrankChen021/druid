@@ -612,14 +612,22 @@ public class RangeFilter extends AbstractOptimizableDimFilter implements Filter
   private Supplier<DruidObjectPredicate<String>> makeStringPredicateSupplier()
   {
     return Suppliers.memoize(() -> {
-      final Comparator<String> stringComparator =
-          matchValueType.isNumeric() ? StringComparators.NUMERIC : StringComparators.LEXICOGRAPHIC;
+      final RangeType rangeType = RangeType.of(hasLowerBound(), lowerOpen, hasUpperBound(), upperOpen);
+
+      if (matchValueType.isNumeric()) {
+        return DruidObjectPredicate.numericValue(
+            matchValueType,
+            // Only used for bounds of type LONG, so they don't have to be rounded like in the predicate for LONG columns.
+            makeLongPredicate(rangeType, lowerEval.asLong(), upperEval.asLong()),
+            // Adding zero turns -0.0 into 0.0, the same as for the strings.
+            makeDoublePredicate(rangeType, lowerEval.asDouble() + 0.0, upperEval.asDouble() + 0.0)
+        );
+      }
+
       final String lowerBound = hasLowerBound() ? lowerEval.castTo(ExpressionType.STRING).asString() : null;
       final String upperBound = hasUpperBound() ? upperEval.castTo(ExpressionType.STRING).asString() : null;
 
-      final RangeType rangeType = RangeType.of(hasLowerBound(), lowerOpen, hasUpperBound(), upperOpen);
-
-      return makeComparatorPredicate(rangeType, stringComparator, lowerBound, upperBound);
+      return makeComparatorPredicate(rangeType, StringComparators.LEXICOGRAPHIC, lowerBound, upperBound);
     });
   }
 

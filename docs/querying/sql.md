@@ -260,6 +260,17 @@ WHERE stringDim IN ('1', '2', '3')
 
 Note that explicit type casting does not lead to significant performance improvement when comparing strings and numbers involving numeric dimensions since numeric dimensions are not indexed.
 
+When you compare strings with numbers, strings that aren't numbers count as NULL. Rows with such strings match neither
+a condition like `stringDim < 5` nor its negation, `NOT (stringDim < 5)`. This also applies if you cast the strings
+yourself, as in `CAST(stringDim AS DOUBLE) < 5`. The strings `true` and `false` count as 1 and 0.
+
+Filters use the whole number in a string, including its fraction, even if you cast the string to an integer type.
+For example, `CAST(stringDim AS BIGINT) = 10` doesn't match the string `10.5`, just like `stringDim = 10`. To ignore the
+fraction, cast the string to DOUBLE first:
+```
+WHERE CAST(CAST(stringDim AS DOUBLE) AS BIGINT) = 10
+```
+
 ## GROUP BY
 
 The GROUP BY clause refers to columns in the FROM table. Using GROUP BY, DISTINCT, or any aggregation functions will

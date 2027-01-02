@@ -4732,6 +4732,222 @@ public class CalciteQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testFilterOnStringAsNumberWithoutNumbers()
+  {
+    // The strings '', 'def' and 'abc' are null as numbers, so they match neither the filter nor its negation.
+    testQuery(
+        """
+            SELECT dim1
+            FROM foo
+            WHERE CAST(dim1 AS BIGINT) < 5
+            """,
+        ImmutableList.of(
+            newScanQueryBuilder()
+                .dataSource(CalciteTests.DATASOURCE1)
+                .intervals(querySegmentSpec(Filtration.eternity()))
+                .filters(range("dim1", ColumnType.LONG, null, 5L, false, true))
+                .columns("dim1")
+                .columnTypes(ColumnType.STRING)
+                .context(QUERY_CONTEXT_DEFAULT)
+                .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"2"},
+            new Object[]{"1"}
+        )
+    );
+    testQuery(
+        """
+            SELECT dim1
+            FROM foo
+            WHERE CAST(dim1 AS DOUBLE) <> 2
+            """,
+        ImmutableList.of(
+            newScanQueryBuilder()
+                .dataSource(CalciteTests.DATASOURCE1)
+                .intervals(querySegmentSpec(Filtration.eternity()))
+                .filters(not(equality("dim1", 2.0, ColumnType.DOUBLE)))
+                .columns("dim1")
+                .columnTypes(ColumnType.STRING)
+                .context(QUERY_CONTEXT_DEFAULT)
+                .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"10.1"},
+            new Object[]{"1"}
+        )
+    );
+  }
+
+  @Test
+  public void testNotInNumbersOnStringWithoutNumbers()
+  {
+    // Lists above the threshold become SCALAR_IN_ARRAY, but have to return the same rows as shorter lists.
+    for (final int inFunctionThreshold : new int[]{100, 1}) {
+      final Map<String, Object> context = QueryContexts.override(
+          QUERY_CONTEXT_DEFAULT,
+          QueryContextParameters.IN_FUNCTION_THRESHOLD,
+          inFunctionThreshold
+      );
+      testQuery(
+          """
+              SELECT dim1
+              FROM foo
+              WHERE dim1 NOT IN (1, 3)
+              """,
+          context,
+          ImmutableList.of(
+              newScanQueryBuilder()
+                  .dataSource(CalciteTests.DATASOURCE1)
+                  .intervals(querySegmentSpec(Filtration.eternity()))
+                  .filters(not(in("dim1", ColumnType.LONG, ImmutableList.of(1L, 3L))))
+                  .columns("dim1")
+                  .columnTypes(ColumnType.STRING)
+                  .context(context)
+                  .build()
+          ),
+          ImmutableList.of(
+              new Object[]{"10.1"},
+              new Object[]{"2"}
+          )
+      );
+    }
+  }
+
+  @Test
+  public void testFilterOnDoubleCastToLong()
+  {
+    testQuery(
+        """
+            SELECT dbl1
+            FROM numfoo
+            WHERE CAST(dbl1 AS BIGINT) = 1
+            """,
+        ImmutableList.of(
+            newScanQueryBuilder()
+                .dataSource(CalciteTests.DATASOURCE3)
+                .intervals(querySegmentSpec(Filtration.eternity()))
+                .virtualColumns(expressionVirtualColumn("v0", "CAST(\"dbl1\", 'LONG')", ColumnType.LONG))
+                .filters(equality("v0", 1L, ColumnType.LONG))
+                .columns("dbl1")
+                .columnTypes(ColumnType.DOUBLE)
+                .context(QUERY_CONTEXT_DEFAULT)
+                .build()
+        ),
+        ImmutableList.of(
+            new Object[]{1.0},
+            new Object[]{1.7}
+        )
+    );
+  }
+
+  @Test
+  public void testFilterOnNumberCastToString()
+  {
+    // The filters read the columns if the text is written like the numbers in the column, or isn't a number.
+    // For '07' and '1', they would find 7 and 1.0.
+    testQuery(
+        """
+            SELECT l1
+            FROM numfoo
+            WHERE CAST(l1 AS VARCHAR) IN ('07', '325323', 'abc')
+            """,
+        ImmutableList.of(
+            newScanQueryBuilder()
+                .dataSource(CalciteTests.DATASOURCE3)
+                .intervals(querySegmentSpec(Filtration.eternity()))
+                .virtualColumns(expressionVirtualColumn("v0", "CAST(\"l1\", 'STRING')", ColumnType.STRING))
+                .filters(or(in("l1", ImmutableList.of("325323", "abc")), equality("v0", "07", ColumnType.STRING)))
+                .columns("l1")
+                .columnTypes(ColumnType.LONG)
+                .context(QUERY_CONTEXT_DEFAULT)
+                .build()
+        ),
+        ImmutableList.of(
+            new Object[]{325323L}
+        )
+    );
+    testQuery(
+        """
+            SELECT dbl1
+            FROM numfoo
+            WHERE CAST(dbl1 AS VARCHAR) IN ('1', '1.7', 'abc')
+            """,
+        ImmutableList.of(
+            newScanQueryBuilder()
+                .dataSource(CalciteTests.DATASOURCE3)
+                .intervals(querySegmentSpec(Filtration.eternity()))
+                .virtualColumns(expressionVirtualColumn("v0", "CAST(\"dbl1\", 'STRING')", ColumnType.STRING))
+                .filters(or(in("dbl1", ImmutableList.of("1.7", "abc")), equality("v0", "1", ColumnType.STRING)))
+                .columns("dbl1")
+                .columnTypes(ColumnType.DOUBLE)
+                .context(QUERY_CONTEXT_DEFAULT)
+                .build()
+        ),
+        ImmutableList.of(
+            new Object[]{1.7}
+        )
+    );
+  }
+
+  @Test
+  public void testFilterOnNestedCast()
+  {
+    testQuery(
+        """
+            SELECT dbl1, CAST(CAST(dbl1 AS BIGINT) AS DOUBLE)
+            FROM numfoo
+            WHERE CAST(CAST(dbl1 AS BIGINT) AS DOUBLE) = 1
+            """,
+        ImmutableList.of(
+            newScanQueryBuilder()
+                .dataSource(CalciteTests.DATASOURCE3)
+                .intervals(querySegmentSpec(Filtration.eternity()))
+                .virtualColumns(
+                    expressionVirtualColumn("v0", "CAST(CAST(\"dbl1\", 'LONG'), 'DOUBLE')", ColumnType.DOUBLE)
+                )
+                .filters(equality("v0", 1.0, ColumnType.DOUBLE))
+                .columns("dbl1", "v0")
+                .columnTypes(ColumnType.DOUBLE, ColumnType.DOUBLE)
+                .context(QUERY_CONTEXT_DEFAULT)
+                .build()
+        ),
+        ImmutableList.of(
+            new Object[]{1.0, 1.0},
+            new Object[]{1.7, 1.0}
+        )
+    );
+  }
+
+  @Test
+  public void testHavingOnCast()
+  {
+    testQuery(
+        """
+            SELECT dim1, SUM(dbl1)
+            FROM numfoo
+            GROUP BY dim1
+            HAVING CAST(SUM(dbl1) AS BIGINT) = 1
+            """,
+        ImmutableList.of(
+            GroupByQuery.builder()
+                        .setDataSource(CalciteTests.DATASOURCE3)
+                        .setInterval(querySegmentSpec(Filtration.eternity()))
+                        .setGranularity(Granularities.ALL)
+                        .setDimensions(dimensions(new DefaultDimensionSpec("dim1", "d0")))
+                        .setAggregatorSpecs(aggregators(new DoubleSumAggregatorFactory("a0", "dbl1")))
+                        .setHavingSpec(having(expressionFilter("(CAST(\"a0\", 'LONG') == 1)")))
+                        .setContext(QUERY_CONTEXT_DEFAULT)
+                        .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"", 1.0},
+            new Object[]{"10.1", 1.7}
+        )
+    );
+  }
+
+  @Test
   public void testInfixCastPrecedence()
   {
     // "::" binds tighter than unary minus and binary operators.

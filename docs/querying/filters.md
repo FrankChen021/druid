@@ -783,6 +783,13 @@ will successfully match the entire row, but not match a row with value `['a', 'c
 
 To express this filter in SQL, use [SQL multi-value string functions](./sql-multivalue-string-functions.md) such as `MV_CONTAINS`, which can be optimized by the planner to the same native filters.
 
+### Filtering on strings that contain numbers
+
+If the `matchValueType` of an [equality filter](#equality-filter) or a [range filter](#range-filter) is `LONG`, `DOUBLE`, or
+`FLOAT`, and the column contains strings, the filter compares the numbers in these strings with the match value. A string
+that isn't a number counts as null, so it matches neither the filter nor its negation with a [`not`](#not) filter. The
+strings `true` and `false` count as 1 and 0.
+
 ### Filtering on numeric columns
 
 Some filters, such as equality and range filters allow accepting numeric match values directly since they include a secondary `matchValueType` parameter.

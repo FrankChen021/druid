@@ -1347,6 +1347,121 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testArrayFiltersOnStringsWithNumbers()
+  {
+    final Druids.ScanQueryBuilder query =
+        newScanQueryBuilder()
+            .dataSource(CalciteTests.DATASOURCE1)
+            .intervals(querySegmentSpec(Filtration.eternity()))
+            .columns("dim1")
+            .columnTypes(ColumnType.STRING)
+            .context(QUERY_CONTEXT_DEFAULT);
+
+    // The functions compare the text of the numbers, so other strings just don't match.
+    testQuery(
+        """
+            SELECT dim1
+            FROM foo
+            WHERE NOT ARRAY_CONTAINS(dim1, 1)
+            """,
+        ImmutableList.of(
+            query.filters(not(equality("dim1", "1", ColumnType.STRING))).build()
+        ),
+        ImmutableList.of(
+            new Object[]{""},
+            new Object[]{"10.1"},
+            new Object[]{"2"},
+            new Object[]{"def"},
+            new Object[]{"abc"}
+        )
+    );
+    testQuery(
+        """
+            SELECT dim1
+            FROM foo
+            WHERE NOT ARRAY_OVERLAP(dim1, ARRAY[1, 2])
+            """,
+        ImmutableList.of(
+            query.filters(not(in("dim1", ImmutableList.of("1", "2")))).build()
+        ),
+        ImmutableList.of(
+            new Object[]{""},
+            new Object[]{"10.1"},
+            new Object[]{"def"},
+            new Object[]{"abc"}
+        )
+    );
+    // If the numbers come first, the function casts the strings to numbers.
+    testQuery(
+        """
+            SELECT dim1
+            FROM foo
+            WHERE ARRAY_OVERLAP(ARRAY[1, 10], dim1)
+            """,
+        ImmutableList.of(
+            query.filters(expressionFilter("array_overlap(array(1,10),\"dim1\")")).build()
+        ),
+        ImmutableList.of(
+            new Object[]{"10.1"},
+            new Object[]{"1"}
+        )
+    );
+  }
+
+  @Test
+  public void testArrayFiltersOnCast()
+  {
+    final String castArray = "CAST(\"arrayDouble\", 'ARRAY<LONG>')";
+    final Druids.ScanQueryBuilder query =
+        newScanQueryBuilder()
+            .dataSource(CalciteTests.ARRAYS_DATASOURCE)
+            .intervals(querySegmentSpec(Filtration.eternity()))
+            .columns("arrayDouble")
+            .columnTypes(ColumnType.DOUBLE_ARRAY)
+            .context(QUERY_CONTEXT_DEFAULT);
+    final List<Object[]> expectedResults = ImmutableList.of(
+        new Object[]{"[3.3,4.4,5.5]"},
+        new Object[]{"[3.3,4.4,5.5]"}
+    );
+
+    testQuery(
+        """
+            SELECT arrayDouble
+            FROM arrays
+            WHERE ARRAY_CONTAINS(CAST(arrayDouble AS BIGINT ARRAY), ARRAY[3, 5])
+            """,
+        ImmutableList.of(
+            query.filters(expressionFilter("array_contains(" + castArray + ",array(3,5))")).build()
+        ),
+        expectedResults
+    );
+    testQuery(
+        """
+            SELECT arrayDouble
+            FROM arrays
+            WHERE ARRAY_OVERLAP(CAST(arrayDouble AS BIGINT ARRAY), ARRAY[5, 7])
+            """,
+        ImmutableList.of(
+            query.filters(expressionFilter("array_overlap(" + castArray + ",array(5,7))")).build()
+        ),
+        expectedResults
+    );
+    testQuery(
+        """
+            SELECT arrayDouble
+            FROM arrays
+            WHERE CAST(arrayDouble AS BIGINT ARRAY) = ARRAY[3, 4, 5]
+            """,
+        ImmutableList.of(
+            query.virtualColumns(expressionVirtualColumn("v0", castArray, ColumnType.LONG_ARRAY))
+                 .filters(equality("v0", ImmutableList.of(3, 4, 5), ColumnType.LONG_ARRAY))
+                 .build()
+        ),
+        expectedResults
+    );
+  }
+
+  @Test
   public void testArrayContainsFilterWithExtractionFn()
   {
     final Map<String, Object> queryContext = QueryContexts.override(
@@ -1647,6 +1762,103 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
         ),
         ImmutableList.of(
             new Object[]{""},
+            new Object[]{"abc"}
+        )
+    );
+  }
+
+  @Test
+  public void testScalarInArrayFilterOnStringsWithNumbersAndNull()
+  {
+    // The strings '', 'a' and 'abc' aren't null, although they would be null as numbers.
+    testQuery(
+        """
+            SELECT dim1, dim2
+            FROM foo
+            WHERE SCALAR_IN_ARRAY(dim2, ARRAY[1, NULL])
+            """,
+        ImmutableList.of(
+            newScanQueryBuilder()
+                .dataSource(CalciteTests.DATASOURCE1)
+                .intervals(querySegmentSpec(Filtration.eternity()))
+                .filters(expressionFilter("scalar_in_array(\"dim2\",array(1,null))"))
+                .columns("dim1", "dim2")
+                .columnTypes(ColumnType.STRING, ColumnType.STRING)
+                .context(QUERY_CONTEXT_DEFAULT)
+                .build()
+        ),
+        ImmutableList.of(
+            new Object[]{"10.1", null},
+            new Object[]{"abc", null}
+        )
+    );
+  }
+
+  @Test
+  public void testScalarInArrayFilterOnCast()
+  {
+    testQuery(
+        """
+            SELECT dbl1
+            FROM numfoo
+            WHERE SCALAR_IN_ARRAY(CAST(dbl1 AS BIGINT), ARRAY[1, 5])
+            """,
+        ImmutableList.of(
+            newScanQueryBuilder()
+                .dataSource(CalciteTests.DATASOURCE3)
+                .intervals(querySegmentSpec(Filtration.eternity()))
+                .virtualColumns(expressionVirtualColumn("v0", "CAST(\"dbl1\", 'LONG')", ColumnType.LONG))
+                .filters(in("v0", ColumnType.LONG, ImmutableList.of(1L, 5L)))
+                .columns("dbl1")
+                .columnTypes(ColumnType.DOUBLE)
+                .context(QUERY_CONTEXT_DEFAULT)
+                .build()
+        ),
+        ImmutableList.of(
+            new Object[]{1.0},
+            new Object[]{1.7}
+        )
+    );
+    testQuery(
+        """
+            SELECT l1
+            FROM numfoo
+            WHERE SCALAR_IN_ARRAY(CAST(l1 AS VARCHAR), ARRAY[5, 7])
+            """,
+        ImmutableList.of(
+            newScanQueryBuilder()
+                .dataSource(CalciteTests.DATASOURCE3)
+                .intervals(querySegmentSpec(Filtration.eternity()))
+                .virtualColumns(expressionVirtualColumn("v0", "CAST(\"l1\", 'STRING')", ColumnType.STRING))
+                .filters(in("v0", ColumnType.LONG, ImmutableList.of(5L, 7L)))
+                .columns("l1")
+                .columnTypes(ColumnType.LONG)
+                .context(QUERY_CONTEXT_DEFAULT)
+                .build()
+        ),
+        ImmutableList.of(
+            new Object[]{7L}
+        )
+    );
+    testQuery(
+        """
+            SELECT dim1
+            FROM foo
+            WHERE SCALAR_IN_ARRAY(CAST(dim1 AS BIGINT), ARRAY[CAST(NULL AS BIGINT)])
+            """,
+        ImmutableList.of(
+            newScanQueryBuilder()
+                .dataSource(CalciteTests.DATASOURCE1)
+                .intervals(querySegmentSpec(Filtration.eternity()))
+                .filters(in("dim1", ColumnType.LONG, Collections.singletonList(null)))
+                .columns("dim1")
+                .columnTypes(ColumnType.STRING)
+                .context(QUERY_CONTEXT_DEFAULT)
+                .build()
+        ),
+        ImmutableList.of(
+            new Object[]{""},
+            new Object[]{"def"},
             new Object[]{"abc"}
         )
     );
@@ -6403,6 +6615,36 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
         ),
         ImmutableList.of(
             new Object[]{null}
+        )
+    );
+  }
+
+  @Test
+  public void testUnnestWithFilterOnCastOfUnnestedColumn()
+  {
+    testQuery(
+        """
+            SELECT d
+            FROM arrays, UNNEST(arrayDouble) AS u(d)
+            WHERE CAST(d AS BIGINT) = 5
+            """,
+        QUERY_CONTEXT_UNNEST,
+        ImmutableList.of(
+            newScanQueryBuilder()
+                .dataSource(UnnestDataSource.create(
+                    new TableDataSource(CalciteTests.ARRAYS_DATASOURCE),
+                    expressionVirtualColumn("j0.unnest", "\"arrayDouble\"", ColumnType.DOUBLE_ARRAY),
+                    expressionFilter("(CAST(\"j0.unnest\", 'LONG') == 5)")
+                ))
+                .intervals(querySegmentSpec(Filtration.eternity()))
+                .columns("j0.unnest")
+                .columnTypes(ColumnType.DOUBLE)
+                .context(QUERY_CONTEXT_UNNEST)
+                .build()
+        ),
+        ImmutableList.of(
+            new Object[]{5.5},
+            new Object[]{5.5}
         )
     );
   }

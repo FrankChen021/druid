@@ -19,6 +19,10 @@
 
 package org.apache.druid.query.filter;
 
+import org.apache.druid.math.expr.ExprEval;
+import org.apache.druid.segment.column.TypeSignature;
+import org.apache.druid.segment.column.ValueType;
+
 import javax.annotation.Nullable;
 
 public interface DruidObjectPredicate<T>
@@ -61,6 +65,34 @@ public interface DruidObjectPredicate<T>
   static <T> DruidObjectPredicate<T> notNull()
   {
     return value -> DruidPredicateMatch.of(value != null);
+  }
+
+  /**
+   * Matches strings by their numeric value, the way {@code CAST} parses them.
+   * A string that isn't a number is null as a number, so it's unknown whether it matches.
+   *
+   * @param matchValueType  numeric type of the values that the strings are compared with
+   * @param longPredicate   used for integers if they are compared with values of type LONG
+   * @param doublePredicate used for all other numbers
+   */
+  static DruidObjectPredicate<String> numericValue(
+      final TypeSignature<ValueType> matchValueType,
+      final DruidLongPredicate longPredicate,
+      final DruidDoublePredicate doublePredicate
+  )
+  {
+    final boolean compareLongs = matchValueType.is(ValueType.LONG);
+    return value -> {
+      final Number number = ExprEval.computeNumber(value);
+      if (number == null) {
+        return DruidPredicateMatch.UNKNOWN;
+      } else if (compareLongs && number instanceof Long) {
+        return longPredicate.applyLong(number.longValue());
+      } else {
+        // Adding zero turns -0.0 into 0.0, because double predicates don't treat them as equal.
+        return doublePredicate.applyDouble(number.doubleValue() + 0.0);
+      }
+    };
   }
 
   DruidPredicateMatch apply(@Nullable T value);

@@ -257,7 +257,10 @@ public class ArrayContainsElementFilter extends AbstractOptimizableDimFilter imp
   {
     final ColumnCapabilities capabilities = factory.getColumnCapabilities(column);
 
-    if (elementMatchValueEval.value() != null && elementMatchValueType.isPrimitive() && (capabilities == null || capabilities.isPrimitive())) {
+    if (elementMatchValueEval.value() != null
+        && elementMatchValueType.isPrimitive()
+        && (capabilities == null || capabilities.isPrimitive())
+        && EqualityFilter.useSimpleEquality(capabilities, elementMatchValueType)) {
       return ColumnProcessors.makeVectorProcessor(
           column,
           VectorValueMatcherColumnProcessorFactory.instance(),

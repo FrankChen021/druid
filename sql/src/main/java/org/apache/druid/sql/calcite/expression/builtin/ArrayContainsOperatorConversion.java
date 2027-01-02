@@ -106,7 +106,9 @@ public class ArrayContainsOperatorConversion extends BaseExpressionDimFilterOper
 
     // if the input column is not actually an ARRAY type, but rather an MVD, we can optimize this into
     // selector/equality filters on the individual array elements
-    if (leftExpr.isSimpleExtraction() && !leftExpr.isArray()) {
+    if (leftExpr.isSimpleExtraction()
+        && !leftExpr.isArray()
+        && !Expressions.losesCastInFilter(leftExpr, rowSignature, null)) {
       Expr expr = plannerContext.parseExpression(rightExpr.getExpression());
       // To convert this expression filter into an And of Selector filters, we need to extract all array elements.
       // For now, we can optimize only when rightExpr is a literal because there is no way to extract the array elements
@@ -115,7 +117,9 @@ public class ArrayContainsOperatorConversion extends BaseExpressionDimFilterOper
       if (expr.isLiteral()) {
         // Evaluate the expression to get out the array elements.
         // We can safely pass a noop ObjectBinding if the expression is literal.
-        ExprEval<?> exprEval = expr.eval(InputBindings.nilBindings());
+        // The function compares strings with the text of the elements. A filter with numbers would also find '1.0' for 1,
+        // and its negation wouldn't find strings that aren't numbers.
+        ExprEval<?> exprEval = expr.eval(InputBindings.nilBindings()).castTo(ExpressionType.STRING_ARRAY);
         Object[] arrayElements = exprEval.asArray();
         if (arrayElements == null || arrayElements.length == 0) {
           // If arrayElements is empty which means rightExpr is an empty array,
@@ -158,7 +162,10 @@ public class ArrayContainsOperatorConversion extends BaseExpressionDimFilterOper
     // if this is really ARRAY_CONTAINS (not the subclass MV_CONTAINS), and the input is a direct array column,
     // we can use sweet array filter
     final boolean isArrayContains = SQL_FUNCTION.equals(calciteOperator());
-    if (isArrayContains && leftExpr.isDirectColumnAccess() && leftExpr.isArray()) {
+    if (isArrayContains
+        && leftExpr.isDirectColumnAccess()
+        && leftExpr.isArray()
+        && !Expressions.losesCastInFilter(leftExpr, rowSignature, null)) {
       Expr expr = plannerContext.parseExpression(rightExpr.getExpression());
       // To convert this expression filter into an AND of ArrayContainsElement filters, we need to extract all array
       // elements. For now, we can optimize only when rightExpr is a literal because there is no way to extract the

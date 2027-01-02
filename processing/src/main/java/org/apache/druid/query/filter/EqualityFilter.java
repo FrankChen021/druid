@@ -31,7 +31,6 @@ import com.google.common.collect.TreeRangeSet;
 import org.apache.druid.error.InvalidInput;
 import org.apache.druid.java.util.common.IAE;
 import org.apache.druid.math.expr.ExprEval;
-import org.apache.druid.math.expr.ExprType;
 import org.apache.druid.math.expr.ExpressionType;
 import org.apache.druid.query.cache.CacheKeyBuilder;
 import org.apache.druid.query.filter.vector.VectorValueMatcher;
@@ -44,7 +43,6 @@ import org.apache.druid.segment.ColumnInspector;
 import org.apache.druid.segment.ColumnProcessorFactory;
 import org.apache.druid.segment.ColumnProcessors;
 import org.apache.druid.segment.ColumnSelectorFactory;
-import org.apache.druid.segment.DimensionHandlerUtils;
 import org.apache.druid.segment.DimensionSelector;
 import org.apache.druid.segment.column.ColumnCapabilities;
 import org.apache.druid.segment.column.ColumnIndexSupplier;
@@ -433,31 +431,14 @@ public class EqualityFilter extends AbstractOptimizableDimFilter implements Filt
     private Supplier<DruidObjectPredicate<String>> makeStringPredicateSupplier()
     {
       return Suppliers.memoize(() -> {
-        // when matching strings to numeric match values, use numeric comparator to implicitly cast the string to number
+        // when matching strings to numeric match values, implicitly cast the string to number
         if (matchValue.type().isNumeric()) {
-          if (matchValue.type().is(ExprType.LONG)) {
-            return value -> {
-              if (value == null) {
-                return DruidPredicateMatch.UNKNOWN;
-              }
-              final Long l = DimensionHandlerUtils.convertObjectToLong(value);
-              if (l == null) {
-                return DruidPredicateMatch.FALSE;
-              }
-              return DruidPredicateMatch.of(matchValue.asLong() == l);
-            };
-          } else {
-            return value -> {
-              if (value == null) {
-                return DruidPredicateMatch.UNKNOWN;
-              }
-              final Double d = DimensionHandlerUtils.convertObjectToDouble(value);
-              if (d == null) {
-                return DruidPredicateMatch.FALSE;
-              }
-              return DruidPredicateMatch.of(matchValue.asDouble() == d);
-            };
-          }
+          final double doubleValue = matchValue.asDouble();
+          return DruidObjectPredicate.numericValue(
+              ExpressionType.toColumnType(matchValue.type()),
+              longPredicateSupplier.get(),
+              value -> DruidPredicateMatch.of(value == doubleValue)
+          );
         } else {
           final ExprEval<?> castForComparison = ExprEval.castForEqualityComparison(matchValue, ExpressionType.STRING);
           if (castForComparison == null) {

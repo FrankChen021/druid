@@ -22,7 +22,6 @@ package org.apache.druid.segment.nested;
 import com.google.common.base.Strings;
 import com.google.common.base.Supplier;
 import com.google.common.collect.ImmutableList;
-import com.google.common.collect.Iterables;
 import com.google.common.primitives.Doubles;
 import it.unimi.dsi.fastutil.doubles.DoubleArraySet;
 import it.unimi.dsi.fastutil.doubles.DoubleIterator;
@@ -80,6 +79,7 @@ import javax.annotation.Nullable;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
@@ -352,11 +352,19 @@ public class ScalarDoubleColumnAndIndexSupplier implements Supplier<NestedCommon
             unknownsIndex
         );
       } else {
-        // values in set are not sorted in double order, transform them on the fly and iterate them all
+        // The values in the set are not sorted in double order, so we need to coerce them to doubles and iterate them all.
+        // Values that are not numbers are dropped, because as null, they would match null.
+        final List<Double> doubles = new ArrayList<>(sortedValues.size());
+        for (Object value : sortedValues) {
+          final Double number = DimensionHandlerUtils.convertObjectToDouble(value);
+          if (number != null || value == null) {
+            doubles.add(number);
+          }
+        }
         return ValueSetIndexes.buildBitmapColumnIndexFromIteratorBinarySearch(
             bitmapFactory,
-            Iterables.transform(sortedValues, DimensionHandlerUtils::convertObjectToDouble),
-            sortedValues.size(),
+            doubles,
+            doubles.size(),
             dictionary,
             valueIndexes,
             unknownsIndex
