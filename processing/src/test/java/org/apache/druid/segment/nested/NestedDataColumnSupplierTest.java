@@ -803,7 +803,12 @@ public class NestedDataColumnSupplierTest extends InitializedNullHandlingTest
       Assertions.assertEquals(theString, dimSelector.getObject());
       String dimSelectorLookupVal = dimSelector.lookupName(dimSelector.getRow().get(0));
       Assertions.assertEquals(theString, dimSelectorLookupVal);
-      Assertions.assertEquals(dimSelector.idLookup().lookupId(dimSelectorLookupVal), dimSelector.getRow().get(0));
+      if (singleType == null) {
+        // with several types, two ids can have the same name
+        Assertions.assertNull(dimSelector.idLookup());
+      } else {
+        Assertions.assertEquals(dimSelector.idLookup().lookupId(dimSelectorLookupVal), dimSelector.getRow().get(0));
+      }
 
       Assertions.assertTrue(valueSetIndex.forValue(theString).computeBitmapResult(resultFactory, false).get(rowNumber));
       Assertions.assertTrue(valueSetIndex.forSortedValues(new TreeSet<>(ImmutableSet.of(theString)))

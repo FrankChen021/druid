@@ -217,7 +217,8 @@ public class NestedFieldDictionaryEncodedColumn<TStringDictionary extends Indexe
       switch (singleType.getType()) {
         case LONG:
           final Long l = GuavaUtils.tryParseLong(val);
-          if (l == null) {
+          // '05' is the number 5, but its name is '5'
+          if (l == null || !val.equals(String.valueOf(l))) {
             return -1;
           }
           final int globalLong = globalLongDictionary.indexOf(l);
@@ -227,7 +228,8 @@ public class NestedFieldDictionaryEncodedColumn<TStringDictionary extends Indexe
           return globalLong + adjustLongId;
         case DOUBLE:
           final Double d = Doubles.tryParse(val);
-          if (d == null) {
+          // '5' is the number 5.0, but its name is '5.0'
+          if (d == null || !val.equals(String.valueOf(d))) {
             return -1;
           }
           final int globalDouble = globalDoubleDictionary.indexOf(d);
@@ -260,6 +262,15 @@ public class NestedFieldDictionaryEncodedColumn<TStringDictionary extends Indexe
       }
       return candidate;
     }
+  }
+
+  /**
+   * Returns whether every value of this field has its own {@link #lookupName}, so that {@link #lookupId} finds its id.
+   * If the field has several types, the number 5 and the string '5' have the same name, and arrays have no name at all.
+   */
+  private boolean hasUniqueNames()
+  {
+    return singleType != null && singleType.isPrimitive();
   }
 
   private Object lookupGlobalScalarObject(int globalId)
@@ -403,8 +414,10 @@ public class NestedFieldDictionaryEncodedColumn<TStringDictionary extends Indexe
       @Override
       public ValueMatcher makeValueMatcher(final @Nullable String value)
       {
-        if (extractionFn == null) {
+        if (idLookup() != null) {
           final int valueId = lookupId(value);
+          // ids are local to this field, so 0 is only null if the field has nulls
+          final int nullId = lookupId(null);
           if (valueId >= 0) {
             return new ValueMatcher()
             {
@@ -412,7 +425,7 @@ public class NestedFieldDictionaryEncodedColumn<TStringDictionary extends Indexe
               public boolean matches(boolean includeUnknown)
               {
                 final int rowId = getRowValue();
-                return (includeUnknown && rowId == 0) || rowId == valueId;
+                return (includeUnknown && rowId == nullId) || rowId == valueId;
               }
 
               @Override
@@ -427,7 +440,7 @@ public class NestedFieldDictionaryEncodedColumn<TStringDictionary extends Indexe
               @Override
               public boolean matches(boolean includeUnknown)
               {
-                return includeUnknown && getRowValue() == 0;
+                return includeUnknown && getRowValue() == nullId;
               }
 
               @Override
@@ -522,7 +535,7 @@ public class NestedFieldDictionaryEncodedColumn<TStringDictionary extends Indexe
       @Override
       public IdLookup idLookup()
       {
-        return extractionFn == null ? this : null;
+        return extractionFn == null && hasUniqueNames() ? this : null;
       }
 
       @Override
@@ -797,6 +810,13 @@ public class NestedFieldDictionaryEncodedColumn<TStringDictionary extends Indexe
       public boolean supportsLookupNameUtf8()
       {
         return singleType != null && singleType.is(ValueType.STRING);
+      }
+
+      @Nullable
+      @Override
+      public IdLookup idLookup()
+      {
+        return hasUniqueNames() ? this : null;
       }
 
       @Override

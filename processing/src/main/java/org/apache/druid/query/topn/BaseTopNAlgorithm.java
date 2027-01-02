@@ -304,7 +304,8 @@ public abstract class BaseTopNAlgorithm<DimValSelector, DimValAggregateStore, Pa
 
       if (previousStop != null) {
         if (idLookup == null) {
-          throw new UnsupportedOperationException("Only DimensionSelectors which support idLookup() are supported yet");
+          // nothing can be skipped by id, but the result builder ignores the values up to previousStop anyway
+          return Pair.of(startIndex, Math.min(ignoreFirstN + keepOnlyN, cardinality));
         }
         int lookupId = idLookup.lookupId(previousStop) + 1;
         if (lookupId < 0) {

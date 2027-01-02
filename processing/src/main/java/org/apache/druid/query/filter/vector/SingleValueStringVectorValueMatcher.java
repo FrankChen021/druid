@@ -92,7 +92,7 @@ public class SingleValueStringVectorValueMatcher implements VectorValueMatcherFa
         }
       };
     } else {
-      return makeMatcher(DruidObjectPredicate.equalTo(value));
+      return makeMatcher(value == null ? DruidObjectPredicate.isNull() : DruidObjectPredicate.equalTo(value));
     }
   }
 
