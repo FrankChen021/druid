@@ -35,6 +35,7 @@ import java.nio.charset.CharsetEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 public class JSONFlattenerMakerTest
 {
@@ -203,6 +204,52 @@ public class JSONFlattenerMakerTest
   }
 
   @Test
+  public void testJsonPathFunctionsWithArgumentsOnSeveralRows() throws JsonProcessingException
+  {
+    assertJsonPath("$.sum($.n[*])", 6.0, 30.0, 100.0);
+    assertJsonPath("$.min($.n[*])", 1.0, 10.0, 100.0);
+    assertJsonPath("$.max($.n[*])", 3.0, 20.0, 100.0);
+    assertJsonPath("$.avg($.n[*])", 2.0, 15.0, 100.0);
+    assertJsonPath("$.stddev($.n[*])", Math.sqrt(2.0 / 3), 5.0, 0.0);
+    assertJsonPath("$.concat($.s[*])", "ab", "cde", "f");
+    assertJsonPath("$.concat($.s[*], $.o.k)", "abx", "cdey", "fz");
+    assertJsonPath("$.n.append($.m[*])", List.of(1L, 2L, 3L, List.of(1L)), List.of(10L, 20L, List.of(7L, 8L)), List.of(100L, List.of(9L)));
+
+    // Arguments without a wildcard.
+    assertJsonPath("$.sum($.n)", 6.0, 30.0, 100.0);
+    assertJsonPath("$.n.append($.o.k)", List.of(1L, 2L, 3L, "x"), List.of(10L, 20L, "y"), List.of(100L, "z"));
+
+    // Nested paths, several arguments, and a function that is called on something else than the root.
+    assertJsonPath("$.sum($.o.n[*])", 3.0, 30.0, 15.0);
+    assertJsonPath("$.sum($.items[*].p)", 3.0, 18.0, 9.0);
+    assertJsonPath("$.max($.items[*].q[*])", 2.0, 7.0, 9.0);
+    assertJsonPath("$.sum($.items[?(@.p > 1)].p)", 2.0, 18.0, 9.0);
+    assertJsonPath("$.sum($.n[*], $.m[*])", 7.0, 45.0, 109.0);
+    assertJsonPath("$.sum($.n.sum(), $.m[*])", 7.0, 45.0, 109.0);
+    assertJsonPath("$.o.n.sum($.m[*])", 4.0, 45.0, 24.0);
+  }
+
+  @Test
+  public void testJsonPathFunctionsAfterDeepScanOnSeveralRows() throws JsonProcessingException
+  {
+    // json-path evaluates these like "$.sum($..n[*])".
+    assertJsonPath("$..n[*].sum()", 9.0, 60.0, 115.0);
+    assertJsonPath("$..q[*].max()", 2.0, 7.0, 9.0);
+    assertJsonPath("$..items[*].q.length()", 3, 4, 2);
+  }
+
+  @Test
+  public void testJsonPathFunctionsWithoutArgumentsOnSeveralRows() throws JsonProcessingException
+  {
+    assertJsonPath("$.n.sum()", 6.0, 30.0, 100.0);
+    assertJsonPath("$.n.min()", 1.0, 10.0, 100.0);
+    assertJsonPath("$.n.max()", 3.0, 20.0, 100.0);
+    assertJsonPath("$.n.avg()", 2.0, 15.0, 100.0);
+    assertJsonPath("$.n.length()", 3, 2, 1);
+    assertJsonPath("$.items[?(@.q.length() == 2)].p", List.of(1L), List.of(7L), List.of(9L));
+  }
+
+  @Test
   public void testCharsetFix()
   {
     final CharsetEncoder encoder = StandardCharsets.UTF_8.newEncoder();
@@ -213,5 +260,30 @@ public class JSONFlattenerMakerTest
     Assertions.assertEquals("hello?", JSONFlattenerMaker.charsetFix("hello\uDCAF", encoder));
     Assertions.assertEquals("hello💯", JSONFlattenerMaker.charsetFix("hello\uD83D\uDCAF", encoder));
     Assertions.assertEquals("héllö", JSONFlattenerMaker.charsetFix("héllö", encoder));
+  }
+
+  /**
+   * Evaluates one extractor for all rows, like a reader does.
+   */
+  private static void assertJsonPath(final String expr, final Object... expectedValues) throws JsonProcessingException
+  {
+    final List<String> rows = List.of(
+        "{\"n\":[1,2,3],\"m\":[1],\"s\":[\"a\",\"b\"],\"o\":{\"n\":[1,2],\"k\":\"x\"},"
+        + "\"items\":[{\"p\":1,\"q\":[1,1]},{\"p\":2,\"q\":[2]}]}",
+        "{\"n\":[10,20],\"m\":[7,8],\"s\":[\"c\",\"d\",\"e\"],\"o\":{\"n\":[30],\"k\":\"y\"},"
+        + "\"items\":[{\"p\":5,\"q\":[5]},{\"p\":6,\"q\":[6]},{\"p\":7,\"q\":[7,7]}]}",
+        "{\"n\":[100],\"m\":[9],\"s\":[\"f\"],\"o\":{\"n\":[4,5,6],\"k\":\"z\"},\"items\":[{\"p\":9,\"q\":[9,9]}]}"
+    );
+    Assertions.assertEquals(rows.size(), expectedValues.length);
+
+    final Function<JsonNode, Object> extractor = FLATTENER_MAKER.makeJsonPathExtractor(expr);
+    for (int i = 0; i < expectedValues.length; i++) {
+      final Object actual = extractor.apply(OBJECT_MAPPER.readTree(rows.get(i)));
+      if (expectedValues[i] instanceof Double) {
+        Assertions.assertEquals((double) expectedValues[i], (double) actual, 0.000001, expr + " for row " + i);
+      } else {
+        Assertions.assertEquals(expectedValues[i], actual, expr + " for row " + i);
+      }
+    }
   }
 }

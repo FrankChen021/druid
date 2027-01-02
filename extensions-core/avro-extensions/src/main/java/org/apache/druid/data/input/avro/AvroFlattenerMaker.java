@@ -21,7 +21,6 @@ package org.apache.druid.data.input.avro;
 
 import com.google.common.collect.Lists;
 import com.jayway.jsonpath.Configuration;
-import com.jayway.jsonpath.JsonPath;
 import com.jayway.jsonpath.Option;
 import com.jayway.jsonpath.spi.json.JsonProvider;
 import org.apache.avro.Schema;
@@ -31,6 +30,7 @@ import org.apache.avro.generic.GenericFixed;
 import org.apache.avro.generic.GenericRecord;
 import org.apache.avro.util.Utf8;
 import org.apache.druid.java.util.common.StringUtils;
+import org.apache.druid.java.util.common.parsers.JSONPathExtractors;
 import org.apache.druid.java.util.common.parsers.NotImplementedMappingProvider;
 import org.apache.druid.java.util.common.parsers.ObjectFlatteners;
 
@@ -151,8 +151,8 @@ public class AvroFlattenerMaker implements ObjectFlatteners.FlattenerMaker<Gener
   @Override
   public Function<GenericRecord, Object> makeJsonPathExtractor(final String expr)
   {
-    final JsonPath jsonPath = JsonPath.compile(expr);
-    return record -> transformValue(jsonPath.read(record, jsonPathConfiguration));
+    final Function<Object, Object> extractor = JSONPathExtractors.create(expr, jsonPathConfiguration);
+    return record -> transformValue(extractor.apply(record));
   }
 
   @Override

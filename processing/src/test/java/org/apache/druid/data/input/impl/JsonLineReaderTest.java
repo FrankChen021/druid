@@ -35,8 +35,10 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 
 public class JsonLineReaderTest
 {
@@ -288,5 +290,53 @@ public class JsonLineReaderTest
       }
       Assertions.assertEquals(numExpectedIterations, numActualIterations);
     }
+  }
+
+  @Test
+  public void testParseRowsWithJsonPathFunctions() throws IOException
+  {
+    final JsonInputFormat format = new JsonInputFormat(
+        new JSONPathSpec(
+            true,
+            ImmutableList.of(
+                new JSONPathFieldSpec(JSONPathFieldType.PATH, "total", "$.sum($.n[*])"),
+                new JSONPathFieldSpec(JSONPathFieldType.PATH, "largest", "$.max($.items[*].price)")
+            )
+        ),
+        null,
+        null,
+        null,
+        null
+    );
+
+    final ByteEntity source = new ByteEntity(
+        StringUtils.toUtf8(
+            "{\"timestamp\":\"2019-01-01\",\"n\":[1,2,3],\"items\":[{\"price\":5},{\"price\":4}]}\n"
+            + "{\"timestamp\":\"2019-01-01\",\"n\":[10,20],\"items\":[{\"price\":7}]}\n"
+            + "{\"timestamp\":\"2019-01-01\",\"n\":[100],\"items\":[{\"price\":8},{\"price\":9}]}"
+        )
+    );
+
+    final InputEntityReader reader = format.createReader(
+        new InputRowSchema(
+            new TimestampSpec("timestamp", "iso", null),
+            new DimensionsSpec(DimensionsSpec.getDefaultSchemas(ImmutableList.of("total", "largest"))),
+            ColumnsFilter.all()
+        ),
+        source,
+        null
+    );
+
+    final List<List<Object>> actual = new ArrayList<>();
+    try (CloseableIterator<InputRow> iterator = reader.read()) {
+      while (iterator.hasNext()) {
+        final InputRow row = iterator.next();
+        actual.add(Arrays.asList(row.getRaw("total"), row.getRaw("largest")));
+      }
+    }
+    Assertions.assertEquals(
+        List.of(List.of(6.0, 5.0), List.of(30.0, 7.0), List.of(100.0, 9.0)),
+        actual
+    );
   }
 }

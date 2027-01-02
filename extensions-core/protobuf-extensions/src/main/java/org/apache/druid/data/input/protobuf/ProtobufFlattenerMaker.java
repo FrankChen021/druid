@@ -23,7 +23,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.Sets;
 import com.jayway.jsonpath.Configuration;
-import com.jayway.jsonpath.JsonPath;
 import com.jayway.jsonpath.Option;
 import com.jayway.jsonpath.spi.json.JsonProvider;
 import net.thisptr.jackson.jq.BuiltinFunctionLoader;
@@ -32,6 +31,7 @@ import net.thisptr.jackson.jq.Scope;
 import net.thisptr.jackson.jq.Versions;
 import net.thisptr.jackson.jq.exception.JsonQueryException;
 import org.apache.druid.java.util.common.parsers.JSONFlattenerMaker;
+import org.apache.druid.java.util.common.parsers.JSONPathExtractors;
 import org.apache.druid.java.util.common.parsers.NotImplementedMappingProvider;
 import org.apache.druid.java.util.common.parsers.ObjectFlatteners;
 
@@ -108,8 +108,8 @@ public class ProtobufFlattenerMaker implements ObjectFlatteners.FlattenerMaker<M
   @Override
   public Function<Map<String, Object>, Object> makeJsonPathExtractor(String expr)
   {
-    final JsonPath path = JsonPath.compile(expr);
-    return map -> path.read(map, CONFIG);
+    final Function<Object, Object> extractor = JSONPathExtractors.create(expr, CONFIG);
+    return extractor::apply;
   }
 
   @Override
