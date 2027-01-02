@@ -23,12 +23,14 @@ import com.google.common.annotations.VisibleForTesting;
 import org.apache.druid.discovery.NodeRole;
 import org.apache.druid.query.DataSource;
 import org.apache.druid.query.Druids;
+import org.apache.druid.query.JoinDataSource;
 import org.apache.druid.query.Query;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.SystemTableDataSource;
 import org.apache.druid.query.filter.AndDimFilter;
 import org.apache.druid.query.filter.BoundDimFilter;
 import org.apache.druid.query.filter.DimFilter;
+import org.apache.druid.query.filter.DimFilters;
 import org.apache.druid.query.filter.EqualityFilter;
 import org.apache.druid.query.filter.InDimFilter;
 import org.apache.druid.query.filter.LikeDimFilter;
@@ -41,6 +43,8 @@ import org.apache.druid.query.filter.TypedInFilter;
 import org.apache.druid.query.scan.ScanQuery;
 import org.apache.druid.query.union.UnionQuery;
 import org.apache.druid.segment.column.RowSignature;
+import org.apache.druid.segment.join.JoinPrefixUtils;
+import org.apache.druid.segment.join.JoinType;
 import org.apache.druid.server.system.table.SystemTableColumnSelection;
 import org.apache.druid.server.system.table.SystemTableDescriptor;
 
@@ -49,6 +53,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.BiFunction;
 import java.util.function.BinaryOperator;
 
@@ -189,17 +194,94 @@ public class SystemTableFetchPlanner
     }
     final List<DataSource> resolvedChildren = new ArrayList<>();
     for (final DataSource child : dataSource.getChildren()) {
-      resolvedChildren.add(replaceFetchedTables(child, childOwningQuery, limiter, replacer));
+      // The left input of a join that the query reads directly keeps its column names, so what the query reads from it
+      // is known.
+      final Query<?> childQuery;
+      if (resolvedChildren.isEmpty()
+          && dataSource instanceof JoinDataSource join
+          && join.equals(childOwningQuery.getDataSource())) {
+        childQuery = makeLeftInputQuery(join, childOwningQuery);
+      } else {
+        childQuery = childOwningQuery;
+      }
+      resolvedChildren.add(replaceFetchedTables(child, childQuery, limiter, replacer));
     }
     return resolvedParent.withChildren(resolvedChildren);
+  }
+
+  /**
+   * Returns a query on the left input of the join that reads only the rows and columns {@code query} needs from it,
+   * where {@code query} reads the join directly.
+   * Used only to choose what the node scans read: the resolved query still applies its whole filter to the joined rows.
+   *
+   * <p>Every row of an INNER or LEFT join holds the unchanged columns of one left row, so a conjunct that reads none of
+   * the right input's columns gives the same answer before and after the join.
+   * A conjunct that reads a virtual column is kept here, but {@link #getNodeScanFilter} never pushes it.
+   * RIGHT and FULL joins also return rows whose left side is null, so {@code query} itself is returned for them, and
+   * nothing is pushed into their inputs.</p>
+   *
+   * <p>If the left input is a join too, the returned query reads that join directly, so its left input is handled the
+   * same way.</p>
+   */
+  private static Query<?> makeLeftInputQuery(final JoinDataSource join, final Query<?> query)
+  {
+    if (join.getJoinType() != JoinType.INNER && join.getJoinType() != JoinType.LEFT) {
+      return query;
+    }
+
+    final List<DimFilter> leftConjuncts = new ArrayList<>();
+    if (query.getFilter() != null) {
+      for (final DimFilter conjunct : DimFilters.splitConjunction(query.getFilter())) {
+        if (conjunct.getRequiredColumns().stream().noneMatch(column -> isRightColumn(join, column))) {
+          leftConjuncts.add(conjunct);
+        }
+      }
+    }
+    if (join.getLeftFilter() != null) {
+      leftConjuncts.addAll(DimFilters.splitConjunction(join.getLeftFilter()));
+    }
+
+    // Keep the virtual columns, although some may read right columns: a filter on a virtual column must not be mistaken
+    // for a filter on the table's column with the same name.
+    final Druids.ScanQueryBuilder builder = Druids.newScanQueryBuilder()
+                                                  .dataSource(join.getLeft())
+                                                  .eternityInterval()
+                                                  .virtualColumns(query.getVirtualColumns())
+                                                  .filters(leftConjuncts.isEmpty() ? null : new AndDimFilter(leftConjuncts))
+                                                  .context(query.getContext());
+    final Set<String> requiredColumns = query.getRequiredColumns();
+    if (requiredColumns != null) {
+      // The join reads these from the table itself, even if a virtual column has the same name.
+      final Set<String> joinColumns = new TreeSet<>(join.getConditionAnalysis().getRequiredColumns());
+      joinColumns.removeIf(column -> isRightColumn(join, column));
+      if (join.getLeftFilter() != null) {
+        joinColumns.addAll(join.getLeftFilter().getRequiredColumns());
+      }
+      // The columns that the returned query requires leave out every virtual column's name, so if the join reads a column
+      // with such a name, have the returned query read every column instead.
+      if (joinColumns.stream().noneMatch(query.getVirtualColumns()::exists)) {
+        final Set<String> leftColumns = new TreeSet<>(requiredColumns);
+        leftColumns.removeIf(column -> isRightColumn(join, column));
+        leftColumns.addAll(joinColumns);
+        builder.columns(List.copyOf(leftColumns));
+      }
+    }
+    return builder.build();
+  }
+
+  private static boolean isRightColumn(final JoinDataSource join, final String column)
+  {
+    return JoinPrefixUtils.isPrefixedBy(column, join.getRightPrefix());
   }
 
   /**
    * Returns the columns to read on each node, with their types, in the table's order.
    * They are the columns of the table that the query reads, and the columns that the table's row authorizer reads,
    * since the gathered rows are authorized on the Broker.
-   * Every column is read when the query reads the table through another datasource, such as a join, a union datasource
-   * or an unnest, whose columns can't be attributed to the table, or when the query can't say which columns it reads.
+   * Every column is read when the query reads the table through another datasource, such as the right side of a join, a
+   * union datasource or an unnest, whose columns can't be attributed to the table, or when the query can't say which
+   * columns it reads.
+   * The left table of an INNER or LEFT join is read directly by the query that {@link #makeLeftInputQuery} returns.
    * A subquery owns the table it reads, so its own columns are read.
    */
   private static RowSignature getNodeScanColumns(
@@ -250,8 +332,11 @@ public class SystemTableFetchPlanner
    * The resolved query then applies the whole filter, including {@code v0 == 'DRUID.HOST'}, to the gathered rows.</p>
    *
    * <p>Likewise, if the query defines a virtual column named {@code server}, a filter on {@code server} reads that
-   * virtual column rather than the table's column, so it isn't pushed down. A filter on the root of a join of two
-   * system tables isn't pushed into either table.</p>
+   * virtual column rather than the table's column, so it isn't pushed down.</p>
+   *
+   * <p>Of a filter on the root of an INNER or LEFT join, the conjuncts that read only the left table are pushed into
+   * that table's node scans, as {@link #makeLeftInputQuery} describes. No filter on the root of a join is pushed into
+   * its right table.</p>
    */
   @Nullable
   private static DimFilter getNodeScanFilter(
@@ -260,7 +345,8 @@ public class SystemTableFetchPlanner
       final Query<?> query
   )
   {
-    // A filter on a join or another composite datasource can't be attributed to one of its system tables.
+    // A filter on a composite datasource can't be attributed to one of its system tables, except to the left table of a
+    // join, which makeLeftInputQuery returns a query of its own for.
     if (!dataSource.equals(query.getDataSource()) || query.getFilter() == null) {
       return null;
     }

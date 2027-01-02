@@ -229,6 +229,42 @@ public class NativeSysServerPropertiesQueryTest extends EmbeddedClusterTestBase
   }
 
   /**
+   * The node scans of a join's left table get the left filter, and only the columns that the query reads from the table:
+   * here {@code property}, {@code server} for the join condition, and {@code service_name}.
+   * The Coordinator's row matches nothing on the right, so it must be kept with a null right side.
+   */
+  @ParameterizedTest(name = "plannerStrategy = {0}")
+  @EnumSource(QueryContexts.PlannerStrategy.class)
+  public void testLeftJoinWithFilterOnLeftTable(final QueryContexts.PlannerStrategy plannerStrategy)
+  {
+    final String result = cluster.runSql(
+        """
+        SELECT l.service_name, COUNT(*), COUNT(r.server)
+        FROM sys.server_properties l
+        LEFT JOIN (SELECT server FROM sys.server_properties WHERE property = '%s') r
+        ON l.server = r.server
+        WHERE l.property IN ('%s', '%s')
+        GROUP BY l.service_name
+        ORDER BY l.service_name
+        """,
+        nativeQueryContext(plannerStrategy),
+        BROKER_PROPERTY,
+        COORDINATOR_PROPERTY,
+        BROKER_PROPERTY
+    );
+
+    Assertions.assertEquals(
+        StringUtils.format(
+            """
+            druid/coordinator,1,0
+            %s,1,1""",
+            SERVICE_NAME
+        ),
+        result
+    );
+  }
+
+  /**
    * Each query of a UNION ALL gathers the table's rows from every service. Only the DECOUPLED planner supports a union
    * of inputs that aren't regular tables.
    */
