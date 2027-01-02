@@ -265,6 +265,59 @@ public class NativeSysServerPropertiesQueryTest extends EmbeddedClusterTestBase
   }
 
   /**
+   * The query is sorted by a column other than {@code __time}, so it runs as a window query.
+   * The node scans read the columns that its leaf operator filters, selects and, for the join, matches.
+   * The results must hold the values of all of them.
+   */
+  @ParameterizedTest(name = "plannerStrategy = {0}")
+  @EnumSource(QueryContexts.PlannerStrategy.class)
+  public void testOrderBy(final QueryContexts.PlannerStrategy plannerStrategy)
+  {
+    final String expected = StringUtils.format(
+        """
+        %s,%s
+        druid/router,%s
+        druid/coordinator,%s""",
+        SERVICE_NAME,
+        BROKER_PROPERTY,
+        ROUTER_PROPERTY,
+        COORDINATOR_PROPERTY
+    );
+
+    Assertions.assertEquals(
+        expected,
+        cluster.runSql(
+            """
+            SELECT service_name, property
+            FROM sys.server_properties
+            WHERE property IN ('%s', '%s', '%s') AND "value" = 'enabled'
+            ORDER BY service_name DESC
+            """,
+            nativeQueryContext(plannerStrategy),
+            COORDINATOR_PROPERTY,
+            BROKER_PROPERTY,
+            ROUTER_PROPERTY
+        )
+    );
+    Assertions.assertEquals(
+        expected,
+        cluster.runSql(
+            """
+            SELECT l.service_name, r.property
+            FROM sys.server_properties l
+            JOIN sys.server_properties r ON l.server = r.server AND l.property = r.property
+            WHERE l.property IN ('%s', '%s', '%s') AND l."value" = 'enabled'
+            ORDER BY l.service_name DESC
+            """,
+            nativeQueryContext(plannerStrategy),
+            COORDINATOR_PROPERTY,
+            BROKER_PROPERTY,
+            ROUTER_PROPERTY
+        )
+    );
+  }
+
+  /**
    * Each query of a UNION ALL gathers the table's rows from every service. Only the DECOUPLED planner supports a union
    * of inputs that aren't regular tables.
    */
