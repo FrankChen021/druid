@@ -89,4 +89,21 @@ public class DecoupledPlanningCalciteArraysQueryTest extends CalciteArraysQueryT
         expectedError
     );
   }
+
+  @Test
+  public void testUnplannableAggregationOfSortedSubquery()
+  {
+    // The subquery works, so the message must not blame its sort.
+    assertQueryIsUnplannable(
+        """
+            SELECT ARRAY_AGG(dim1 ORDER BY m1)
+            FROM (
+              SELECT *
+              FROM (SELECT * FROM foo LIMIT 10)
+              ORDER BY dim1
+              LIMIT 3
+            )""",
+        "Query could not be planned. A possible reason is [Aggregation [ARRAY_AGG("
+    );
+  }
 }
