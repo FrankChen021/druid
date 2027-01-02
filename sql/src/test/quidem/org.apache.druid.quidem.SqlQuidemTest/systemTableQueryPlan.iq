@@ -178,8 +178,14 @@ ORDER BY service_name;
         "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
       },
       "resultFormat" : "compactedList",
-      "columns" : [ "server", "service_name", "node_roles", "property", "value", "error_message" ],
-      "columnTypes" : [ "STRING", "STRING", "STRING", "STRING", "STRING", "STRING" ],
+      "filter" : {
+        "type" : "equals",
+        "column" : "property",
+        "matchValueType" : "STRING",
+        "matchValue" : "druid.host"
+      },
+      "columns" : [ "service_name", "property" ],
+      "columnTypes" : [ "STRING", "STRING" ],
       "granularity" : {
         "type" : "all"
       },
@@ -223,6 +229,134 @@ ORDER BY service_name;
       "limit" : 9223372036854775807
     },
     "projectedColumns" : [ "service_name" ],
+    "virtualColumns" : null,
+    "ordering" : null
+  } ],
+  "granularity" : {
+    "type" : "all"
+  }
+}
+!nativePlan
+
+# Join with ORDER BY.
+SELECT l.service_name, r."value"
+FROM sys.server_properties l
+JOIN sys.server_properties r ON l.server = r.server AND l.property = r.property
+WHERE l.property = 'druid.host'
+ORDER BY l.service_name;
+{
+  "queryType" : "windowOperator",
+  "dataSource" : {
+    "type" : "join",
+    "left" : {
+      "type" : "query",
+      "query" : {
+        "queryType" : "scan",
+        "dataSource" : {
+          "type" : "systemTable",
+          "table" : "server_properties"
+        },
+        "intervals" : {
+          "type" : "intervals",
+          "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+        },
+        "resultFormat" : "compactedList",
+        "filter" : {
+          "type" : "equals",
+          "column" : "property",
+          "matchValueType" : "STRING",
+          "matchValue" : "druid.host"
+        },
+        "columns" : [ "server", "service_name", "property" ],
+        "columnTypes" : [ "STRING", "STRING", "STRING" ],
+        "granularity" : {
+          "type" : "all"
+        },
+        "legacy" : false
+      }
+    },
+    "right" : {
+      "type" : "query",
+      "query" : {
+        "queryType" : "scan",
+        "dataSource" : {
+          "type" : "query",
+          "query" : {
+            "queryType" : "scan",
+            "dataSource" : {
+              "type" : "systemTable",
+              "table" : "server_properties"
+            },
+            "intervals" : {
+              "type" : "intervals",
+              "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+            },
+            "resultFormat" : "compactedList",
+            "columns" : [ "server", "property", "value" ],
+            "columnTypes" : [ "STRING", "STRING", "STRING" ],
+            "granularity" : {
+              "type" : "all"
+            },
+            "legacy" : false
+          }
+        },
+        "intervals" : {
+          "type" : "intervals",
+          "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+        },
+        "resultFormat" : "compactedList",
+        "columns" : [ "server", "property", "value" ],
+        "columnTypes" : [ "STRING", "STRING", "STRING" ],
+        "granularity" : {
+          "type" : "all"
+        },
+        "legacy" : false
+      }
+    },
+    "rightPrefix" : "j0.",
+    "condition" : "((\"server\" == \"j0.server\") && (\"property\" == \"j0.property\"))",
+    "joinType" : "INNER"
+  },
+  "intervals" : {
+    "type" : "LegacySegmentSpec",
+    "intervals" : [ "-146136543-09-08T08:23:32.096Z/146140482-04-24T15:36:27.903Z" ]
+  },
+  "outputSignature" : [ {
+    "name" : "service_name",
+    "type" : "STRING"
+  }, {
+    "name" : "j0.value",
+    "type" : "STRING"
+  } ],
+  "operatorDefinition" : [ {
+    "type" : "naiveSort",
+    "columns" : [ {
+      "column" : "service_name",
+      "direction" : "ASC"
+    } ]
+  }, {
+    "type" : "scan",
+    "timeRange" : null,
+    "filter" : null,
+    "offsetLimit" : null,
+    "projectedColumns" : [ "service_name", "j0.value" ],
+    "virtualColumns" : null,
+    "ordering" : null
+  } ],
+  "leafOperators" : [ {
+    "type" : "scan",
+    "timeRange" : null,
+    "filter" : {
+      "type" : "equals",
+      "column" : "property",
+      "matchValueType" : "STRING",
+      "matchValue" : "druid.host"
+    },
+    "offsetLimit" : {
+      "offset" : 0,
+      "limit" : 9223372036854775807
+    },
+    "projectedColumns" : [ "service_name", "j0.value" ],
     "virtualColumns" : null,
     "ordering" : null
   } ],

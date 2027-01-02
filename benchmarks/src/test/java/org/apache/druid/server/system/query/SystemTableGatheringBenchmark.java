@@ -55,6 +55,9 @@ import org.apache.druid.query.dimension.DefaultDimensionSpec;
 import org.apache.druid.query.filter.DimFilter;
 import org.apache.druid.query.filter.EqualityFilter;
 import org.apache.druid.query.groupby.GroupByQuery;
+import org.apache.druid.query.operator.ColumnWithDirection;
+import org.apache.druid.query.operator.NaiveSortOperatorFactory;
+import org.apache.druid.query.operator.WindowOperatorQuery;
 import org.apache.druid.query.scan.ScanQuery;
 import org.apache.druid.query.scan.ScanResultValue;
 import org.apache.druid.rpc.indexing.NoopOverlordClient;
@@ -90,6 +93,7 @@ import org.openjdk.jmh.annotations.TearDown;
 import org.openjdk.jmh.annotations.Warmup;
 import org.openjdk.jmh.infra.Blackhole;
 
+import javax.annotation.Nullable;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
@@ -188,6 +192,62 @@ public class SystemTableGatheringBenchmark
       int expectedRows(final int numServices)
       {
         return 1;
+      }
+    },
+    /**
+     * Sorts one property of each service by its value:
+     *
+     * <pre>{@code
+     * SELECT service_name, "value" FROM sys.server_properties WHERE property = '...' ORDER BY "value"
+     * }</pre>
+     */
+    ORDER_BY_WITH_FILTER {
+      @Override
+      Query<?> makeQuery()
+      {
+        return sort(scan(TABLE, propertyIs(FILTERED_PROPERTY), "service_name", "value"), "value");
+      }
+
+      @Override
+      int expectedRows(final int numServices)
+      {
+        return numServices;
+      }
+    },
+    /**
+     * Sorts every row, reading two columns:
+     *
+     * <pre>{@code
+     * SELECT property, "value" FROM sys.server_properties ORDER BY "value"
+     * }</pre>
+     */
+    ORDER_BY_WITHOUT_FILTER {
+      @Override
+      Query<?> makeQuery()
+      {
+        return sort(scan(TABLE, null, "property", "value"), "value");
+      }
+
+      @Override
+      int expectedRows(final int numServices)
+      {
+        return numServices * PROPERTIES_PER_SERVICE;
+      }
+    },
+    /**
+     * {@link #JOIN_WITH_LEFT_FILTER} with {@code ORDER BY l."value"}.
+     */
+    JOIN_WITH_LEFT_FILTER_AND_ORDER_BY {
+      @Override
+      Query<?> makeQuery()
+      {
+        return sort(scan(join(), propertyIs(FILTERED_PROPERTY), "service_name", "value", "j0.value"), "value");
+      }
+
+      @Override
+      int expectedRows(final int numServices)
+      {
+        return numServices;
       }
     };
 
@@ -376,7 +436,7 @@ public class SystemTableGatheringBenchmark
     return new EqualityFilter("property", ColumnType.STRING, property, null);
   }
 
-  private static ScanQuery scan(final DataSource dataSource, final DimFilter filter, final String... columns)
+  private static ScanQuery scan(final DataSource dataSource, @Nullable final DimFilter filter, final String... columns)
   {
     return Druids.newScanQueryBuilder()
                  .dataSource(dataSource)
@@ -386,6 +446,21 @@ public class SystemTableGatheringBenchmark
                  .columns(columns)
                  .columnTypes(List.of(columns).stream().map(column -> ColumnType.STRING).toList())
                  .build();
+  }
+
+  /**
+   * Returns the query that native SQL plans for the scan with an {@code ORDER BY} on the column.
+   */
+  private static Query<?> sort(final ScanQuery scan, final String column)
+  {
+    return new WindowOperatorQuery(
+        new QueryDataSource(scan),
+        scan.getQuerySegmentSpec(),
+        Map.of(),
+        scan.getRowSignature(),
+        List.of(new NaiveSortOperatorFactory(List.of(ColumnWithDirection.ascending(column)))),
+        null
+    );
   }
 
   /**

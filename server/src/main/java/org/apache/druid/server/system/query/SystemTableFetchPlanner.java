@@ -40,6 +40,8 @@ import org.apache.druid.query.filter.OrDimFilter;
 import org.apache.druid.query.filter.RangeFilter;
 import org.apache.druid.query.filter.SelectorDimFilter;
 import org.apache.druid.query.filter.TypedInFilter;
+import org.apache.druid.query.operator.ScanOperatorFactory;
+import org.apache.druid.query.operator.WindowOperatorQuery;
 import org.apache.druid.query.scan.ScanQuery;
 import org.apache.druid.query.union.UnionQuery;
 import org.apache.druid.segment.column.RowSignature;
@@ -122,13 +124,14 @@ public class SystemTableFetchPlanner
       final Query<?> owningQuery
   )
   {
+    final Query<?> leafQuery = toLeafScan(owningQuery);
     return Druids.newScanQueryBuilder()
                  .dataSource(dataSource)
                  .eternityInterval()
                  .resultFormat(ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST)
                  .limit(Long.MAX_VALUE)
-                 .filters(getNodeScanFilter(dataSource, descriptor, owningQuery))
-                 .columns(getNodeScanColumns(dataSource, descriptor, owningQuery))
+                 .filters(getNodeScanFilter(dataSource, descriptor, leafQuery))
+                 .columns(getNodeScanColumns(dataSource, descriptor, leafQuery))
                  .context(owningQuery.getContext())
                  .build();
   }
@@ -210,25 +213,26 @@ public class SystemTableFetchPlanner
   }
 
   /**
-   * Returns a query on the left input of the join that reads only the rows and columns {@code query} needs from it,
-   * where {@code query} reads the join directly.
+   * Returns a query on the left input of the join that reads only the rows and columns {@code joinQuery} needs from it,
+   * where {@code joinQuery} reads the join directly.
    * Used only to choose what the node scans read: the resolved query still applies its whole filter to the joined rows.
    *
    * <p>Every row of an INNER or LEFT join holds the unchanged columns of one left row, so a conjunct that reads none of
    * the right input's columns gives the same answer before and after the join.
    * A conjunct that reads a virtual column is kept here, but {@link #getNodeScanFilter} never pushes it.
-   * RIGHT and FULL joins also return rows whose left side is null, so {@code query} itself is returned for them, and
+   * RIGHT and FULL joins also return rows whose left side is null, so {@code joinQuery} itself is returned for them, and
    * nothing is pushed into their inputs.</p>
    *
    * <p>If the left input is a join too, the returned query reads that join directly, so its left input is handled the
    * same way.</p>
    */
-  private static Query<?> makeLeftInputQuery(final JoinDataSource join, final Query<?> query)
+  private static Query<?> makeLeftInputQuery(final JoinDataSource join, final Query<?> joinQuery)
   {
     if (join.getJoinType() != JoinType.INNER && join.getJoinType() != JoinType.LEFT) {
-      return query;
+      return joinQuery;
     }
 
+    final Query<?> query = toLeafScan(joinQuery);
     final List<DimFilter> leftConjuncts = new ArrayList<>();
     if (query.getFilter() != null) {
       for (final DimFilter conjunct : DimFilters.splitConjunction(query.getFilter())) {
@@ -265,6 +269,47 @@ public class SystemTableFetchPlanner
         leftColumns.addAll(joinColumns);
         builder.columns(List.copyOf(leftColumns));
       }
+    }
+    return builder.build();
+  }
+
+  /**
+   * Returns a Scan that reads the same rows and columns from the query's datasource as the query does, if the query is a
+   * {@link WindowOperatorQuery} that starts with a scan. Returns any other query unchanged.
+   * Used only to choose what the node scans read.
+   *
+   * <p>Native SQL runs {@code ORDER BY} on a column other than {@code __time}, and window functions, as a
+   * {@link WindowOperatorQuery}. Such a query doesn't report a filter or the columns it reads. The first of its leaf
+   * operators holds them, and every later operator reads only that operator's output.
+   * For example, the leaf operator of
+   * {@code SELECT server, "value" FROM sys.server_properties WHERE property = 'druid.host' ORDER BY server} filters on
+   * {@code property} and returns {@code server} and {@code value}.</p>
+   *
+   * <p>The leaf operator's limit isn't kept: it applies to the rows of all services together, after its filter.</p>
+   */
+  private static Query<?> toLeafScan(final Query<?> query)
+  {
+    if (!(query instanceof WindowOperatorQuery windowQuery)
+        || windowQuery.getLeafOperators().isEmpty()
+        || !(windowQuery.getLeafOperators().getFirst() instanceof ScanOperatorFactory scan)) {
+      return query;
+    }
+
+    final Druids.ScanQueryBuilder builder = Druids.newScanQueryBuilder()
+                                                  .dataSource(query.getDataSource())
+                                                  .eternityInterval()
+                                                  .filters(scan.getFilter())
+                                                  .context(query.getContext());
+    if (scan.getVirtualColumns() != null) {
+      builder.virtualColumns(scan.getVirtualColumns());
+    }
+    // Without projected columns, the operator returns every column.
+    if (scan.getProjectedColumns() != null && !scan.getProjectedColumns().isEmpty()) {
+      final Set<String> columns = new TreeSet<>(scan.getProjectedColumns());
+      if (scan.getOrdering() != null) {
+        scan.getOrdering().forEach(ordering -> columns.add(ordering.getColumn()));
+      }
+      builder.columns(List.copyOf(columns));
     }
     return builder.build();
   }

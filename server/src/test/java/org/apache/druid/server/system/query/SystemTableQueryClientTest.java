@@ -20,6 +20,7 @@
 package org.apache.druid.server.system.query;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.common.collect.Iterables;
 import com.google.common.util.concurrent.SettableFuture;
 import org.apache.druid.client.DirectDruidClient;
 import org.apache.druid.client.DirectDruidClientFactory;
@@ -65,8 +66,15 @@ import org.apache.druid.query.filter.ExpressionDimFilter;
 import org.apache.druid.query.filter.NullFilter;
 import org.apache.druid.query.filter.OrDimFilter;
 import org.apache.druid.query.filter.SelectorDimFilter;
+import org.apache.druid.query.operator.ColumnWithDirection;
+import org.apache.druid.query.operator.NaiveSortOperatorFactory;
+import org.apache.druid.query.operator.OffsetLimit;
+import org.apache.druid.query.operator.OperatorFactory;
+import org.apache.druid.query.operator.ScanOperatorFactory;
+import org.apache.druid.query.operator.WindowOperatorQuery;
 import org.apache.druid.query.scan.ScanQuery;
 import org.apache.druid.query.scan.ScanResultValue;
+import org.apache.druid.query.spec.MultipleIntervalSegmentSpec;
 import org.apache.druid.query.timeseries.TimeseriesQuery;
 import org.apache.druid.query.union.UnionQuery;
 import org.apache.druid.segment.SegmentWrangler;
@@ -94,6 +102,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
@@ -920,6 +929,156 @@ public class SystemTableQueryClientTest
   }
 
   /**
+   * Native SQL runs {@code ORDER BY} on a column other than {@code __time} as a window query whose leaf operator holds
+   * the filter and the columns, so they come from there.
+   * The sort may be done by the leaf operator too, which then also reads the sorted column.
+   */
+  @Test
+  public void testFilterAndColumnsOfLeafScanArePushed()
+  {
+    final SystemTableDescriptor descriptor = new ServerPropertiesTableDescriptor();
+    final DimFilter filter = new SelectorDimFilter("property", "druid.host", null);
+
+    final ScanQuery nodeQuery = Iterables.getOnlyElement(
+        captureNodeQueries(
+            descriptor,
+            windowQuery(
+                systemTable(descriptor),
+                new ScanOperatorFactory(
+                    null,
+                    filter,
+                    new OffsetLimit(0, 10),
+                    List.of("value"),
+                    null,
+                    List.of(ColumnWithDirection.ascending("server"))
+                )
+            )
+        )
+    );
+
+    Assertions.assertEquals(filter, nodeQuery.getFilter());
+    Assertions.assertEquals(List.of("server", "property", "value"), nodeQuery.getColumns());
+    // The limit applies to the rows of all services together, so a service must not apply it to its own rows.
+    Assertions.assertFalse(nodeQuery.isLimited());
+  }
+
+  /**
+   * A leaf operator without projected columns returns every column, so every column is read.
+   */
+  @ParameterizedTest
+  @NullAndEmptySource
+  public void testLeafScanWithoutProjectedColumnsReadsEveryColumn(final List<String> projectedColumns)
+  {
+    final SystemTableDescriptor descriptor = new ServerPropertiesTableDescriptor();
+    final DimFilter filter = new SelectorDimFilter("property", "druid.host", null);
+
+    final ScanQuery nodeQuery = Iterables.getOnlyElement(
+        captureNodeQueries(
+            descriptor,
+            windowQuery(
+                systemTable(descriptor),
+                new ScanOperatorFactory(null, filter, null, projectedColumns, null, null)
+            )
+        )
+    );
+
+    Assertions.assertEquals(filter, nodeQuery.getFilter());
+    Assertions.assertEquals(descriptor.getRowSignature().getColumnNames(), nodeQuery.getColumns());
+  }
+
+  /**
+   * A filter on a virtual column of the leaf operator isn't pushed, and the column that the virtual column reads is
+   * gathered.
+   */
+  @Test
+  public void testLeafScanFilterOnVirtualColumnIsNotPushed()
+  {
+    final SystemTableDescriptor descriptor = new ServerPropertiesTableDescriptor();
+
+    final ScanQuery nodeQuery = Iterables.getOnlyElement(
+        captureNodeQueries(
+            descriptor,
+            windowQuery(
+                systemTable(descriptor),
+                new ScanOperatorFactory(
+                    null,
+                    new SelectorDimFilter("v0", "DRUID.HOST", null),
+                    null,
+                    List.of("value", "v0"),
+                    VirtualColumns.create(expression("v0", "upper(\"property\")")),
+                    null
+                )
+            )
+        )
+    );
+
+    Assertions.assertNull(nodeQuery.getFilter());
+    Assertions.assertEquals(List.of("property", "value"), nodeQuery.getColumns());
+    Assertions.assertEquals(VirtualColumns.EMPTY, nodeQuery.getVirtualColumns());
+  }
+
+  /**
+   * A window query whose first operator isn't a scan may read any row and column of the table, even if a later operator
+   * is a scan.
+   */
+  @Test
+  public void testWindowQueryNotStartingWithScanReadsWholeTable()
+  {
+    final SystemTableDescriptor descriptor = new ServerPropertiesTableDescriptor();
+
+    final ScanQuery nodeQuery = Iterables.getOnlyElement(
+        captureNodeQueries(
+            descriptor,
+            windowQuery(
+                systemTable(descriptor),
+                new NaiveSortOperatorFactory(List.of(ColumnWithDirection.ascending("server"))),
+                new ScanOperatorFactory(
+                    null,
+                    new SelectorDimFilter("property", "druid.host", null),
+                    null,
+                    List.of("value"),
+                    null,
+                    null
+                )
+            )
+        )
+    );
+
+    Assertions.assertNull(nodeQuery.getFilter());
+    Assertions.assertEquals(descriptor.getRowSignature().getColumnNames(), nodeQuery.getColumns());
+  }
+
+  /**
+   * The leaf operator of a sorted join is pushed into the join's left table as the filter and columns of any other
+   * query are: not for RIGHT and FULL joins, and never into the right table.
+   */
+  @ParameterizedTest
+  @CsvSource({"INNER,true", "LEFT,true", "RIGHT,false", "FULL,false"})
+  public void testLeafScanOfJoinIsPushedIntoTheLeftTable(final JoinType joinType, final boolean pushed)
+  {
+    final SystemTableDescriptor descriptor = new ServerPropertiesTableDescriptor();
+    final DimFilter left = new SelectorDimFilter("server", "a", null);
+    final DimFilter right = new SelectorDimFilter("j.server", "b", null);
+
+    final List<ScanQuery> nodeQueries = captureNodeQueries(
+        descriptor,
+        windowQuery(
+            joinOnProperty(systemTable(descriptor), systemTable(descriptor), "j.", joinType, null),
+            new ScanOperatorFactory(null, new AndDimFilter(left, right), null, List.of("value", "j.value"), null, null)
+        )
+    );
+
+    Assertions.assertEquals(2, nodeQueries.size());
+    Assertions.assertEquals(pushed ? left : null, nodeQueries.get(0).getFilter());
+    Assertions.assertEquals(
+        pushed ? List.of("server", "property", "value") : descriptor.getRowSignature().getColumnNames(),
+        nodeQueries.get(0).getColumns()
+    );
+    Assertions.assertNull(nodeQueries.get(1).getFilter());
+    Assertions.assertEquals(descriptor.getRowSignature().getColumnNames(), nodeQueries.get(1).getColumns());
+  }
+
+  /**
    * Native query form of two filtered subqueries joined together:
    *
    * <pre>{@code
@@ -1554,6 +1713,21 @@ public class SystemTableQueryClientTest
     );
   }
 
+  /**
+   * Returns a window query that reads the datasource directly, as one with a subquery does after planning.
+   */
+  private static WindowOperatorQuery windowQuery(final DataSource dataSource, final OperatorFactory... leafOperators)
+  {
+    return new WindowOperatorQuery(
+        dataSource,
+        new MultipleIntervalSegmentSpec(List.of(Intervals.ETERNITY)),
+        Map.of(),
+        RowSignature.empty(),
+        List.of(),
+        List.of(leafOperators)
+    );
+  }
+
   private static ExpressionVirtualColumn expression(final String name, final String expression)
   {
     return new ExpressionVirtualColumn(name, expression, ColumnType.STRING, ExprMacroTable.nil());
@@ -1612,7 +1786,7 @@ public class SystemTableQueryClientTest
   /**
    * Resolves the query and returns the Scans sent to its only node.
    */
-  private static List<ScanQuery> captureNodeQueries(final SystemTableDescriptor descriptor, final ScanQuery query)
+  private static List<ScanQuery> captureNodeQueries(final SystemTableDescriptor descriptor, final Query<?> query)
   {
     final List<ScanQuery> nodeQueries = new ArrayList<>();
     final SystemTableNodeLocator nodeLocator = Mockito.mock(SystemTableNodeLocator.class);
@@ -1642,9 +1816,7 @@ public class SystemTableQueryClientTest
         queryRunner
     );
 
-    client.createRunner(query)
-          .run(QueryPlus.wrap(query), ResponseContext.createEmpty())
-          .toList();
+    runToList(client, query);
     return nodeQueries;
   }
 
