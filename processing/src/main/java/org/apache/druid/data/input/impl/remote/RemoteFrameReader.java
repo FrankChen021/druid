@@ -21,16 +21,9 @@ package org.apache.druid.data.input.impl.remote;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.apache.druid.data.input.InputStats;
 import org.apache.druid.frame.Frame;
 import org.apache.druid.frame.channel.ReadableByteChunksFrameChannel;
-import org.apache.druid.frame.read.FrameReader;
 import org.apache.druid.java.util.common.ISE;
-import org.apache.druid.segment.ColumnSelectorFactory;
-import org.apache.druid.segment.ColumnValueSelector;
-import org.apache.druid.segment.Cursor;
-import org.apache.druid.segment.CursorBuildSpec;
-import org.apache.druid.segment.CursorHolder;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
 
@@ -39,105 +32,39 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * Reads a SQL API response with {@code resultFormat: frames}.
  * The response is a version byte, the 4-byte big-endian length of a JSON header, the header, and a frame file.
- * Holds at most one frame at a time.
  */
-final class RemoteFrameReader implements RemoteResultReader
+final class RemoteFrameReader implements RemoteResultReader<Frame>
 {
   static final byte FORMAT_VERSION = 0x01;
   static final int MAX_HEADER_BYTES = 16 * 1024 * 1024;
   private static final int CHUNK_BYTES = 64 * 1024;
 
   private final InputStream in;
-  @Nullable
-  private final InputStats inputStats;
-  private final String[] columnNames;
-  private final RowSignature frameSignature;
-  private final FrameReader frameReader;
   private final ReadableByteChunksFrameChannel channel =
       ReadableByteChunksFrameChannel.create("remote-druid", false, null);
-
-  // State of the current frame.
-  @Nullable
-  private CursorHolder cursorHolder;
-  @Nullable
-  private Cursor cursor;
-  private final ColumnValueSelector<?>[] selectors;
 
   /**
    * Reads the header of a response, and checks that it has the planned columns.
    */
-  RemoteFrameReader(
-      final InputStream in,
-      final ObjectMapper mapper,
-      final RowSignature plannedSignature,
-      @Nullable final InputStats inputStats
-  ) throws IOException
+  RemoteFrameReader(final InputStream in, final ObjectMapper mapper, final RowSignature plannedSignature)
+      throws IOException
   {
     this.in = in;
-    this.inputStats = inputStats;
-    this.columnNames = plannedSignature.getColumnNames().toArray(new String[0]);
-    this.selectors = new ColumnValueSelector<?>[columnNames.length];
-    this.frameSignature = readHeader(mapper, plannedSignature);
-    this.frameReader = FrameReader.create(frameSignature);
-  }
-
-  /**
-   * Returns the signature of the frames: the planned column names, with the types that the source wrote.
-   */
-  RowSignature getFrameSignature()
-  {
-    return frameSignature;
-  }
-
-  @Nullable
-  @Override
-  public Map<String, Object> nextRow() throws IOException
-  {
-    while (cursor == null || cursor.isDone()) {
-      closeFrame();
-      final Frame frame = nextFrame();
-      if (frame == null) {
-        return null;
-      }
-      openFrame(frame);
-    }
-    try {
-      final Map<String, Object> row = new LinkedHashMap<>();
-      for (int i = 0; i < columnNames.length; i++) {
-        final Object value = selectors[i].getObject();
-        row.put(columnNames[i], value instanceof Object[] array ? Arrays.asList(array) : value);
-      }
-      cursor.advance();
-      return row;
-    }
-    catch (RuntimeException e) {
-      throw corrupt(e);
-    }
-  }
-
-  @Override
-  public void close()
-  {
-    closeFrame();
-    channel.close();
+    checkHeader(mapper, plannedSignature);
   }
 
   /**
    * Returns the next frame, or null at the end of a complete result.
    * Each frame has its own memory, so it stays valid after later calls.
-   *
-   * @throws IOException if the result ends before its completion marker
    */
   @Nullable
-  Frame nextFrame() throws IOException
+  @Override
+  public Frame next() throws IOException
   {
     while (true) {
       RemoteResultIterator.checkInterrupted();
@@ -155,7 +82,6 @@ final class RemoteFrameReader implements RemoteResultReader
       }
 
       final byte[] chunk = in.readNBytes(CHUNK_BYTES);
-      countBytes(chunk.length);
       if (chunk.length > 0) {
         channel.addChunk(chunk);
       } else {
@@ -168,31 +94,16 @@ final class RemoteFrameReader implements RemoteResultReader
     }
   }
 
-  private void openFrame(final Frame frame)
+  @Override
+  public void close()
   {
-    cursorHolder = frameReader.makeCursorFactory(frame).makeCursorHolder(CursorBuildSpec.FULL_SCAN);
-    cursor = cursorHolder.asCursor();
-    if (cursor != null) {
-      final ColumnSelectorFactory factory = cursor.getColumnSelectorFactory();
-      for (int i = 0; i < selectors.length; i++) {
-        selectors[i] = factory.makeColumnValueSelector(columnNames[i]);
-      }
-    }
-  }
-
-  private void closeFrame()
-  {
-    cursor = null;
-    if (cursorHolder != null) {
-      cursorHolder.close();
-      cursorHolder = null;
-    }
+    channel.close();
   }
 
   /**
-   * Returns the signature for reading frames, which has the types that the source wrote.
+   * Reads the header, and checks that the frames have the planned columns.
    */
-  private RowSignature readHeader(final ObjectMapper mapper, final RowSignature plannedSignature) throws IOException
+  private void checkHeader(final ObjectMapper mapper, final RowSignature plannedSignature) throws IOException
   {
     final byte version = readFully(1)[0];
     if (version != FORMAT_VERSION) {
@@ -232,7 +143,6 @@ final class RemoteFrameReader implements RemoteResultReader
     // The source SQL should cast every output to its planned type, including arrays, and a filter should be split so
     // that "n = 5" runs on the source and only the LOOKUP part runs on the target.
     // Until then, fail rather than return different rows.
-    final RowSignature.Builder builder = RowSignature.builder();
     for (int i = 0; i < names.size(); i++) {
       final ColumnType planned = plannedSignature.getColumnType(i).orElse(null);
       final ColumnType actual = parseType(types.get(i));
@@ -242,9 +152,7 @@ final class RemoteFrameReader implements RemoteResultReader
             + planned + "] was planned"
         );
       }
-      builder.add(names.get(i), actual);
     }
-    return builder.build();
   }
 
   @Nullable
@@ -261,18 +169,10 @@ final class RemoteFrameReader implements RemoteResultReader
   private byte[] readFully(final int length) throws IOException
   {
     final byte[] bytes = in.readNBytes(length);
-    countBytes(bytes.length);
     if (bytes.length < length) {
       throw new IOException("Remote Druid result ended before its header");
     }
     return bytes;
-  }
-
-  private void countBytes(final int bytes)
-  {
-    if (inputStats != null) {
-      inputStats.incrementProcessedBytes(bytes);
-    }
   }
 
   private static RemoteNonRetryableException corrupt(final RuntimeException e)

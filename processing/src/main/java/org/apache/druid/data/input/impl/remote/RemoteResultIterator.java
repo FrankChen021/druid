@@ -33,6 +33,7 @@ import org.apache.druid.segment.column.RowSignature;
 
 import javax.annotation.Nullable;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.UncheckedIOException;
 import java.net.URI;
@@ -41,8 +42,9 @@ import java.util.NoSuchElementException;
 import java.util.UUID;
 
 /**
- * Streams one source result. Transient failures are retried only before the first row is returned, since rows
- * already handed to the caller cannot be taken back.
+ * Streams the rows or frames of one source result.
+ * Transient failures are retried only before the first one is returned, since those already handed to the caller cannot
+ * be taken back.
  */
 class RemoteResultIterator<T> implements CloseableIterator<T>
 {
@@ -64,22 +66,17 @@ class RemoteResultIterator<T> implements CloseableIterator<T>
   private final RemoteInputSource source;
   private final RemoteConnection connection;
   private final ObjectMapper mapper;
-  private final RowSignature signature;
-  @Nullable
-  private final InputStats inputStats;
-  private final ItemReader<T> itemReader;
+  private final ReaderFactory<T> readerFactory;
   private final RemoteHttpClient httpClient;
   @Nullable
   private RemoteHttpClient.Response response;
   @Nullable
-  private RemoteResultReader reader;
+  private RemoteResultReader<T> reader;
   @Nullable
   private String sqlQueryId;
   private boolean sourceRunning;
   @Nullable
   private T nextItem;
-  @Nullable
-  private RowSignature frameSignature;
   private int attempts;
   private long itemsReturned;
   private boolean done;
@@ -88,21 +85,18 @@ class RemoteResultIterator<T> implements CloseableIterator<T>
   private RemoteResultIterator(
       final RemoteInputSource source,
       final ObjectMapper mapper,
-      @Nullable final InputStats inputStats,
-      final ItemReader<T> itemReader
+      final ReaderFactory<T> readerFactory
   )
   {
     this.source = source;
-    this.itemReader = itemReader;
+    this.readerFactory = readerFactory;
     this.connection = source.getConnection();
     this.mapper = mapper;
-    this.signature = Preconditions.checkNotNull(source.getSignature(), "signature");
-    this.inputStats = inputStats;
     this.httpClient = connection.createClient(connection.getReadTimeout());
   }
 
   /**
-   * Returns the rows of the result, with a value for each planned column.
+   * Returns the rows of a result in the {@code json} transfer format, with a value for each planned column.
    */
   static RemoteResultIterator<Map<String, Object>> rows(
       final RemoteInputSource source,
@@ -110,34 +104,33 @@ class RemoteResultIterator<T> implements CloseableIterator<T>
       @Nullable final InputStats inputStats
   )
   {
-    return new RemoteResultIterator<>(source, mapper, inputStats, RemoteResultReader::nextRow);
+    checkTransferFormat(source, RemoteInputSource.TRANSFER_FORMAT_JSON);
+    final RowSignature signature = Preconditions.checkNotNull(source.getSignature(), "signature");
+    return new RemoteResultIterator<>(
+        source,
+        mapper,
+        body -> new RemoteJsonReader(body, mapper, signature, source.getTimestampColumns(), inputStats)
+    );
   }
 
   /**
-   * Returns the frames of a result in the {@code frames} transfer format.
-   * Their signature is {@link #getFrameSignature()}.
+   * Returns the frames of a result in the {@code frames} transfer format, which have the planned signature.
    */
-  static RemoteResultIterator<Frame> frames(
-      final RemoteInputSource source,
-      final ObjectMapper mapper,
-      @Nullable final InputStats inputStats
-  )
+  static RemoteResultIterator<Frame> frames(final RemoteInputSource source, final ObjectMapper mapper)
+  {
+    checkTransferFormat(source, RemoteInputSource.TRANSFER_FORMAT_FRAMES);
+    final RowSignature signature = Preconditions.checkNotNull(source.getSignature(), "signature");
+    return new RemoteResultIterator<>(source, mapper, body -> new RemoteFrameReader(body, mapper, signature));
+  }
+
+  private static void checkTransferFormat(final RemoteInputSource source, final String transferFormat)
   {
     Preconditions.checkArgument(
-        RemoteInputSource.TRANSFER_FORMAT_FRAMES.equals(source.getTransferFormat()),
-        "Frames require transferFormat[%s]",
-        RemoteInputSource.TRANSFER_FORMAT_FRAMES
+        transferFormat.equals(source.getTransferFormat()),
+        "Expected transferFormat[%s], got[%s]",
+        transferFormat,
+        source.getTransferFormat()
     );
-    return new RemoteResultIterator<>(source, mapper, inputStats, reader -> ((RemoteFrameReader) reader).nextFrame());
-  }
-
-  /**
-   * Returns the signature of the frames of a {@code frames} result: the planned column names, with the types that the
-   * source wrote. Available once {@link #hasNext()} has read the start of the result.
-   */
-  RowSignature getFrameSignature()
-  {
-    return Preconditions.checkNotNull(frameSignature, "frameSignature");
   }
 
   @Override
@@ -154,7 +147,7 @@ class RemoteResultIterator<T> implements CloseableIterator<T>
         if (reader == null) {
           open();
         }
-        nextItem = itemReader.next(reader);
+        nextItem = reader.next();
         if (nextItem == null) {
           done = true;
           closeResponse(true);
@@ -226,26 +219,16 @@ class RemoteResultIterator<T> implements CloseableIterator<T>
           RemoteStatusException.readMessage(response.body(), mapper)
       );
     }
-    if (RemoteInputSource.TRANSFER_FORMAT_FRAMES.equals(source.getTransferFormat())) {
-      final RemoteFrameReader frameReader = new RemoteFrameReader(response.body(), mapper, signature, inputStats);
-      frameSignature = frameReader.getFrameSignature();
-      reader = frameReader;
-    } else {
-      reader = new RemoteJsonReader(response.body(), mapper, signature, source.getTimestampColumns(), inputStats);
-    }
+    reader = readerFactory.create(response.body());
   }
 
   /**
-   * Reads the next item of a result.
+   * Makes the reader of a response, which reads its header.
    */
   @FunctionalInterface
-  private interface ItemReader<T>
+  private interface ReaderFactory<T>
   {
-    /**
-     * Returns the next item, or null at the end of a complete result.
-     */
-    @Nullable
-    T next(RemoteResultReader reader) throws IOException;
+    RemoteResultReader<T> create(InputStream body) throws IOException;
   }
 
   private void closeResponse(final boolean complete)

@@ -539,11 +539,11 @@ public class RemoteInputSource extends AbstractInputSource implements Splittable
   @Override
   protected InputSourceReader fixedFormatReader(final InputRowSchema schema, @Nullable final File temporaryDirectory)
   {
-    checkPlanned();
-    Preconditions.checkState(
-        !timeRangeParameters || range != null,
-        "A time-range remote Druid read must be bound to a split"
-    );
+    checkReadable();
+    if (TRANSFER_FORMAT_FRAMES.equals(transferFormat)) {
+      // Only MSQ reads frames, with readFrames().
+      throw new UOE("transferFormat[%s] is supported only by SQL-based ingestion", transferFormat);
+    }
     return new InputSourceReader()
     {
       @Override
@@ -604,43 +604,13 @@ public class RemoteInputSource extends AbstractInputSource implements Splittable
   }
 
   /**
-   * Reads the result in the {@code frames} transfer format as frames, without converting them to rows.
-   * Like {@link #reader}, the read is retried until the first frame is returned.
+   * Reads the result in the {@code frames} transfer format, as frames with the planned {@link #getSignature()}.
+   * Like {@link #reader} for {@code json}, the read is retried until the first frame is returned.
    */
-  public RemoteFrameIterator readFrames(@Nullable final InputStats inputStats)
+  public CloseableIterator<Frame> readFrames()
   {
-    checkPlanned();
-    Preconditions.checkState(
-        !timeRangeParameters || range != null,
-        "A time-range remote Druid read must be bound to a split"
-    );
-    final RemoteResultIterator<Frame> frames = RemoteResultIterator.frames(this, mapper, inputStats);
-    return new RemoteFrameIterator()
-    {
-      @Override
-      public RowSignature getFrameSignature()
-      {
-        return frames.getFrameSignature();
-      }
-
-      @Override
-      public boolean hasNext()
-      {
-        return frames.hasNext();
-      }
-
-      @Override
-      public Frame next()
-      {
-        return frames.next();
-      }
-
-      @Override
-      public void close()
-      {
-        frames.close();
-      }
-    };
+    checkReadable();
+    return RemoteResultIterator.frames(this, mapper);
   }
 
   /**
@@ -678,6 +648,15 @@ public class RemoteInputSource extends AbstractInputSource implements Splittable
       ));
     }
     return request;
+  }
+
+  private void checkReadable()
+  {
+    checkPlanned();
+    Preconditions.checkState(
+        !timeRangeParameters || range != null,
+        "A time-range remote Druid read must be bound to a split"
+    );
   }
 
   private void checkPlanned()

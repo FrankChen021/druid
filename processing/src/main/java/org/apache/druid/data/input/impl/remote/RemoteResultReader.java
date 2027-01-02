@@ -22,20 +22,19 @@ package org.apache.druid.data.input.impl.remote;
 import javax.annotation.Nullable;
 import java.io.Closeable;
 import java.io.IOException;
-import java.util.Map;
 
 /**
- * Reads the rows of one SQL API response.
+ * Reads the items of one SQL API response: rows or frames, depending on its format.
  */
-interface RemoteResultReader extends Closeable
+interface RemoteResultReader<T> extends Closeable
 {
   /**
-   * Returns the next row, with a value for each planned column, or null at the end of a complete result.
+   * Returns the next item, or null at the end of a complete result.
    *
    * @throws IOException if the result ends before its completion marker
    */
   @Nullable
-  Map<String, Object> nextRow() throws IOException;
+  T next() throws IOException;
 
   @Override
   void close();

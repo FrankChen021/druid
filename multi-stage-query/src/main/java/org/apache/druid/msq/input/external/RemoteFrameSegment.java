@@ -20,12 +20,12 @@
 
 package org.apache.druid.msq.input.external;
 
-import org.apache.druid.data.input.impl.remote.RemoteFrameIterator;
 import org.apache.druid.data.input.impl.remote.RemoteInputSource;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.frame.Frame;
 import org.apache.druid.frame.read.FrameReader;
 import org.apache.druid.java.util.common.Intervals;
+import org.apache.druid.java.util.common.parsers.CloseableIterator;
 import org.apache.druid.query.dimension.DimensionSpec;
 import org.apache.druid.query.filter.DruidPredicateFactory;
 import org.apache.druid.query.filter.ValueMatcher;
@@ -118,7 +118,11 @@ public class RemoteFrameSegment implements Segment
         public Cursor asCursor()
         {
           if (cursor == null) {
-            cursor = new FramesCursor(inputSource.readFrames(null), spec);
+            cursor = new FramesCursor(
+                inputSource.readFrames(),
+                FrameReader.create(inputSource.getSignature()),
+                spec
+            );
           }
           return cursor;
         }
@@ -153,20 +157,24 @@ public class RemoteFrameSegment implements Segment
    */
   private static class FramesCursor implements Cursor
   {
-    private final RemoteFrameIterator frames;
+    private final CloseableIterator<Frame> frames;
+    private final FrameReader frameReader;
     private final CursorBuildSpec spec;
     private final DelegatingColumnSelectorFactory columnSelectorFactory = new DelegatingColumnSelectorFactory();
-    @Nullable
-    private FrameReader frameReader;
     @Nullable
     private CursorHolder frameCursorHolder;
     @Nullable
     private Cursor frameCursor;
     private boolean done;
 
-    private FramesCursor(final RemoteFrameIterator frames, final CursorBuildSpec spec)
+    private FramesCursor(
+        final CloseableIterator<Frame> frames,
+        final FrameReader frameReader,
+        final CursorBuildSpec spec
+    )
     {
       this.frames = frames;
+      this.frameReader = frameReader;
       this.spec = spec;
       try {
         nextFrame();
@@ -226,9 +234,6 @@ public class RemoteFrameSegment implements Segment
       closeFrame();
       while (frames.hasNext()) {
         final Frame frame = frames.next();
-        if (frameReader == null) {
-          frameReader = FrameReader.create(frames.getFrameSignature());
-        }
         frameCursorHolder = frameReader.makeCursorFactory(frame).makeCursorHolder(spec);
         frameCursor = frameCursorHolder.asCursor();
         if (frameCursor != null && !frameCursor.isDone()) {

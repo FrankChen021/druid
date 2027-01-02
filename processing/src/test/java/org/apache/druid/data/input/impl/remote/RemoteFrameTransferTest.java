@@ -24,21 +24,25 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import org.apache.druid.data.input.ColumnsFilter;
-import org.apache.druid.data.input.InputRow;
 import org.apache.druid.data.input.InputRowSchema;
 import org.apache.druid.data.input.InputSource;
 import org.apache.druid.data.input.InputSplit;
 import org.apache.druid.data.input.impl.DimensionsSpec;
 import org.apache.druid.data.input.impl.HttpInputSourceConfig;
-import org.apache.druid.data.input.impl.InputStatsImpl;
 import org.apache.druid.data.input.impl.TimestampSpec;
 import org.apache.druid.error.DruidException;
+import org.apache.druid.frame.Frame;
 import org.apache.druid.frame.file.FrameFileWriter;
+import org.apache.druid.frame.read.FrameReader;
 import org.apache.druid.jackson.DefaultObjectMapper;
 import org.apache.druid.java.util.common.DateTimes;
 import org.apache.druid.java.util.common.Intervals;
 import org.apache.druid.java.util.common.StringUtils;
+import org.apache.druid.java.util.common.UOE;
 import org.apache.druid.java.util.common.parsers.CloseableIterator;
+import org.apache.druid.segment.Cursor;
+import org.apache.druid.segment.CursorBuildSpec;
+import org.apache.druid.segment.CursorHolder;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
 import org.joda.time.Interval;
@@ -57,6 +61,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -191,16 +196,28 @@ public class RemoteFrameTransferTest
     );
   }
 
-  private static List<InputRow> read(final InputSource source) throws IOException
+  /**
+   * Reads the rows of all frames, with arrays as lists.
+   */
+  private static List<Map<String, Object>> read(final RemoteInputSource source) throws IOException
   {
-    final InputRowSchema schema = new InputRowSchema(
-        new TimestampSpec("__time", "auto", DateTimes.utc(0)),
-        DimensionsSpec.builder().setDimensions(DimensionsSpec.getDefaultSchemas(List.of("a", "flag", "arr"))).build(),
-        ColumnsFilter.all()
-    );
-    final List<InputRow> rows = new ArrayList<>();
-    try (final CloseableIterator<InputRow> iterator = source.reader(schema, null, null).read()) {
-      iterator.forEachRemaining(rows::add);
+    final FrameReader frameReader = FrameReader.create(SIGNATURE);
+    final List<Map<String, Object>> rows = new ArrayList<>();
+    try (final CloseableIterator<Frame> frames = source.readFrames()) {
+      while (frames.hasNext()) {
+        try (final CursorHolder holder =
+                 frameReader.makeCursorFactory(frames.next()).makeCursorHolder(CursorBuildSpec.FULL_SCAN)) {
+          final Cursor cursor = holder.asCursor();
+          for (; !cursor.isDone(); cursor.advance()) {
+            final Map<String, Object> row = new HashMap<>();
+            for (final String column : SIGNATURE.getColumnNames()) {
+              final Object value = cursor.getColumnSelectorFactory().makeColumnValueSelector(column).getObject();
+              row.put(column, value instanceof Object[] array ? Arrays.asList(array) : value);
+            }
+            rows.add(row);
+          }
+        }
+      }
     }
     return rows;
   }
@@ -235,19 +252,19 @@ public class RemoteFrameTransferTest
         new Object[]{time + 1, null, 0L, null},
         new Object[]{time + 2, List.of("x", "y"), null, new Object[]{}}
     ));
-    final List<InputRow> rows = read(source(false, null, null));
+    final List<Map<String, Object>> rows = read(source(false, null, null));
 
     Assertions.assertEquals(3, rows.size());
-    Assertions.assertEquals(time, rows.get(0).getTimestampFromEpoch());
-    Assertions.assertEquals("x", rows.get(0).getRaw("a"));
-    Assertions.assertEquals(1L, rows.get(0).getRaw("flag"));
-    Assertions.assertEquals(List.of(1L, 2L), rows.get(0).getRaw("arr"));
-    Assertions.assertNull(rows.get(1).getRaw("a"));
-    Assertions.assertEquals(0L, rows.get(1).getRaw("flag"));
-    Assertions.assertNull(rows.get(1).getRaw("arr"));
-    Assertions.assertEquals(List.of("x", "y"), rows.get(2).getRaw("a"));
-    Assertions.assertNull(rows.get(2).getRaw("flag"));
-    Assertions.assertEquals(List.of(), rows.get(2).getRaw("arr"));
+    Assertions.assertEquals(time, rows.get(0).get("__time"));
+    Assertions.assertEquals("x", rows.get(0).get("a"));
+    Assertions.assertEquals(1L, rows.get(0).get("flag"));
+    Assertions.assertEquals(List.of(1L, 2L), rows.get(0).get("arr"));
+    Assertions.assertNull(rows.get(1).get("a"));
+    Assertions.assertEquals(0L, rows.get(1).get("flag"));
+    Assertions.assertNull(rows.get(1).get("arr"));
+    Assertions.assertEquals(List.of("x", "y"), rows.get(2).get("a"));
+    Assertions.assertNull(rows.get(2).get("flag"));
+    Assertions.assertEquals(List.of(), rows.get(2).get("arr"));
 
     final JsonNode request = sqlRequests.get(0);
     Assertions.assertEquals("frames", request.path("resultFormat").asText());
@@ -261,16 +278,14 @@ public class RemoteFrameTransferTest
   }
 
   @Test
-  public void testCountsProcessedBytes() throws IOException
+  public void testRejectsReadingFramesAsRows()
   {
-    final Response response = frames(ROW);
-    sqlResponses.add(response);
-    final InputStatsImpl inputStats = new InputStatsImpl();
-    try (final RemoteResultIterator<Map<String, Object>> iterator =
-             RemoteResultIterator.rows(source(false, null, null), mapper, inputStats)) {
-      iterator.forEachRemaining(row -> {});
-    }
-    Assertions.assertEquals(response.body.length, inputStats.getProcessedBytes());
+    // Native batch tasks and the sampler read rows, which frames are not converted to.
+    final InputRowSchema schema =
+        new InputRowSchema(new TimestampSpec("__time", "auto", null), DimensionsSpec.EMPTY, ColumnsFilter.all());
+    final UOE e = Assertions.assertThrows(UOE.class, () -> source(false, null, null).reader(schema, null, null));
+    Assertions.assertEquals("transferFormat[frames] is supported only by SQL-based ingestion", e.getMessage());
+    Assertions.assertTrue(sqlRequests.isEmpty());
   }
 
   @Test
@@ -278,7 +293,8 @@ public class RemoteFrameTransferTest
   {
     final RemoteInputSource unbound = source(true, null, null);
     Assertions.assertThrows(IllegalStateException.class, () -> read(unbound));
-    final InputSource bound = unbound.withSplit(new InputSplit<>(Intervals.of("2020-01-01/2020-01-02")));
+    final RemoteInputSource bound =
+        (RemoteInputSource) unbound.withSplit(new InputSplit<>(Intervals.of("2020-01-01/2020-01-02")));
     sqlResponses.add(frames());
 
     // An empty range returns no frames.
@@ -427,10 +443,10 @@ public class RemoteFrameTransferTest
     final byte[] body = RemoteFrameTestUtil.response(mapper, SIGNATURE, 3_000, expected);
     Assertions.assertTrue(body.length > 5 * RemoteHttpClient.StreamingResponseHandler.MAX_QUEUED_BYTES);
     sqlResponses.add(new Response(200, body));
-    final List<InputRow> rows = read(source(false, null, null));
+    final List<Map<String, Object>> rows = read(source(false, null, null));
     Assertions.assertEquals(expected.size(), rows.size());
     for (int i = 0; i < rows.size(); i++) {
-      Assertions.assertEquals(expected.get(i)[1], rows.get(i).getRaw("a"));
+      Assertions.assertEquals(expected.get(i)[1], rows.get(i).get("a"));
     }
   }
 

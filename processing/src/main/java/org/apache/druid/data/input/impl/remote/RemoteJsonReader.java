@@ -42,7 +42,7 @@ import java.util.Map;
  * Reads SQL API responses with {@code resultFormat: arrayLines} and a header: a line with the column names, a line for
  * each row, and an empty line that marks a complete result.
  */
-final class RemoteJsonReader implements RemoteResultReader
+final class RemoteJsonReader implements RemoteResultReader<Map<String, Object>>
 {
   private static final TypeReference<List<Object>> ROW_TYPE = new TypeReference<>()
   {
@@ -94,9 +94,12 @@ final class RemoteJsonReader implements RemoteResultReader
     }
   }
 
+  /**
+   * Returns the next row, with a value for each planned column.
+   */
   @Nullable
   @Override
-  public Map<String, Object> nextRow() throws IOException
+  public Map<String, Object> next() throws IOException
   {
     if (!body.nextLine()) {
       throw new IOException("Remote Druid result ended without its completion marker" + RemoteResultIterator.TRUNCATED_HINT);
