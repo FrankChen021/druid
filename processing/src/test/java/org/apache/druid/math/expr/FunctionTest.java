@@ -211,6 +211,17 @@ public class FunctionTest extends InitializedNullHandlingTest
   }
 
   @Test
+  public void testSubstringNegativeIndex()
+  {
+    // SQL SUBSTRING(x, 0, 2) is planned as substring(x, -1, 2): the position before the string counts toward length
+    assertExpr("substring(x,-1,2)", "f");
+    assertExpr("substring(x,-1,-1)", "foo");
+    assertExpr("substring(x,-2,2)", "");
+    assertExpr("substring(x,-5,1)", "");
+    assertExpr("substring(x,-1,100)", "foo");
+  }
+
+  @Test
   public void testStrlen()
   {
     assertExpr("strlen(x)", 3L);
@@ -336,6 +347,10 @@ public class FunctionTest extends InitializedNullHandlingTest
     assertArrayExpr("array_offset([1, 2, 3], 3)", null);
     assertArrayExpr("array_offset([1, 2, 3], -1)", null);
     assertExpr("array_offset(a, 2)", "baz");
+    assertExpr("array_offset(a, array_offset_of(['device', 'plan'], 'device'))", "foo");
+    assertExpr("array_offset(a, array_offset_of(['device', 'plan'], 'country'))", null);
+    assertExpr("array_offset([10, 20], nonexistent)", null);
+    assertExpr("array_offset([10, 20], 'abc')", null);
     // nested types only work with typed bindings right now, and pretty limited support for stuff
     assertExpr("array_offset(nestedArray, 1)", ImmutableMap.of("x", 4L, "y", 6.6), typedBindings, ExprMacroTable.nil());
   }
@@ -347,6 +362,9 @@ public class FunctionTest extends InitializedNullHandlingTest
     assertArrayExpr("array_ordinal([1, 2, 3], 4)", null);
     assertArrayExpr("array_ordinal([1, 2, 3], 0)", null);
     assertExpr("array_ordinal(a, 3)", "baz");
+    assertExpr("array_ordinal(a, array_ordinal_of(['device', 'plan'], 'device'))", "foo");
+    assertExpr("array_ordinal(a, array_ordinal_of(['device', 'plan'], 'country'))", null);
+    assertExpr("array_ordinal([10, 20], nonexistent)", null);
     // nested types only work with typed bindings right now, and pretty limited support for stuff
     assertExpr("array_ordinal(nestedArray, 2)", ImmutableMap.of("x", 4L, "y", 6.6), typedBindings, ExprMacroTable.nil());
   }
