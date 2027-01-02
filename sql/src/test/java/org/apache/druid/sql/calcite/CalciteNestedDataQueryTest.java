@@ -525,6 +525,8 @@ public abstract class CalciteNestedDataQueryTest extends BaseCalciteQueryTest
   @Test
   public void testTopNPath()
   {
+    // The topN query here does not meet the requirements of the vectorized topN engine.
+    cannotVectorize();
     testQuery(
         "SELECT "
         + "JSON_VALUE(nest, '$.x'), "

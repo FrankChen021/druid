@@ -23,7 +23,7 @@ sidebar_label: "Vectorization"
   ~ under the License.
   -->
 
-The GroupBy, Timeseries, TimeBoundary, and Scan (in MSQ only) query types can run in _vectorized_ mode, which speeds up
+The GroupBy, Timeseries, TopN, TimeBoundary, and Scan (in MSQ only) query types can run in _vectorized_ mode, which speeds up
 query execution by processing batches of rows at a time. Not all queries can be vectorized. In particular, vectorization
 currently has the following requirements:
 
@@ -36,10 +36,18 @@ include `selector`, `bound`, `in`, `like`, `regex`, `search`, `and`, `or`, and `
 - All virtual columns must offer vectorized implementations. Currently for expression virtual columns, support for vectorization is decided on a per expression basis, depending on the type of input and the functions used by the expression. See the currently supported list in the [expression documentation](math-expr.md#vectorization-support).
 - For GroupBy: All dimension specs must be "default" (no extraction functions or filtered dimension specs).
 - For GroupBy: No multi-value dimensions.
+- For TopN: The dimension must be a single-value, dictionary-encoded string column with unique dictionary values, read
+with a "default" dimension spec (no extraction function or filtered dimension spec) and a string output type. A TopN query on any other kind of
+dimension, such as a numeric column, a multi-value column, or an expression virtual column, is not vectorized.
 - Only immutable segments (not real-time).
 - Only [table datasources](datasource.md#table) (not joins, subqueries, lookups, or inline datasources).
 
-Other query types (like TopN, Search, and native Scan) ignore the `vectorize` parameter, and will execute without
+A TopN query that meets these requirements still runs without vectorization on a segment where the aggregation
+state for all values of the dimension does not fit in one processing buffer (see `druid.processing.buffer.sizeBytes`),
+or where Druid chooses to aggregate the ordering metric before the other metrics, which it does for dimensions with
+very many values. This applies even when `vectorize` is set to `"force"`.
+
+Other query types (like Search and native Scan) ignore the `vectorize` parameter, and will execute without
 vectorization. These query types will ignore the `vectorize` parameter even if it is set to `"force"`.
 
 ## Query context parameters

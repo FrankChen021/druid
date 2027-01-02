@@ -21,6 +21,7 @@ package org.apache.druid.benchmark.query;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.common.collect.ImmutableMap;
 import org.apache.druid.collections.StupidPool;
 import org.apache.druid.jackson.DefaultObjectMapper;
 import org.apache.druid.java.util.common.FileUtils;
@@ -28,10 +29,12 @@ import org.apache.druid.java.util.common.concurrent.Execs;
 import org.apache.druid.java.util.common.granularity.Granularity;
 import org.apache.druid.java.util.common.guava.Sequence;
 import org.apache.druid.java.util.common.logger.Logger;
+import org.apache.druid.math.expr.ExpressionProcessing;
 import org.apache.druid.offheap.OffheapBufferGenerator;
 import org.apache.druid.query.FinalizeResultsQueryRunner;
 import org.apache.druid.query.ForwardingQueryProcessingPool;
 import org.apache.druid.query.Query;
+import org.apache.druid.query.QueryContexts;
 import org.apache.druid.query.QueryPlus;
 import org.apache.druid.query.QueryProcessingPool;
 import org.apache.druid.query.QueryRunner;
@@ -46,6 +49,9 @@ import org.apache.druid.query.aggregation.LongSumAggregatorFactory;
 import org.apache.druid.query.aggregation.hyperloglog.HyperUniquesAggregatorFactory;
 import org.apache.druid.query.aggregation.hyperloglog.HyperUniquesSerde;
 import org.apache.druid.query.context.ResponseContext;
+import org.apache.druid.query.dimension.ExtractionDimensionSpec;
+import org.apache.druid.query.extraction.SubstringDimExtractionFn;
+import org.apache.druid.query.filter.BoundDimFilter;
 import org.apache.druid.query.ordering.StringComparators;
 import org.apache.druid.query.spec.MultipleIntervalSegmentSpec;
 import org.apache.druid.query.spec.QuerySegmentSpec;
@@ -114,6 +120,9 @@ public class TopNBenchmark
 
   @Param({"all", "hour"})
   private String queryGranularity;
+
+  @Param({"false", "true"})
+  private String vectorize;
 
   private static final Logger log = new Logger(TopNBenchmark.class);
   private static final int RNG_SEED = 9999;
@@ -199,6 +208,71 @@ public class TopNBenchmark
 
       basicQueries.put("alphanumericSort", queryBuilderA);
     }
+    { // basic.longSum: low cardinality dimension, one cheap aggregator
+      QuerySegmentSpec intervalSpec = new MultipleIntervalSegmentSpec(Collections.singletonList(basicSchema.getDataInterval()));
+
+      List<AggregatorFactory> queryAggs = new ArrayList<>();
+      queryAggs.add(new LongSumAggregatorFactory("sumLongSequential", "sumLongSequential"));
+
+      TopNQueryBuilder queryBuilderA = new TopNQueryBuilder()
+          .dataSource("blah")
+          .granularity(Granularity.fromString(queryGranularity))
+          .dimension("dimSequential")
+          .metric("sumLongSequential")
+          .intervals(intervalSpec)
+          .aggregators(queryAggs);
+
+      basicQueries.put("longSum", queryBuilderA);
+    }
+    { // basic.longSumHighCardinality: high cardinality dimension, one cheap aggregator
+      QuerySegmentSpec intervalSpec = new MultipleIntervalSegmentSpec(Collections.singletonList(basicSchema.getDataInterval()));
+
+      List<AggregatorFactory> queryAggs = new ArrayList<>();
+      queryAggs.add(new LongSumAggregatorFactory("sumLongSequential", "sumLongSequential"));
+
+      TopNQueryBuilder queryBuilderA = new TopNQueryBuilder()
+          .dataSource("blah")
+          .granularity(Granularity.fromString(queryGranularity))
+          .dimension("dimUniform")
+          .metric("sumLongSequential")
+          .intervals(intervalSpec)
+          .aggregators(queryAggs);
+
+      basicQueries.put("longSumHighCardinality", queryBuilderA);
+    }
+    { // basic.longSumFiltered: low cardinality dimension, one cheap aggregator, filter matching most of the rows
+      QuerySegmentSpec intervalSpec = new MultipleIntervalSegmentSpec(Collections.singletonList(basicSchema.getDataInterval()));
+
+      List<AggregatorFactory> queryAggs = new ArrayList<>();
+      queryAggs.add(new LongSumAggregatorFactory("sumLongSequential", "sumLongSequential"));
+
+      TopNQueryBuilder queryBuilderA = new TopNQueryBuilder()
+          .dataSource("blah")
+          .granularity(Granularity.fromString(queryGranularity))
+          .dimension("dimSequential")
+          .metric("sumLongSequential")
+          .filters(new BoundDimFilter("dimZipf", "3", null, false, false, null, null, StringComparators.NUMERIC))
+          .intervals(intervalSpec)
+          .aggregators(queryAggs);
+
+      basicQueries.put("longSumFiltered", queryBuilderA);
+    }
+    { // basic.longSumExtractionFn: dimension with an extraction function, which cannot be vectorized
+      QuerySegmentSpec intervalSpec = new MultipleIntervalSegmentSpec(Collections.singletonList(basicSchema.getDataInterval()));
+
+      List<AggregatorFactory> queryAggs = new ArrayList<>();
+      queryAggs.add(new LongSumAggregatorFactory("sumLongSequential", "sumLongSequential"));
+
+      TopNQueryBuilder queryBuilderA = new TopNQueryBuilder()
+          .dataSource("blah")
+          .granularity(Granularity.fromString(queryGranularity))
+          .dimension(new ExtractionDimensionSpec("dimSequential", "dimSequential", new SubstringDimExtractionFn(0, 2)))
+          .metric("sumLongSequential")
+          .intervals(intervalSpec)
+          .aggregators(queryAggs);
+
+      basicQueries.put("longSumExtractionFn", queryBuilderA);
+    }
 
     SCHEMA_QUERY_MAP.put("basic", basicQueries);
   }
@@ -211,6 +285,7 @@ public class TopNBenchmark
   {
     log.info("SETUP CALLED AT " + System.currentTimeMillis());
 
+    ExpressionProcessing.initializeForTests();
     ComplexMetrics.registerSerde(HyperUniquesSerde.TYPE_NAME, new HyperUniquesSerde());
 
     setupQueries();
@@ -222,6 +297,7 @@ public class TopNBenchmark
     schemaInfo = GeneratorBasicSchemas.SCHEMA_MAP.get(schemaName);
     queryBuilder = SCHEMA_QUERY_MAP.get(schemaName).get(queryName);
     queryBuilder.threshold(threshold);
+    queryBuilder.context(ImmutableMap.of(QueryContexts.VECTORIZE_KEY, vectorize));
     query = queryBuilder.build();
 
     generator = new DataGenerator(

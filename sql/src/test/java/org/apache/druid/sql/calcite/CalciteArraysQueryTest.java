@@ -3544,6 +3544,8 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   @Test
   public void testArrayAggGroupByArrayAggFromSubquery()
   {
+    // The topN query here does not meet the requirements of the vectorized topN engine.
+    cannotVectorize();
     final Map<String, Object> context =
         QueryContexts.override(QUERY_CONTEXT_NO_STRINGIFY_ARRAY, QueryContextParameters.USE_LEXICOGRAPHIC_TOP_N, true);
     testQuery(
@@ -5051,6 +5053,8 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
   @Test
   public void testUnnestWithGroupByOrderByWithLimit()
   {
+    // The topN query here does not meet the requirements of the vectorized topN engine.
+    cannotVectorize();
     final Map<String, Object> context =
         QueryContexts.override(QUERY_CONTEXT_UNNEST, QueryContextParameters.USE_LEXICOGRAPHIC_TOP_N, true);
     testQuery(

@@ -29,6 +29,7 @@ import org.apache.druid.java.util.common.guava.Sequence;
 import org.apache.druid.java.util.common.guava.Sequences;
 import org.apache.druid.query.ColumnSelectorPlus;
 import org.apache.druid.query.CursorGranularizer;
+import org.apache.druid.query.QueryContexts;
 import org.apache.druid.query.QueryMetrics;
 import org.apache.druid.query.Result;
 import org.apache.druid.query.aggregation.AggregatorFactory;
@@ -97,12 +98,35 @@ public class TopNQueryEngine
       if (cursorHolder.isPreAggregated()) {
         query = query.withAggregatorSpecs(Preconditions.checkNotNull(cursorHolder.getAggregatorsForPreAggregated()));
       }
+      final TimeBoundaryInspector timeBoundaryInspector = segment.as(TimeBoundaryInspector.class);
+
+      // With vectorize = false, nothing about vectorization is evaluated, as before this engine had a vectorized path.
+      final QueryContexts.Vectorize vectorize = query.context().getVectorize();
+      if (vectorize != QueryContexts.Vectorize.FALSE
+          && vectorize.shouldVectorize(
+              VectorTopNEngine.canVectorizeDimension(query, cursorFactory) && cursorHolder.canVectorize()
+          )) {
+        final Sequence<Result<TopNResultValue>> vectorizedResults = VectorTopNEngine.process(
+            query,
+            cursorHolder,
+            timeBoundaryInspector,
+            segment.as(TopNOptimizationInspector.class),
+            segment.getDataInterval(),
+            buildSpec.getInterval(),
+            bufferPool,
+            queryMetrics
+        );
+        if (vectorizedResults != null) {
+          return vectorizedResults.withBaggage(cursorHolder);
+        }
+        // Otherwise the vectorized engine cannot use the dictionary of the dimension, does not have enough buffer space
+        // for it, or leaves the query to AggregateTopNMetricFirstAlgorithm: continue with the non-vectorized engine.
+      }
+
       final Cursor cursor = cursorHolder.asCursor();
       if (cursor == null) {
         return Sequences.withBaggage(Sequences.empty(), cursorHolder);
       }
-
-      final TimeBoundaryInspector timeBoundaryInspector = segment.as(TimeBoundaryInspector.class);
 
       final ColumnSelectorFactory factory = cursor.getColumnSelectorFactory();
 
@@ -304,7 +328,7 @@ public class TopNQueryEngine
     }
   }
 
-  private static boolean shouldUseAggregateMetricFirstAlgorithm(TopNQuery query, TopNAlgorithmSelector selector)
+  static boolean shouldUseAggregateMetricFirstAlgorithm(TopNQuery query, TopNAlgorithmSelector selector)
   {
     // must be using ALL granularity since it makes multiple passes and must reset the cursor
     if (Granularities.ALL.equals(query.getGranularity())) {

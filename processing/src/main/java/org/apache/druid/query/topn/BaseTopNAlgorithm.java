@@ -26,10 +26,12 @@ import org.apache.druid.query.aggregation.Aggregator;
 import org.apache.druid.query.aggregation.AggregatorFactory;
 import org.apache.druid.query.aggregation.BufferAggregator;
 import org.apache.druid.segment.Cursor;
+import org.apache.druid.segment.DimensionDictionarySelector;
 import org.apache.druid.segment.DimensionSelector;
 import org.apache.druid.segment.IdLookup;
 import org.apache.druid.segment.TopNOptimizationInspector;
 import org.apache.druid.segment.column.ColumnCapabilities;
+import org.joda.time.DateTime;
 
 import javax.annotation.Nullable;
 import java.util.Arrays;
@@ -250,7 +252,7 @@ public abstract class BaseTopNAlgorithm<DimValSelector, DimValAggregateStore, Pa
     private final TopNCursorInspector cursorInspector;
 
     public BaseArrayProvider(
-        DimensionSelector dimSelector,
+        DimensionDictionarySelector dimSelector,
         TopNQuery query,
         TopNCursorInspector cursorInspector
     )
@@ -334,10 +336,15 @@ public abstract class BaseTopNAlgorithm<DimValSelector, DimValAggregateStore, Pa
 
   public static TopNResultBuilder makeResultBuilder(TopNParams params, TopNQuery query)
   {
+    return makeResultBuilder(params.getGranularizer().getBucketStart(), query);
+  }
+
+  public static TopNResultBuilder makeResultBuilder(DateTime timestamp, TopNQuery query)
+  {
     final Comparator comparator = query.getTopNMetricSpec()
                                        .getComparator(query.getAggregatorSpecs(), query.getPostAggregatorSpecs());
     return query.getTopNMetricSpec().getResultBuilder(
-        params.getGranularizer().getBucketStart(),
+        timestamp,
         query.getDimensionSpec(),
         query.getThreshold(),
         comparator,
