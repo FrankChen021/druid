@@ -1066,6 +1066,162 @@ public class CalciteJoinQueryTest extends BaseCalciteQueryTest
         .run();
   }
 
+  @Test
+  public void testFilterOnLookupWithMoreEntriesThanSubqueryLimit()
+  {
+    final Map<String, Object> context =
+        QueryContexts.override(QUERY_CONTEXT_DEFAULT, QueryContextParameters.MAX_SUBQUERY_ROWS, 2);
+
+    testBuilder()
+        .queryContext(context)
+        .sql(
+            """
+                SELECT t.dim1, l.v
+                FROM foo t
+                JOIN lookup.lookyloo l ON t.dim2 = l.k
+                WHERE l.v <> 'xabc'"""
+        )
+        .expectedQuery(
+            newScanQueryBuilder()
+                .dataSource(
+                    join(
+                        new TableDataSource(CalciteTests.DATASOURCE1),
+                        new LookupDataSource("lookyloo"),
+                        "j0.",
+                        equalsCondition(
+                            DruidExpression.ofColumn(ColumnType.STRING, "dim2"),
+                            DruidExpression.ofColumn(ColumnType.STRING, "j0.k")
+                        ),
+                        JoinType.INNER
+                    )
+                )
+                .intervals(querySegmentSpec(Filtration.eternity()))
+                .filters(not(equality("j0.v", "xabc", ColumnType.STRING)))
+                .columns("dim1", "j0.v")
+                .columnTypes(ColumnType.STRING, ColumnType.STRING)
+                .context(context)
+                .build()
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", "xa"},
+                new Object[]{"1", "xa"}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testLeftJoinWithFilterOnLookupWithMoreEntriesThanSubqueryLimit()
+  {
+    // A filter above the join would remove the rows without a match, so the lookup stays in a subquery.
+    // With maxSubqueryBytes, the native engine ignores the limit on the number of rows.
+    final Map<String, Object> context =
+        QueryContexts.override(QUERY_CONTEXT_DEFAULT, QueryContextParameters.MAX_SUBQUERY_ROWS, 2);
+
+    testBuilder()
+        .queryContext(QueryContexts.override(context, QueryContextParameters.MAX_SUBQUERY_BYTES, "100000"))
+        .sql(
+            """
+                SELECT t.dim2, l.v
+                FROM foo t
+                LEFT JOIN (SELECT k, v FROM lookup.lookyloo WHERE v <> 'xabc') l ON t.dim2 = l.k"""
+        )
+        .expectedResults(
+            sortIfSortBased(
+                ImmutableList.of(
+                    new Object[]{"a", "xa"},
+                    new Object[]{null, null},
+                    new Object[]{"", null},
+                    new Object[]{"a", "xa"},
+                    new Object[]{"abc", null},
+                    new Object[]{null, null}
+                ),
+                0
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testRightJoinWithFilterOnLookupWithMoreEntriesThanSubqueryLimit()
+  {
+    // MSQ refuses to do RIGHT join with broadcast.
+    msqIncompatible();
+
+    final Map<String, Object> context =
+        QueryContexts.override(QUERY_CONTEXT_DEFAULT, QueryContextParameters.MAX_SUBQUERY_ROWS, 2);
+
+    testBuilder()
+        .queryContext(context)
+        .sql(
+            """
+                SELECT t.dim1, l.k, l.v
+                FROM foo t
+                RIGHT JOIN lookup.lookyloo l ON t.dim1 = l.k
+                WHERE l.v <> 'x6'"""
+        )
+        .expectedQuery(
+            newScanQueryBuilder()
+                .dataSource(
+                    join(
+                        new TableDataSource(CalciteTests.DATASOURCE1),
+                        new LookupDataSource("lookyloo"),
+                        "j0.",
+                        equalsCondition(
+                            DruidExpression.ofColumn(ColumnType.STRING, "dim1"),
+                            DruidExpression.ofColumn(ColumnType.STRING, "j0.k")
+                        ),
+                        JoinType.RIGHT
+                    )
+                )
+                .intervals(querySegmentSpec(Filtration.eternity()))
+                .filters(not(equality("j0.v", "x6", ColumnType.STRING)))
+                .columns("dim1", "j0.k", "j0.v")
+                .columnTypes(ColumnType.STRING, ColumnType.STRING, ColumnType.STRING)
+                .context(context)
+                .build()
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"abc", "abc", "xabc"},
+                new Object[]{null, "a", "xa"},
+                new Object[]{null, "nosuchkey", "mysteryvalue"}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testFullJoinWithExpressionOnLookupWithMoreEntriesThanSubqueryLimit()
+  {
+    // MSQ refuses to do FULL join with broadcast.
+    msqIncompatible();
+
+    testBuilder()
+        .queryContext(QueryContexts.override(QUERY_CONTEXT_DEFAULT, QueryContextParameters.MAX_SUBQUERY_ROWS, 2))
+        .sql(
+            """
+                SELECT t.dim1, l.u
+                FROM foo t
+                FULL JOIN (SELECT k, UPPER(v) AS u FROM lookup.lookyloo) l ON t.dim1 = l.k"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", null},
+                new Object[]{"10.1", null},
+                new Object[]{"2", null},
+                new Object[]{"1", null},
+                new Object[]{"def", null},
+                new Object[]{"abc", "XABC"},
+                new Object[]{null, "X6"},
+                new Object[]{null, "XA"},
+                new Object[]{null, "MYSTERYVALUE"}
+            )
+        )
+        .run();
+  }
+
   @MethodSource("provideQueryContexts")
   @ParameterizedTest(name = "{0}")
   public void testFilterAndGroupByLookupUsingPostAggregationJoinOperator(Map<String, Object> queryContext)

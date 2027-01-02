@@ -21,8 +21,11 @@ package org.apache.druid.sql.calcite;
 
 import com.google.common.collect.ImmutableList;
 import org.apache.druid.query.LookupDataSource;
+import org.apache.druid.query.QueryContexts;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.TableDataSource;
+import org.apache.druid.query.context.QueryContextParameters;
+import org.apache.druid.query.filter.LikeDimFilter;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.join.JoinType;
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
@@ -139,6 +142,64 @@ public class DecoupledPlanningCalciteJoinQueryTest extends CalciteJoinQueryTest
                 .build()
         )
         .expectedResults(ImmutableList.of(new Object[]{"abc", "XABC"}))
+        .run();
+  }
+
+  @Test
+  public void testFilterThatKeepsFewEntriesOfLookupWithMoreEntriesThanSubqueryLimit()
+  {
+    // Only one entry passes the filter, so it stays in the subquery. Then the join can skip all rows of foo with other keys.
+    final Map<String, Object> context =
+        QueryContexts.override(QUERY_CONTEXT_DEFAULT, QueryContextParameters.MAX_SUBQUERY_ROWS, 1);
+
+    testBuilder()
+        .queryContext(context)
+        .sql(
+            """
+                SELECT t.dim1, l.k, n.v
+                FROM foo t
+                JOIN lookup.lookyloo l ON t.dim2 = l.k
+                JOIN lookup.lookyloo121 n ON t.dim1 = n.k
+                WHERE l.v LIKE '%a'"""
+        )
+        .expectedQuery(
+            newScanQueryBuilder()
+                .dataSource(
+                    join(
+                        join(
+                            new TableDataSource(CalciteTests.DATASOURCE1),
+                            new QueryDataSource(
+                                newScanQueryBuilder()
+                                    .dataSource(new LookupDataSource("lookyloo"))
+                                    .intervals(querySegmentSpec(Filtration.eternity()))
+                                    .filters(new LikeDimFilter("v", "%a", null, null))
+                                    .columns("k", "v")
+                                    .columnTypes(ColumnType.STRING, ColumnType.STRING)
+                                    .context(context)
+                                    .build()
+                            ),
+                            "j0.",
+                            "(\"dim2\" == \"j0.k\")",
+                            JoinType.INNER
+                        ),
+                        new LookupDataSource("lookyloo121"),
+                        "_j0.",
+                        "(\"dim1\" == \"_j0.k\")",
+                        JoinType.INNER
+                    )
+                )
+                .intervals(querySegmentSpec(Filtration.eternity()))
+                .columns("dim1", "j0.k", "_j0.v")
+                .columnTypes(ColumnType.STRING, ColumnType.STRING, ColumnType.STRING)
+                .context(context)
+                .build()
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", "a", "x"},
+                new Object[]{"1", "a", "x1"}
+            )
+        )
         .run();
   }
 
