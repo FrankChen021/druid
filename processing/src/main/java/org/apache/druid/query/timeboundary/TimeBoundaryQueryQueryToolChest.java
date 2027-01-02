@@ -26,6 +26,7 @@ import com.google.common.base.Function;
 import com.google.common.base.Functions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
+import com.google.common.collect.Iterators;
 import com.google.common.collect.Lists;
 import com.google.inject.Inject;
 import org.apache.druid.java.util.common.DateTimes;
@@ -51,8 +52,10 @@ import org.apache.druid.timeline.LogicalSegment;
 
 import javax.annotation.Nullable;
 import java.nio.ByteBuffer;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BinaryOperator;
 import java.util.stream.Collectors;
 
@@ -257,20 +260,64 @@ public class TimeBoundaryQueryQueryToolChest
       Sequence<Result<TimeBoundaryResultValue>> resultSequence
   )
   {
+    final Sequence<Object[]> rows;
     if (query.isMaxTime()) {
-      return Sequences.map(
+      rows = Sequences.map(
           resultSequence,
-          result -> result == null || result.getValue() == null || result.getValue().getMaxTime() == null ? null :
-                    new Object[]{result.getValue().getMaxTime().getMillis()}
+          result -> new Object[]{
+              result == null || result.getValue() == null || result.getValue().getMaxTime() == null ? null :
+              result.getValue().getMaxTime().getMillis()
+          }
       );
     } else if (query.isMinTime()) {
-      return Sequences.map(
+      rows = Sequences.map(
           resultSequence,
-          result -> result == null || result.getValue() == null || result.getValue().getMinTime() == null ? null :
-                    new Object[]{result.getValue().getMinTime().getMillis()}
+          result -> new Object[]{
+              result == null || result.getValue() == null || result.getValue().getMinTime() == null ? null :
+              result.getValue().getMinTime().getMillis()
+          }
       );
     } else {
       return super.resultsAsArrays(query, resultSequence);
     }
+
+    if (!needsRowWithoutResults(query)) {
+      return rows;
+    }
+
+    final AtomicBoolean hasRow = new AtomicBoolean();
+    return Sequences.concat(
+        Sequences.map(
+            rows,
+            row -> {
+              hasRow.set(true);
+              return row;
+            }
+        ),
+        // Read after the rows, so "hasRow" has its final value.
+        Sequences.simple(
+            () -> hasRow.get() ? Collections.emptyIterator() : Iterators.singletonIterator(new Object[]{null})
+        )
+    );
+  }
+
+  /**
+   * Whether {@link #resultsAsArrays} has to return a row with null if the query has no results.
+   * <p>
+   * True for MIN(__time) and MAX(__time) in SQL, where an aggregation without GROUP BY always returns a row.
+   * Only the SQL planner sets the name of the output column.
+   * Native queries keep their empty result.
+   * <p>
+   * As in a timeseries query, there is no such row with {@link QueryContextParameters#SKIP_EMPTY_BUCKETS}.
+   * The planner sets it for GROUP BY of a constant, which has no group if there are no rows.
+   */
+  private static boolean needsRowWithoutResults(final TimeBoundaryQuery query)
+  {
+    final QueryContext queryContext = query.context();
+    return queryContext.has(
+        query.isMinTime()
+        ? QueryContextParameters.MIN_TIME_ARRAY_OUTPUT_NAME
+        : QueryContextParameters.MAX_TIME_ARRAY_OUTPUT_NAME
+    ) && !queryContext.getOrDefault(QueryContextParameters.SKIP_EMPTY_BUCKETS);
   }
 }
