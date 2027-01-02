@@ -407,9 +407,11 @@ public class UnnestCursorFactory implements CursorFactory
           capabilities.isArray() ? capabilities.getElementType() : capabilities.toColumnType();
 
       final boolean useDimensionCursor = useDimensionCursor(capabilities);
+      // An array can contain null elements, and the capabilities of the array don't tell whether it does.
       return ColumnCapabilitiesImpl.createDefault()
                                    .setType(outputType)
                                    .setHasMultipleValues(false)
+                                   .setHasNulls(true)
                                    .setDictionaryEncoded(useDimensionCursor)
                                    .setDictionaryValuesUnique(useDimensionCursor);
     }

@@ -20,6 +20,7 @@
 package org.apache.druid.segment;
 
 import org.apache.druid.query.filter.DimFilter;
+import org.apache.druid.query.rowsandcols.CursorFactoryRowsAndColumns;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -47,6 +48,8 @@ public class UnnestSegment extends WrappedSegment
   {
     if (CursorFactory.class.equals(clazz)) {
       return (T) new UnnestCursorFactory(delegate.as(CursorFactory.class), unnestColumn, filter);
+    } else if (CloseableShapeshifter.class.equals(clazz)) {
+      return (T) new CursorFactoryRowsAndColumns(as(CursorFactory.class));
     } else if (TimeBoundaryInspector.class.equals(clazz)) {
       // Unnesting may remove rows, but does not modify __time.
       return (T) WrappedTimeBoundaryInspector.create(delegate.as(TimeBoundaryInspector.class));
