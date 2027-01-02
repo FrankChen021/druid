@@ -19,11 +19,16 @@
 
 package org.apache.druid.msq.test;
 
+import com.google.common.collect.ImmutableList;
+import org.apache.druid.query.JoinAlgorithm;
+import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.sql.calcite.CalciteTimeConditionQueryTest;
 import org.apache.druid.sql.calcite.NotYetSupported;
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
 import org.apache.druid.sql.calcite.QueryTestBuilder;
 import org.apache.druid.sql.calcite.SqlTestFrameworkConfig;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 /**
@@ -42,5 +47,32 @@ public class DecoupledDartCalciteTimeConditionQueryTest extends CalciteTimeCondi
   protected QueryTestBuilder testBuilder()
   {
     return decoupledExtension.testBuilder();
+  }
+
+  /**
+   * The time condition does not apply to the broadcast table, because the join reads it directly.
+   * With a filter on the table, it would.
+   * Broadcast joins support the condition on the right table, so it stays in the join.
+   */
+  @Test
+  public void testBroadcastHintWithConditionOnRightTable()
+  {
+    testBuilder()
+        .queryContext(
+            QueryContext.ofMap(
+                QueryContextParameters.SQL_JOIN_ALGORITHM,
+                JoinAlgorithm.SORT_MERGE,
+                QueryContextParameters.SQL_TIME_CONDITION,
+                "2000-01-01/2001-01-02"
+            )
+        )
+        .sql(
+            """
+                SELECT /*+ broadcast */ COUNT(*)
+                FROM foo l
+                LEFT JOIN broadcast r ON l.cnt = r.cnt AND r.dim4 = 'b'"""
+        )
+        .expectedResults(ImmutableList.of(new Object[]{12L}))
+        .run();
   }
 }

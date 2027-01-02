@@ -25,13 +25,11 @@ import org.apache.druid.query.QueryContexts;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.sql.calcite.CalciteJoinQueryTest;
 import org.apache.druid.sql.calcite.NotYetSupported;
-import org.apache.druid.sql.calcite.NotYetSupported.Modes;
 import org.apache.druid.sql.calcite.NotYetSupported.NotYetSupportedProcessor;
 import org.apache.druid.sql.calcite.QueryTestBuilder;
 import org.apache.druid.sql.calcite.SqlTestFrameworkConfig;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Nested;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 @SqlTestFrameworkConfig.ComponentSupplier(DartComponentSupplier.class)
@@ -55,14 +53,6 @@ public abstract class DecoupledDartCalciteJoinQueryTest extends CalciteJoinQuery
     protected JoinAlgorithm joinAlgorithm()
     {
       return JoinAlgorithm.SORT_MERGE;
-    }
-
-    @NotYetSupported(Modes.DD_JOIN_CONDITION_NORMALIZATION)
-    @Test
-    @Override
-    public void testJoinWithInputRefCondition()
-    {
-      super.testJoinWithInputRefCondition();
     }
   }
 
