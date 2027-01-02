@@ -520,6 +520,8 @@ public class PartialDruidQuery
    *
    * If the rows come from a window function, the collation is the one from {@link #computeOutputCollation},
    * for the input order from {@link #computePromisedInputCollation}.
+   * The exception is a projection above an ORDER BY that the planner has left out, because the window function returns the rows in this order.
+   * Such a projection has a collation of its own, which can also contain expressions, such as a CAST of the sort key.
    *
    * @param convention convention to include in the returned array
    */
@@ -528,6 +530,11 @@ public class PartialDruidQuery
     final RelTraitSet leafRelTraits = leafRel().getTraitSet();
 
     if (isWindowOutput()) {
+      if (!leafRelTraits.contains(RelCollations.EMPTY)) {
+        // Only a projection above an ORDER BY still has a collation, see WindowCollationRemover.
+        return leafRelTraits.plus(convention);
+      }
+
       return leafRelTraits.plus(convention)
                           .plus(computeOutputCollation(computePromisedInputCollation(plannerContext), plannerContext));
     }

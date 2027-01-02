@@ -161,6 +161,24 @@ public class PartialDruidQueryTest extends InitializedNullHandlingTest
     assertOrder(query.withWindowProject(project(query, A, B)));
   }
 
+  /**
+   * The planner leaves out a sort if the window function returns the rows in its order.
+   * Then the projection above the sort reads the rows of the window function.
+   */
+  @Test
+  public void test_getTraitSet_projectAboveSortOfWindow()
+  {
+    final PartialDruidQuery query = window(PartialDruidQuery.create(input), group(List.of(), desc(A), asc(B)));
+    final Project project = (Project) builder.push(sort(query, desc(A)))
+                                             .project(
+                                                 builder.cast(builder.field(A), SqlTypeName.DOUBLE),
+                                                 builder.field(ROW_NUMBER)
+                                             )
+                                             .build();
+
+    Assertions.assertEquals(RelCollations.of(desc(0)), order(query.withWindowProject(project), plannerContext(true)));
+  }
+
   @Test
   public void test_getTraitSet_outerQueryAboveWindow()
   {
@@ -174,14 +192,16 @@ public class PartialDruidQueryTest extends InitializedNullHandlingTest
       final PartialDruidQuery outerQuery = PartialDruidQuery.createOuterQuery(query, plannerContext);
       final PartialDruidQuery filtered = outerQuery.withWhereFilter(filter(outerQuery));
       final PartialDruidQuery projected = filtered.withSelectProject(
-          (Project) builder.push(filtered.leafRel())
-                           .project(
-                               builder.field(ROW_NUMBER),
-                               builder.field(C),
-                               plusOne(B),
-                               builder.field(A)
-                           )
-                           .build()
+          withoutCollation(
+              (Project) builder.push(filtered.leafRel())
+                               .project(
+                                   builder.field(ROW_NUMBER),
+                                   builder.field(C),
+                                   plusOne(B),
+                                   builder.field(A)
+                               )
+                               .build()
+          )
       );
 
       final RelCollation orderOfWindow =
@@ -384,7 +404,9 @@ public class PartialDruidQueryTest extends InitializedNullHandlingTest
       rowType.add("w" + i, BIGINT);
     }
     return query.withWindow(
-        LogicalWindow.create(scan.getTraitSet(), List.of(), scan, List.of(), rowType.build(), List.of(groups))
+        withoutCollation(
+            LogicalWindow.create(scan.getTraitSet(), List.of(), scan, List.of(), rowType.build(), List.of(groups))
+        )
     );
   }
 
@@ -403,14 +425,25 @@ public class PartialDruidQueryTest extends InitializedNullHandlingTest
 
   private Project project(final PartialDruidQuery query, final Integer... columns)
   {
-    return (Project) builder.push(query.leafRel()).project(builder.fields(List.of(columns))).build();
+    return withoutCollation((Project) builder.push(query.leafRel()).project(builder.fields(List.of(columns))).build());
   }
 
   private Filter filter(final PartialDruidQuery query)
   {
-    return (Filter) builder.push(query.leafRel())
-                           .filter(builder.greaterThan(builder.field(A), builder.literal(1)))
-                           .build();
+    return withoutCollation(
+        (Filter) builder.push(query.leafRel())
+                        .filter(builder.greaterThan(builder.field(A), builder.literal(1)))
+                        .build()
+    );
+  }
+
+  /**
+   * The planner also removes the collation from the relations above a window function, see WindowCollationRemover.
+   */
+  @SuppressWarnings("unchecked")
+  private static <T extends RelNode> T withoutCollation(final T rel)
+  {
+    return (T) rel.copy(rel.getTraitSet().replace(RelCollations.EMPTY), rel.getInputs());
   }
 
   private static PartialDruidQuery groupBy(final PartialDruidQuery query, final ImmutableBitSet... groupingSets)

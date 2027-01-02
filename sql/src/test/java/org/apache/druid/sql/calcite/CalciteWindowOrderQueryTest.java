@@ -126,6 +126,45 @@ public class CalciteWindowOrderQueryTest extends BaseCalciteQueryTest
   }
 
   /**
+   * The window function returns the rows in the order of m1, so the native engine needs no other sort.
+   * The CAST doesn't change this order.
+   */
+  @Test
+  public void testOrderByCastOfWindowSortKey()
+  {
+    assertRows(
+        """
+            SELECT CAST(m1 AS BIGINT) AS x, total
+            FROM (SELECT m1, SUM(m1) OVER (ORDER BY m1 DESC) AS total FROM foo GROUP BY m1)
+            WHERE total > 6
+            ORDER BY x DESC
+            """,
+        new Object[]{5L, 11.0},
+        new Object[]{4L, 15.0},
+        new Object[]{3L, 18.0},
+        new Object[]{2L, 20.0},
+        new Object[]{1L, 21.0}
+    );
+  }
+
+  @Test
+  public void testOrderByRepeatedWindowSortKey()
+  {
+    assertRows(
+        """
+            SELECT dim1 AS x, dim1 AS y
+            FROM (SELECT dim1, RANK() OVER (ORDER BY dim1 DESC) AS r FROM foo GROUP BY dim1)
+            WHERE r > 2
+            ORDER BY x DESC, y
+            """,
+        new Object[]{"2", "2"},
+        new Object[]{"10.1", "10.1"},
+        new Object[]{"1", "1"},
+        new Object[]{"", ""}
+    );
+  }
+
+  /**
    * The upper window function returns wrong values if it relies on the order of the subquery.
    */
   @Test
