@@ -33,6 +33,7 @@ import org.apache.druid.segment.data.CompressionStrategy;
 import org.apache.druid.segment.data.ConciseBitmapSerdeFactory;
 import org.apache.druid.segment.data.IncrementalIndexTest;
 import org.apache.druid.testing.InitializedNullHandlingTest;
+import org.joda.time.Interval;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -94,6 +95,22 @@ public class IncrementalIndexAdapterTest extends InitializedNullHandlingTest
         Assertions.assertEquals(1, bitmapValues.size());
       }
     }
+  }
+
+  @Test
+  public void testNumRowsOfClosedIndex()
+  {
+    final IncrementalIndex index = indexCreator.createIndex("plain");
+    IncrementalIndexTest.populateIndex(System.currentTimeMillis(), index);
+    final Interval interval = index.getInterval();
+    index.close();
+
+    final IndexableAdapter adapter =
+        new IncrementalIndexAdapter(interval, index, INDEX_SPEC.getBitmapSerdeFactory().getBitmapFactory());
+    // The index has released its rows, but still returns how many it had.
+    Assertions.assertEquals(2, index.numRows());
+    Assertions.assertEquals(0, adapter.getNumRows());
+    Assertions.assertFalse(adapter.getRows().moveToNext());
   }
 
   @Test

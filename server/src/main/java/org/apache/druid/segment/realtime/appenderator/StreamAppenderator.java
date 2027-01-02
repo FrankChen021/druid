@@ -48,6 +48,7 @@ import org.apache.druid.java.util.common.RE;
 import org.apache.druid.java.util.common.Stopwatch;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.java.util.common.concurrent.Execs;
+import org.apache.druid.java.util.common.concurrent.HelperThreadPool;
 import org.apache.druid.java.util.common.concurrent.ScheduledExecutors;
 import org.apache.druid.java.util.common.io.Closer;
 import org.apache.druid.java.util.emitter.EmittingLogger;
@@ -83,7 +84,6 @@ import org.apache.druid.segment.realtime.sink.Sink;
 import org.apache.druid.server.coordination.DataSegmentAnnouncer;
 import org.apache.druid.timeline.DataSegment;
 import org.apache.druid.timeline.SegmentId;
-import org.apache.druid.utils.JvmUtils;
 import org.joda.time.Interval;
 
 import javax.annotation.Nullable;
@@ -697,7 +697,7 @@ public class StreamAppenderator implements Appenderator
           @Override
           public Object call() throws IOException
           {
-            final long startPersistCpuNanos = JvmUtils.safeGetThreadCpuTime();
+            final long startPersistCpuNanos = HelperThreadPool.getThreadCpuTimeWithHelpers();
             try {
               setTaskThreadContext();
               for (Pair<FireHydrant, SegmentIdWithShardSpec> pair : indexesToPersist) {
@@ -763,7 +763,7 @@ public class StreamAppenderator implements Appenderator
               throw e;
             }
             finally {
-              metrics.incrementPersistCpuTime(JvmUtils.safeGetThreadCpuTime() - startPersistCpuNanos);
+              metrics.incrementPersistCpuTime(HelperThreadPool.getThreadCpuTimeWithHelpers() - startPersistCpuNanos);
               metrics.incrementPersistTimeNanos(persistStopwatch.nanosElapsed());
               metrics.incrementNumPersists();
               persistStopwatch.stop();
@@ -955,7 +955,7 @@ public class StreamAppenderator implements Appenderator
       final DataSegment mergedSegment;
       final Stopwatch mergeStopwatch = Stopwatch.createStarted();
       final long mergeTimeNanos;
-      final long startMergeCpuNanos = JvmUtils.safeGetThreadCpuTime();
+      final long startMergeCpuNanos = HelperThreadPool.getThreadCpuTimeWithHelpers();
       List<QueryableIndex> indexes = new ArrayList<>();
       Closer closer = Closer.create();
       try {
@@ -980,7 +980,7 @@ public class StreamAppenderator implements Appenderator
             tuningConfig.getMaxColumnsToMerge()
         );
 
-        metrics.setMergeCpuTime(JvmUtils.safeGetThreadCpuTime() - startMergeCpuNanos);
+        metrics.setMergeCpuTime(HelperThreadPool.getThreadCpuTimeWithHelpers() - startMergeCpuNanos);
         mergeTimeNanos = mergeStopwatch.nanosElapsed();
         metrics.setMergeTime(mergeTimeNanos);
 

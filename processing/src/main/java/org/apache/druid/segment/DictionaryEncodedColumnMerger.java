@@ -224,6 +224,7 @@ public abstract class DictionaryEncodedColumnMerger<T extends Comparable<T>> imp
           getDictionaryMergingComparator(),
           true
       );
+      closer.register(dictionaryMergeIterator);
       writeDictionary(() -> dictionaryMergeIterator);
       for (int i = 0; i < adapters.size(); i++) {
         if (dimValueLookups[i] != null && dictionaryMergeIterator.needConversion(i)) {
@@ -270,18 +271,20 @@ public abstract class DictionaryEncodedColumnMerger<T extends Comparable<T>> imp
     }
     DimensionSelector sourceDimensionSelector = (DimensionSelector) source;
 
-    IndexedInts convertedRow = new IndexedInts()
+    class ConvertedRow implements IndexedInts
     {
+      private IndexedInts sourceRow;
+
       @Override
       public int size()
       {
-        return sourceDimensionSelector.getRow().size();
+        return sourceRow.size();
       }
 
       @Override
       public int get(int index)
       {
-        return converter.get(sourceDimensionSelector.getRow().get(index));
+        return converter.get(sourceRow.get(index));
       }
 
       @Override
@@ -290,12 +293,15 @@ public abstract class DictionaryEncodedColumnMerger<T extends Comparable<T>> imp
         inspector.visit("source", source);
         inspector.visit("converter", converter);
       }
-    };
+    }
+
+    final ConvertedRow convertedRow = new ConvertedRow();
     return new DimensionSelector()
     {
       @Override
       public IndexedInts getRow()
       {
+        convertedRow.sourceRow = sourceDimensionSelector.getRow();
         return convertedRow;
       }
 
@@ -488,6 +494,7 @@ public abstract class DictionaryEncodedColumnMerger<T extends Comparable<T>> imp
   protected void writeDictionary(Iterable<T> dictionaryValues) throws IOException
   {
     for (T value : dictionaryValues) {
+      progress.progress();
       dictionaryWriter.write(value);
       value = coerceValue(value);
       if (dictionarySize == 0) {

@@ -23,22 +23,29 @@ import it.unimi.dsi.fastutil.ints.IntIterator;
 import org.apache.druid.collections.bitmap.BitmapFactory;
 import org.apache.druid.collections.bitmap.MutableBitmap;
 import org.apache.druid.error.DruidException;
+import org.apache.druid.java.util.common.io.Closer;
 import org.apache.druid.query.OrderBy;
 import org.apache.druid.segment.AutoTypeColumnIndexer;
+import org.apache.druid.segment.ColumnValueSelector;
+import org.apache.druid.segment.ColumnarIndexableAdapter;
 import org.apache.druid.segment.DimensionIndexer;
 import org.apache.druid.segment.IndexableAdapter;
 import org.apache.druid.segment.IntIteratorUtils;
 import org.apache.druid.segment.Metadata;
+import org.apache.druid.segment.StringDimensionIndexer;
 import org.apache.druid.segment.TransformableRowIterator;
 import org.apache.druid.segment.column.ColumnCapabilities;
 import org.apache.druid.segment.column.ColumnFormat;
+import org.apache.druid.segment.column.ColumnHolder;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.data.BitmapValues;
 import org.apache.druid.segment.data.CloseableIndexed;
+import org.apache.druid.segment.data.ReadableOffset;
 import org.apache.druid.segment.projections.TableClusterGroupSpec;
 import org.joda.time.Interval;
 
 import javax.annotation.Nullable;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -46,10 +53,11 @@ import java.util.stream.Collectors;
 
 /**
  */
-public class IncrementalIndexAdapter implements IndexableAdapter
+public class IncrementalIndexAdapter implements ColumnarIndexableAdapter
 {
   private final Interval dataInterval;
   private final IncrementalIndexRowSelector index;
+  private final List<IncrementalIndexRow> sortedRows = new ArrayList<>();
   private final Map<String, DimensionAccessor> accessors;
   private final BitmapFactory bitmapFactory;
 
@@ -59,12 +67,20 @@ public class IncrementalIndexAdapter implements IndexableAdapter
     this.index = index;
     this.bitmapFactory = bitmapFactory;
 
-    final List<IncrementalIndex.DimensionDesc> dimensions = index.getDimensions();
-    accessors = dimensions
+    for (IncrementalIndexRow row : index.getFacts().persistIterable()) {
+      sortedRows.add(row);
+    }
+    accessors = index
+        .getDimensions()
         .stream()
-        .collect(Collectors.toMap(IncrementalIndex.DimensionDesc::getName, DimensionAccessor::new));
+        .collect(
+            Collectors.toMap(
+                IncrementalIndex.DimensionDesc::getName,
+                dimension -> new DimensionAccessor(dimension, sortedRows.size())
+            )
+        );
 
-    processRows(index, bitmapFactory, dimensions);
+    processRows();
   }
 
   /**
@@ -77,34 +93,29 @@ public class IncrementalIndexAdapter implements IndexableAdapter
    * in row 2. So we should iterate all rows to determine whether one dimension contains
    * a null value.
    */
-  private void processRows(
-      IncrementalIndexRowSelector index,
-      BitmapFactory bitmapFactory,
-      List<IncrementalIndex.DimensionDesc> dimensions
-  )
+  private void processRows()
   {
-    int rowNum = 0;
-    for (IncrementalIndexRow row : index.getFacts().persistIterable()) {
-      final Object[] dims = row.getDims();
+    final DimensionAccessor[] accessors = this.accessors.values().toArray(new DimensionAccessor[0]);
+    for (int rowNum = 0; rowNum < sortedRows.size(); rowNum++) {
+      final Object[] dims = sortedRows.get(rowNum).getDims();
 
-      for (IncrementalIndex.DimensionDesc dimension : dimensions) {
-        final int dimIndex = dimension.getIndex();
-        DimensionAccessor accessor = accessors.get(dimension.getName());
+      for (DimensionAccessor accessor : accessors) {
+        final int dimIndex = accessor.dimensionDesc.getIndex();
 
         // Add 'null' to the dimension's dictionary.
         if (dimIndex >= dims.length || dims[dimIndex] == null) {
           accessor.indexer.processRowValsToUnsortedEncodedKeyComponent(null, true);
-          continue;
-        }
-        final ColumnCapabilities capabilities = dimension.getCapabilities();
-
-        if (capabilities.hasBitmapIndexes()) {
-          final MutableBitmap[] bitmapIndexes = accessor.invertedIndexes;
-          final DimensionIndexer indexer = accessor.indexer;
-          indexer.fillBitmapsFromUnsortedEncodedKeyComponent(dims[dimIndex], rowNum, bitmapIndexes, bitmapFactory);
+        } else if (accessor.stringColumn != null) {
+          accessor.stringColumn.setRow(rowNum, (int[]) dims[dimIndex]);
+        } else if (accessor.invertedIndexes != null) {
+          accessor.indexer.fillBitmapsFromUnsortedEncodedKeyComponent(
+              dims[dimIndex],
+              rowNum,
+              accessor.invertedIndexes,
+              bitmapFactory
+          );
         }
       }
-      ++rowNum;
     }
   }
 
@@ -117,7 +128,8 @@ public class IncrementalIndexAdapter implements IndexableAdapter
   @Override
   public int getNumRows()
   {
-    return index.numRows();
+    // index.numRows() can be different from the number of rows that were read, for example if the index was closed.
+    return sortedRows.size();
   }
 
   @Override
@@ -173,7 +185,40 @@ public class IncrementalIndexAdapter implements IndexableAdapter
   @Override
   public TransformableRowIterator getRows()
   {
-    return new IncrementalIndexRowIterator(index);
+    return new IncrementalIndexRowIterator(index, sortedRows);
+  }
+
+  @Override
+  public ColumnValueSelector<?> makeColumnSelector(String columnName, ReadableOffset rowOffset, Closer closer)
+  {
+    final DimensionAccessor accessor = accessors.get(columnName);
+    if (accessor != null && accessor.stringColumn != null) {
+      return accessor.stringColumn.makeSelector(rowOffset, closer);
+    }
+
+    final IncrementalIndexRowHolder rowHolder = new IncrementalIndexRowHolder()
+    {
+      @Override
+      public IncrementalIndexRow get()
+      {
+        return sortedRows.get(rowOffset.getOffset());
+      }
+
+      @Override
+      public long getLong()
+      {
+        return get().getTimestamp();
+      }
+    };
+    if (ColumnHolder.TIME_COLUMN_NAME.equals(columnName)) {
+      return rowHolder;
+    } else if (accessor != null) {
+      return accessor.indexer.convertUnsortedValuesToSorted(
+          accessor.indexer.makeColumnValueSelector(rowHolder, accessor.dimensionDesc)
+      );
+    } else {
+      return IncrementalIndex.makeMetricColumnValueSelector(index, rowHolder, columnName);
+    }
   }
 
   @Override
@@ -218,6 +263,10 @@ public class IncrementalIndexAdapter implements IndexableAdapter
 
     if (!capabilities.hasBitmapIndexes()) {
       return BitmapValues.EMPTY;
+    }
+
+    if (accessor.stringColumn != null) {
+      return accessor.stringColumn.getBitmapValues(index);
     }
 
     final int id = (Integer) indexer.getUnsortedEncodedValueFromSorted(index);
@@ -289,13 +338,18 @@ public class IncrementalIndexAdapter implements IndexableAdapter
     private final IncrementalIndex.DimensionDesc dimensionDesc;
     @Nullable
     private final MutableBitmap[] invertedIndexes;
+    @Nullable
+    private final SortedStringColumn stringColumn;
     private final DimensionIndexer indexer;
 
-    public DimensionAccessor(IncrementalIndex.DimensionDesc dimensionDesc)
+    public DimensionAccessor(IncrementalIndex.DimensionDesc dimensionDesc, int numRows)
     {
       this.dimensionDesc = dimensionDesc;
       this.indexer = dimensionDesc.getIndexer();
-      if (dimensionDesc.getCapabilities().hasBitmapIndexes()) {
+      this.stringColumn = indexer instanceof StringDimensionIndexer
+                          ? new SortedStringColumn((StringDimensionIndexer) indexer, numRows)
+                          : null;
+      if (stringColumn == null && dimensionDesc.getCapabilities().hasBitmapIndexes()) {
         this.invertedIndexes = new MutableBitmap[indexer.getCardinality() + 1];
       } else {
         this.invertedIndexes = null;

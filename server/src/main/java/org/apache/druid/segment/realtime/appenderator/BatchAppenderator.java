@@ -43,6 +43,7 @@ import org.apache.druid.java.util.common.RE;
 import org.apache.druid.java.util.common.Stopwatch;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.java.util.common.concurrent.Execs;
+import org.apache.druid.java.util.common.concurrent.HelperThreadPool;
 import org.apache.druid.java.util.common.io.Closer;
 import org.apache.druid.java.util.emitter.EmittingLogger;
 import org.apache.druid.query.Query;
@@ -70,7 +71,6 @@ import org.apache.druid.segment.realtime.FireHydrant;
 import org.apache.druid.segment.realtime.SegmentGenerationMetrics;
 import org.apache.druid.segment.realtime.sink.Sink;
 import org.apache.druid.timeline.DataSegment;
-import org.apache.druid.utils.JvmUtils;
 import org.apache.druid.utils.RuntimeInfo;
 import org.joda.time.Interval;
 
@@ -605,7 +605,7 @@ public class BatchAppenderator implements Appenderator
             log.info("No indexes will be persisted");
           }
           final Stopwatch persistStopwatch = Stopwatch.createStarted();
-          final long startPersistCpuNanos = JvmUtils.safeGetThreadCpuTime();
+          final long startPersistCpuNanos = HelperThreadPool.getThreadCpuTimeWithHelpers();
           try {
             for (Pair<FireHydrant, SegmentIdWithShardSpec> pair : indexesToPersist) {
               metrics.incrementRowOutputCount(persistHydrant(pair.lhs, pair.rhs));
@@ -635,7 +635,7 @@ public class BatchAppenderator implements Appenderator
             throw e;
           }
           finally {
-            metrics.incrementPersistCpuTime(JvmUtils.safeGetThreadCpuTime() - startPersistCpuNanos);
+            metrics.incrementPersistCpuTime(HelperThreadPool.getThreadCpuTimeWithHelpers() - startPersistCpuNanos);
             final long persistNanos = persistStopwatch.nanosElapsed();
             final long persistMillis = TimeUnit.NANOSECONDS.toMillis(persistNanos);
             metrics.incrementPersistTimeNanos(persistNanos);
@@ -819,7 +819,7 @@ public class BatchAppenderator implements Appenderator
       final DataSegment mergedSegment;
       final Stopwatch mergeStopwatch = Stopwatch.createStarted();
       final long mergeTimeNanos;
-      final long startMergeCpuNanos = JvmUtils.safeGetThreadCpuTime();
+      final long startMergeCpuNanos = HelperThreadPool.getThreadCpuTimeWithHelpers();
       List<QueryableIndex> indexes = new ArrayList<>();
       long rowsinMergedSegment = 0L;
       Closer closer = Closer.create();
@@ -850,7 +850,7 @@ public class BatchAppenderator implements Appenderator
 
         metrics.incrementMergedRows(rowsinMergedSegment);
 
-        metrics.setMergeCpuTime(JvmUtils.safeGetThreadCpuTime() - startMergeCpuNanos);
+        metrics.setMergeCpuTime(HelperThreadPool.getThreadCpuTimeWithHelpers() - startMergeCpuNanos);
         mergeTimeNanos = mergeStopwatch.nanosElapsed();
         metrics.setMergeTime(mergeTimeNanos);
 
