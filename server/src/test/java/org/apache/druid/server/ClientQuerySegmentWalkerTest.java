@@ -57,7 +57,13 @@ import org.apache.druid.query.SegmentDescriptor;
 import org.apache.druid.query.TableDataSource;
 import org.apache.druid.query.UnionDataSource;
 import org.apache.druid.query.aggregation.CountAggregatorFactory;
+import org.apache.druid.query.aggregation.DoubleSumAggregatorFactory;
 import org.apache.druid.query.aggregation.LongSumAggregatorFactory;
+import org.apache.druid.query.aggregation.SerializablePairLongDouble;
+import org.apache.druid.query.aggregation.firstlast.last.DoubleLastAggregatorFactory;
+import org.apache.druid.query.aggregation.mean.DoubleMeanAggregatorFactory;
+import org.apache.druid.query.aggregation.mean.DoubleMeanHolder;
+import org.apache.druid.query.aggregation.post.ExpressionPostAggregator;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.query.context.ResponseContext;
 import org.apache.druid.query.dimension.DefaultDimensionSpec;
@@ -101,6 +107,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import javax.annotation.Nullable;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -374,6 +381,107 @@ public class ClientQuerySegmentWalkerTest
     Assertions.assertEquals(1, scheduler.getTotalPrioritizedAndLaned().get());
     Assertions.assertEquals(2, scheduler.getTotalAcquired().get());
     Assertions.assertEquals(2, scheduler.getTotalReleased().get());
+  }
+
+  @Test
+  public void testTimeseriesOnGroupByWithFinalType()
+  {
+    testTimeseriesOnGroupByWithFinalType(Map.of());
+  }
+
+  @Test
+  public void testTimeseriesOnGroupByWithFinalTypeInFrames()
+  {
+    testTimeseriesOnGroupByWithFinalType(QueryContext.ofMap(QueryContextParameters.MAX_SUBQUERY_BYTES, "10000"));
+  }
+
+  private void testTimeseriesOnGroupByWithFinalType(final Map<String, Object> context)
+  {
+    testTimeseriesOnGroupByWithLastAndMean(
+        context,
+        ColumnType.DOUBLE,
+        ImmutableList.of(
+            new Object[]{"x", 2.0, 1.5, 0.5},
+            new Object[]{"y", 3.0, 3.0, 0.0},
+            new Object[]{"z", 4.0, 4.0, 0.0}
+        )
+    );
+  }
+
+  @Test
+  public void testTimeseriesOnGroupByWithIntermediateValues()
+  {
+    final long time = INTERVAL.getStartMillis();
+    testTimeseriesOnGroupByWithLastAndMean(
+        QueryContext.ofMap(QueryContextParameters.FINALIZE, false),
+        null,
+        ImmutableList.of(
+            new Object[]{"x", new SerializablePairLongDouble(time, 2.0), new DoubleMeanHolder(3.0, 2), 0.5},
+            new Object[]{"y", new SerializablePairLongDouble(time, 3.0), new DoubleMeanHolder(3.0, 1), 0.0},
+            new Object[]{"z", new SerializablePairLongDouble(time, 4.0), new DoubleMeanHolder(4.0, 1), 0.0}
+        )
+    );
+  }
+
+  /**
+   * Checks the inlined results of a subquery whose aggregators have different intermediate and final types.
+   * The expression sees final values in any case, so its type can't come from the intermediate types.
+   */
+  private void testTimeseriesOnGroupByWithLastAndMean(
+      final Map<String, Object> context,
+      @Nullable final ColumnType expectedType,
+      final List<Object[]> expectedSubqueryResults
+  )
+  {
+    final GroupByQuery subquery =
+        GroupByQuery.builder()
+                    .setDataSource(FOO)
+                    .setGranularity(Granularities.ALL)
+                    .setInterval(Collections.singletonList(INTERVAL))
+                    .setDimensions(DefaultDimensionSpec.of("s"))
+                    .setAggregatorSpecs(
+                        new DoubleLastAggregatorFactory("last", "n", null),
+                        new DoubleMeanAggregatorFactory("mean", "n")
+                    )
+                    .setPostAggregatorSpecs(
+                        new ExpressionPostAggregator("diff", "last - mean", null, null, ExprMacroTable.nil())
+                    )
+                    .setContext(context)
+                    .build();
+
+    final TimeseriesQuery query =
+        (TimeseriesQuery) Druids.newTimeseriesQueryBuilder()
+                                .dataSource(new QueryDataSource(subquery))
+                                .granularity(Granularities.ALL)
+                                .intervals(Intervals.ONLY_ETERNITY)
+                                .aggregators(new DoubleSumAggregatorFactory("sum", "diff"))
+                                .context(context)
+                                .build()
+                                .withId(DUMMY_QUERY_ID);
+
+    testQuery(
+        query,
+        new ArrayList<>(ImmutableList.of(
+            // The Broker computes the expression itself.
+            ExpectedQuery.cluster(
+                subquery.withPostAggregatorSpecs(ImmutableList.of()).withId(DUMMY_QUERY_ID).withSubQueryId("1.1")
+            ),
+            ExpectedQuery.local(
+                query.withDataSource(
+                    InlineDataSource.fromIterable(
+                        expectedSubqueryResults,
+                        RowSignature.builder()
+                                    .add("s", ColumnType.STRING)
+                                    .add("last", expectedType)
+                                    .add("mean", expectedType)
+                                    .add("diff", expectedType)
+                                    .build()
+                    )
+                )
+            )
+        )),
+        ImmutableList.of(new Object[]{Intervals.ETERNITY.getStartMillis(), 0.5})
+    );
   }
 
   @Test

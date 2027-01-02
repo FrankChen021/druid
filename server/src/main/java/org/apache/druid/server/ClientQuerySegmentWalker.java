@@ -867,7 +867,7 @@ public class ClientQuerySegmentWalker implements QuerySegmentWalker
                               .setMetric(BYTES_COUNT_METRIC, memoryLimitAccumulator.get() - initialSubqueryBytes)
         );
       }
-      return Optional.of(new FrameBasedInlineDataSource(frameSignaturePairs, toolChest.resultArraySignature(query)));
+      return Optional.of(new FrameBasedInlineDataSource(frameSignaturePairs, getResultSignature(query, toolChest)));
     }
     catch (UnsupportedColumnTypeException e) {
       subqueryStatsProvider.incrementSubqueriesFallingBackDueToUnsufficientTypeInfo();
@@ -909,7 +909,7 @@ public class ClientQuerySegmentWalker implements QuerySegmentWalker
   )
   {
     final int rowLimitToUse = limit < 0 ? Integer.MAX_VALUE : limit;
-    final RowSignature signature = toolChest.resultArraySignature(query);
+    final RowSignature signature = getResultSignature(query, toolChest);
 
     final ArrayList<Object[]> resultList = new ArrayList<>();
 
@@ -935,6 +935,31 @@ public class ClientQuerySegmentWalker implements QuerySegmentWalker
       );
     }
     return InlineDataSource.fromIterable(resultList, signature);
+  }
+
+  /**
+   * Returns the signature of the results of a subquery.
+   * <p>
+   * {@link QueryToolChest#resultArraySignature} has no type for an aggregator whose intermediate and final types differ,
+   * because it doesn't know which of the two the results have.
+   * This method uses the final type, if the subquery finalizes its results.
+   * The type must be known, because a sort above a join returns null for each column without a type.
+   * <p>
+   * Intermediate values still have no type.
+   * Data servers get them as JSON and don't convert them back, so they would fail to read them by their type.
+   */
+  private static <T, QueryType extends Query<T>> RowSignature getResultSignature(
+      final QueryType query,
+      final QueryToolChest<T, QueryType> toolChest
+  )
+  {
+    if (query.context().isFinalize(true)) {
+      final RowSignature signature = query.getResultRowSignature(RowSignature.Finalization.YES);
+      if (signature != null) {
+        return signature;
+      }
+    }
+    return toolChest.resultArraySignature(query);
   }
 
   private static String byteLimitExceededMessage(final long memoryLimit)
