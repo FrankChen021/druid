@@ -20,12 +20,15 @@
 package org.apache.druid.segment.virtual;
 
 import com.google.common.base.Preconditions;
+import org.apache.druid.frame.read.FrameReaderUtils;
 import org.apache.druid.query.dimension.DimensionSpec;
 import org.apache.druid.segment.ColumnSelectorFactory;
 import org.apache.druid.segment.ColumnValueSelector;
 import org.apache.druid.segment.DimensionSelector;
 import org.apache.druid.segment.RowIdSupplier;
+import org.apache.druid.segment.VirtualColumn;
 import org.apache.druid.segment.VirtualColumns;
+import org.apache.druid.segment.column.ColumnCapabilities;
 
 import javax.annotation.Nullable;
 
@@ -43,6 +46,18 @@ public class VirtualizedColumnSelectorFactory extends VirtualizedColumnInspector
   {
     super(baseFactory, virtualColumns);
     this.baseFactory = Preconditions.checkNotNull(baseFactory, "baseFactory");
+  }
+
+  @Nullable
+  @Override
+  public ColumnCapabilities getColumnCapabilities(String columnName)
+  {
+    // Dimensions of native queries don't need to have a name, so columnName can be null.
+    if (columnName != null && FrameReaderUtils.ROW_MEMORY_COLUMNS.contains(columnName) && hidesBaseColumn()) {
+      // The rows of the base have other values than the rows of this factory, so nobody may copy them as they are.
+      return null;
+    }
+    return super.getColumnCapabilities(columnName);
   }
 
   @Override
@@ -70,5 +85,18 @@ public class VirtualizedColumnSelectorFactory extends VirtualizedColumnInspector
   public RowIdSupplier getRowIdSupplier()
   {
     return baseFactory.getRowIdSupplier();
+  }
+
+  /**
+   * Returns whether a virtual column has the same name as a column of the base.
+   */
+  private boolean hidesBaseColumn()
+  {
+    for (final VirtualColumn virtualColumn : virtualColumns.getVirtualColumns()) {
+      if (baseFactory.getColumnCapabilities(virtualColumn.getOutputName()) != null) {
+        return true;
+      }
+    }
+    return false;
   }
 }

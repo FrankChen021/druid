@@ -1522,9 +1522,10 @@ public class DruidQuery
 
     // all virtual cols are needed - these columns are only referenced from the aggregates
     VirtualColumns virtualColumns = virtualColumnRegistry.build(Collections.emptySet());
+    final boolean scanVirtualColumns = needsScanOfVirtualColumns(plannerContext, virtualColumnRegistry);
     final List<OperatorFactory> operators;
 
-    if (virtualColumns.isEmpty()) {
+    if (virtualColumns.isEmpty() || scanVirtualColumns) {
       operators = windowing.getOperators();
     } else {
       operators = ImmutableList.<OperatorFactory>builder()
@@ -1554,6 +1555,19 @@ public class DruidQuery
         plannerContext.getJoinableFactoryWrapper()
     );
 
+    if (scanVirtualColumns) {
+      return new WindowOperatorQuery(
+          new QueryDataSource(
+              makeScanOfVirtualColumns(dataSourceFiltrationPair.lhs, dataSourceFiltrationPair.rhs, virtualColumns)
+          ),
+          new LegacySegmentSpec(Intervals.ETERNITY),
+          plannerContext.queryContext().asMap(),
+          windowing.getSignature(),
+          operators,
+          ImmutableList.of()
+      );
+    }
+
     return new WindowOperatorQuery(
         dataSourceFiltrationPair.lhs,
         new LegacySegmentSpec(dataSourceFiltrationPair.rhs.getIntervals()),
@@ -1561,6 +1575,51 @@ public class DruidQuery
         windowing.getSignature(),
         operators,
         pushLeafOperator ? null : ImmutableList.of()
+    );
+  }
+
+  /**
+   * Returns whether a scan below the window functions has to compute their virtual columns.
+   * MSQ needs that, because it can only run the operators of the window functions.
+   * Several workers can run this scan, so its rows don't have the order of its input.
+   */
+  static boolean needsScanOfVirtualColumns(
+      final PlannerContext plannerContext,
+      final VirtualColumnRegistry virtualColumnRegistry
+  )
+  {
+    return !virtualColumnRegistry.isEmpty() && plannerContext.featureAvailable(EngineFeature.WINDOW_LEAF_OPERATOR);
+  }
+
+  /**
+   * Creates a scan that returns the columns of the source of this query, and the given virtual columns.
+   */
+  private ScanQuery makeScanOfVirtualColumns(
+      final DataSource scanDataSource,
+      final Filtration filtration,
+      final VirtualColumns virtualColumns
+  )
+  {
+    final RowSignature scanSignature = virtualColumns.wrappedSignature(sourceRowSignature, sourceRowSignature);
+    final List<ColumnType> scanColumnTypes = new ArrayList<>(scanSignature.size());
+    for (int i = 0; i < scanSignature.size(); i++) {
+      scanColumnTypes.add(scanSignature.getColumnType(i).orElse(ColumnType.STRING));
+    }
+
+    return new ScanQuery(
+        scanDataSource,
+        filtration.getQuerySegmentSpec(),
+        virtualColumns,
+        ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST,
+        0,
+        0,
+        0,
+        null,
+        Collections.emptyList(),
+        filtration.getDimFilter(),
+        scanSignature.getColumnNames(),
+        plannerContext.queryContext().asMap(),
+        scanColumnTypes
     );
   }
 

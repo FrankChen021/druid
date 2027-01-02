@@ -58,6 +58,15 @@ public class VirtualizedColumnSelectorFactoryTest extends InitializedNullHandlin
     Assertions.assertNull(selectorFactory.getColumnCapabilities("nonexistent"));
   }
 
+  /**
+   * Native queries can have a dimension without a name.
+   */
+  @Test
+  public void test_getColumnCapabilities_nullColumn()
+  {
+    Assertions.assertNull(selectorFactory.getColumnCapabilities(null));
+  }
+
   @Test
   public void test_makeColumnValueSelector()
   {

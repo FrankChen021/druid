@@ -33,11 +33,16 @@ import org.apache.druid.frame.read.FrameReader;
 import org.apache.druid.frame.testutil.FrameTestUtil;
 import org.apache.druid.java.util.common.StringUtils;
 import org.apache.druid.java.util.common.guava.Sequences;
+import org.apache.druid.math.expr.ExprMacroTable;
 import org.apache.druid.segment.ColumnSelectorFactory;
+import org.apache.druid.segment.CursorBuildSpec;
+import org.apache.druid.segment.CursorHolder;
 import org.apache.druid.segment.RowAdapters;
 import org.apache.druid.segment.RowBasedColumnSelectorFactory;
+import org.apache.druid.segment.VirtualColumns;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.RowSignature;
+import org.apache.druid.segment.virtual.ExpressionVirtualColumn;
 import org.apache.druid.testing.InitializedNullHandlingTest;
 import org.easymock.EasyMock;
 import org.junit.jupiter.api.Assertions;
@@ -130,5 +135,56 @@ public class RowBasedFrameWriterTest extends InitializedNullHandlingTest
     );
     Assertions.assertEquals(expectedException, actualException);
     Assertions.assertEquals(realException, actualException.getCause());
+  }
+
+  @Test
+  public void test_addSelection_virtualColumnHidesColumnOfFrame()
+  {
+    final RowSignature signature = RowSignature.builder().add("n", ColumnType.LONG).build();
+    final FrameWriterFactory frameWriterFactory = FrameWriters.makeFrameWriterFactory(
+        FrameType.latestRowBased(),
+        new ArenaMemoryAllocatorFactory(1_000_000),
+        signature,
+        ImmutableList.of(),
+        false
+    );
+
+    final Row row = new MapBasedRow(0L, ImmutableMap.of("n", 3L));
+    final ColumnSelectorFactory columnSelectorFactory = RowBasedColumnSelectorFactory.create(
+        RowAdapters.standardRow(),
+        () -> row,
+        signature,
+        false
+    );
+
+    final Frame frame;
+    try (final FrameWriter frameWriter = frameWriterFactory.newFrameWriter(columnSelectorFactory)) {
+      Assertions.assertTrue(frameWriter.addSelection());
+      frame = Frame.wrap(frameWriter.toByteArray());
+    }
+
+    final CursorBuildSpec cursorBuildSpec =
+        CursorBuildSpec.builder()
+                       .setVirtualColumns(
+                           VirtualColumns.create(
+                               new ExpressionVirtualColumn("n", "5", ColumnType.LONG, ExprMacroTable.nil())
+                           )
+                       )
+                       .build();
+
+    // The columns of both frames have the same names and types, but the rows must not be copied as they are.
+    final Frame frameWithVirtualColumn;
+    try (final CursorHolder cursorHolder =
+             FrameReader.create(signature).makeCursorFactory(frame).makeCursorHolder(cursorBuildSpec);
+         final FrameWriter frameWriter =
+             frameWriterFactory.newFrameWriter(cursorHolder.asCursor().getColumnSelectorFactory())) {
+      Assertions.assertTrue(frameWriter.addSelection());
+      frameWithVirtualColumn = Frame.wrap(frameWriter.toByteArray());
+    }
+
+    FrameTestUtil.assertRowsEqual(
+        Sequences.simple(Collections.singletonList(ImmutableList.of(5L))),
+        FrameTestUtil.readRowsFromCursorFactory(FrameReader.create(signature).makeCursorFactory(frameWithVirtualColumn))
+    );
   }
 }
