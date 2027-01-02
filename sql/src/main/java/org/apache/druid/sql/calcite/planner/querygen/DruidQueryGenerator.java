@@ -32,6 +32,7 @@ import org.apache.commons.lang3.builder.ToStringStyle;
 import org.apache.druid.error.DruidException;
 import org.apache.druid.query.DataSource;
 import org.apache.druid.query.FilteredDataSource;
+import org.apache.druid.query.JoinAlgorithm;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.UnionDataSource;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
@@ -235,19 +236,32 @@ public class DruidQueryGenerator
   private static class VertexTweaks
   {
     public final JoinPosition joinType;
+    /**
+     * Whether the algorithm of the join needs subqueries as inputs, see {@link JoinAlgorithm#requiresSubquery()}.
+     */
+    private final boolean joinRequiresSubquery;
 
-    public VertexTweaks(JoinPosition joinType)
+    public VertexTweaks(JoinPosition joinType, boolean joinRequiresSubquery)
     {
       this.joinType = joinType;
+      this.joinRequiresSubquery = joinRequiresSubquery;
     }
 
     static VertexTweaks analyze(DruidNodeStack stack)
     {
-      return new VertexTweaks(JoinPosition.analyze(stack));
+      final JoinPosition joinType = JoinPosition.analyze(stack);
+      return new VertexTweaks(
+          joinType,
+          joinType != JoinPosition.NONE
+          && ((DruidJoin) stack.parentNode()).getJoinAlgorithm(stack.getPlannerContext()).requiresSubquery()
+      );
     }
 
     boolean forceSubQuery(SourceDesc sourceDesc)
     {
+      if (joinRequiresSubquery) {
+        return true;
+      }
       if (sourceDesc.dataSource.isGlobal()) {
         return false;
       }

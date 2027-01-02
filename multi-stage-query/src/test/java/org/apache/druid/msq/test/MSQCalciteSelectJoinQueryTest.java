@@ -22,6 +22,7 @@ package org.apache.druid.msq.test;
 import org.apache.druid.msq.sql.MSQTaskSqlEngine;
 import org.apache.druid.query.JoinAlgorithm;
 import org.apache.druid.query.QueryContext;
+import org.apache.druid.query.QueryContexts.PlannerStrategy;
 import org.apache.druid.query.context.QueryContextParameters;
 import org.apache.druid.sql.calcite.BaseCalciteQueryTest;
 import org.apache.druid.sql.calcite.CalciteJoinQueryTest;
@@ -87,10 +88,47 @@ public class MSQCalciteSelectJoinQueryTest
     }
   }
 
+  /**
+   * Run all tests with {@link JoinAlgorithm#BROADCAST} and the decoupled planner.
+   */
+  public static class DecoupledBroadcastTest extends BroadcastTest
+  {
+    @Override
+    protected QueryTestBuilder testBuilder()
+    {
+      // The decoupled planner creates different native queries for some tests.
+      return super.testBuilder()
+                  .verifyNativeQueries(xs -> false);
+    }
+
+    @Override
+    protected PlannerStrategy plannerStrategy()
+    {
+      return PlannerStrategy.DECOUPLED;
+    }
+  }
+
+  /**
+   * Run all tests with {@link JoinAlgorithm#SORT_MERGE} and the decoupled planner.
+   */
+  public static class DecoupledSortMergeTest extends SortMergeTest
+  {
+    @Override
+    protected PlannerStrategy plannerStrategy()
+    {
+      return PlannerStrategy.DECOUPLED;
+    }
+  }
+
   @SqlTestFrameworkConfig.ComponentSupplier(StandardMSQComponentSupplier.class)
   public abstract static class Base extends CalciteJoinQueryTest
   {
     protected abstract JoinAlgorithm joinAlgorithm();
+
+    protected PlannerStrategy plannerStrategy()
+    {
+      return PlannerStrategy.COUPLED;
+    }
 
     @Override
     protected QueryTestBuilder testBuilder()
@@ -98,6 +136,7 @@ public class MSQCalciteSelectJoinQueryTest
       Map<String, Object> defaultCtx = QueryContext.builder()
           .putAll(BaseCalciteQueryTest.QUERY_CONTEXT_DEFAULT)
           .put(QueryContextParameters.SQL_JOIN_ALGORITHM, joinAlgorithm())
+          .put(QueryContextParameters.PLANNER_STRATEGY, plannerStrategy())
           .toMap();
       return new QueryTestBuilder(new CalciteTestConfig(defaultCtx, true))
           .addCustomRunner(
