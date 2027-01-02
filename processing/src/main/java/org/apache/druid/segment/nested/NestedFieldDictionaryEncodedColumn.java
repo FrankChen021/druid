@@ -877,6 +877,13 @@ public class NestedFieldDictionaryEncodedColumn<TStringDictionary extends Indexe
           private final long[] valueVector = new long[offset.getMaxVectorSize()];
           @Nullable
           private boolean[] nullVector = null;
+
+          /**
+           * Array that is reused for {@link #nullVector} whenever a vector has nulls. Null until the first such vector.
+           */
+          @Nullable
+          private boolean[] nullVectorBuffer = null;
+
           private int id = ReadableVectorInspector.NULL_ID;
 
           private PeekableIntIterator nullIterator = nullBitmap.peekableIterator();
@@ -921,7 +928,10 @@ public class NestedFieldDictionaryEncodedColumn<TStringDictionary extends Indexe
               longsColumn.get(valueVector, offsets, offset.getCurrentVectorSize());
             }
 
-            nullVector = VectorSelectorUtils.populateNullVector(nullVector, offset, nullIterator);
+            nullVector = VectorSelectorUtils.populateNullVector(nullVectorBuffer, offset, nullIterator);
+            if (nullVector != null) {
+              nullVectorBuffer = nullVector;
+            }
 
             id = offset.getId();
           }
@@ -932,6 +942,13 @@ public class NestedFieldDictionaryEncodedColumn<TStringDictionary extends Indexe
           private final double[] valueVector = new double[offset.getMaxVectorSize()];
           @Nullable
           private boolean[] nullVector = null;
+
+          /**
+           * Array that is reused for {@link #nullVector} whenever a vector has nulls. Null until the first such vector.
+           */
+          @Nullable
+          private boolean[] nullVectorBuffer = null;
+
           private int id = ReadableVectorInspector.NULL_ID;
 
           private PeekableIntIterator nullIterator = nullBitmap.peekableIterator();
@@ -976,7 +993,10 @@ public class NestedFieldDictionaryEncodedColumn<TStringDictionary extends Indexe
               doublesColumn.get(valueVector, offsets, offset.getCurrentVectorSize());
             }
 
-            nullVector = VectorSelectorUtils.populateNullVector(nullVector, offset, nullIterator);
+            nullVector = VectorSelectorUtils.populateNullVector(nullVectorBuffer, offset, nullIterator);
+            if (nullVector != null) {
+              nullVectorBuffer = nullVector;
+            }
 
             id = offset.getId();
           }
@@ -991,6 +1011,13 @@ public class NestedFieldDictionaryEncodedColumn<TStringDictionary extends Indexe
         private final int[] idVector = new int[offset.getMaxVectorSize()];
         @Nullable
         private boolean[] nullVector = null;
+
+        /**
+         * Array that is reused for {@link #nullVector} whenever a vector has nulls. Null until the first such vector.
+         */
+        @Nullable
+        private boolean[] nullVectorBuffer = null;
+
         private int id = ReadableVectorInspector.NULL_ID;
 
         private PeekableIntIterator nullIterator = nullBitmap.peekableIterator();
@@ -1046,7 +1073,10 @@ public class NestedFieldDictionaryEncodedColumn<TStringDictionary extends Indexe
             }
           }
 
-          nullVector = VectorSelectorUtils.populateNullVector(nullVector, offset, nullIterator);
+          nullVector = VectorSelectorUtils.populateNullVector(nullVectorBuffer, offset, nullIterator);
+          if (nullVector != null) {
+            nullVectorBuffer = nullVector;
+          }
 
           id = offset.getId();
         }

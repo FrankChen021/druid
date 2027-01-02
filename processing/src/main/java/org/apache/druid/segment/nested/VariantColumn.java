@@ -795,6 +795,13 @@ public class VariantColumn<TStringDictionary extends Indexed<ByteBuffer>>
         private final int[] idVector = new int[offset.getMaxVectorSize()];
         @Nullable
         private boolean[] nullVector = null;
+
+        /**
+         * Array that is reused for {@link #nullVector} whenever a vector has nulls. Null until the first such vector.
+         */
+        @Nullable
+        private boolean[] nullVectorBuffer = null;
+
         private int id = ReadableVectorInspector.NULL_ID;
 
         private PeekableIntIterator nullIterator = nullValueBitmap.peekableIterator();
@@ -848,7 +855,10 @@ public class VariantColumn<TStringDictionary extends Indexed<ByteBuffer>>
             }
           }
 
-          nullVector = VectorSelectorUtils.populateNullVector(nullVector, offset, nullIterator);
+          nullVector = VectorSelectorUtils.populateNullVector(nullVectorBuffer, offset, nullIterator);
+          if (nullVector != null) {
+            nullVectorBuffer = nullVector;
+          }
 
           id = offset.getId();
         }
