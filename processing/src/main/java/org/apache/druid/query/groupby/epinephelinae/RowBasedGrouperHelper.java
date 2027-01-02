@@ -693,6 +693,9 @@ public class RowBasedGrouperHelper
     return keyDimensionNames;
   }
 
+  /**
+   * Values of the grouping dimensions of a row. Some of them can be arrays, which are compared by their elements.
+   */
   public static class RowBasedKey
   {
     private final Object[] key;
@@ -720,19 +723,19 @@ public class RowBasedGrouperHelper
 
       RowBasedKey that = (RowBasedKey) o;
 
-      return Arrays.equals(key, that.key);
+      return Arrays.deepEquals(key, that.key);
     }
 
     @Override
     public int hashCode()
     {
-      return Arrays.hashCode(key);
+      return Arrays.deepHashCode(key);
     }
 
     @Override
     public String toString()
     {
-      return Arrays.toString(key);
+      return Arrays.deepToString(key);
     }
   }
 
