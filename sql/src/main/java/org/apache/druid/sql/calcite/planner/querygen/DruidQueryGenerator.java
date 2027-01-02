@@ -20,6 +20,7 @@
 package org.apache.druid.sql.calcite.planner.querygen;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.core.Aggregate;
 import org.apache.calcite.rel.core.Filter;
@@ -27,13 +28,27 @@ import org.apache.calcite.rel.core.Project;
 import org.apache.calcite.rel.core.Sort;
 import org.apache.calcite.rel.core.Window;
 import org.apache.calcite.rex.RexBuilder;
+import org.apache.calcite.rex.RexCall;
+import org.apache.calcite.rex.RexInputRef;
+import org.apache.calcite.rex.RexNode;
+import org.apache.calcite.rex.RexShuttle;
+import org.apache.calcite.rex.RexUtil;
+import org.apache.calcite.sql.SqlKind;
+import org.apache.calcite.sql.type.SqlTypeUtil;
 import org.apache.commons.lang3.builder.ToStringBuilder;
 import org.apache.commons.lang3.builder.ToStringStyle;
 import org.apache.druid.error.DruidException;
+import org.apache.druid.math.expr.Expr;
+import org.apache.druid.math.expr.ExprType;
 import org.apache.druid.query.DataSource;
 import org.apache.druid.query.FilteredDataSource;
 import org.apache.druid.query.QueryDataSource;
 import org.apache.druid.query.UnionDataSource;
+import org.apache.druid.query.operator.WindowOperatorQuery;
+import org.apache.druid.segment.column.RowSignature;
+import org.apache.druid.segment.column.Types;
+import org.apache.druid.sql.calcite.expression.DruidExpression;
+import org.apache.druid.sql.calcite.expression.Expressions;
 import org.apache.druid.sql.calcite.planner.PlannerContext;
 import org.apache.druid.sql.calcite.planner.querygen.DruidQueryGenerator.PDQVertexFactory.PDQVertex;
 import org.apache.druid.sql.calcite.planner.querygen.SourceDescProducer.SourceDesc;
@@ -44,6 +59,7 @@ import org.apache.druid.sql.calcite.rel.PartialDruidQuery.Stage;
 import org.apache.druid.sql.calcite.rel.logical.DruidAggregate;
 import org.apache.druid.sql.calcite.rel.logical.DruidJoin;
 import org.apache.druid.sql.calcite.rel.logical.DruidLogicalNode;
+import org.apache.druid.sql.calcite.rel.logical.DruidProject;
 import org.apache.druid.sql.calcite.rel.logical.DruidSort;
 import org.apache.druid.sql.calcite.rel.logical.DruidUnion;
 
@@ -411,8 +427,7 @@ public class DruidQueryGenerator
       {
         Optional<PartialDruidQuery> newPartialQuery = extendPartialDruidQuery(stack);
         if (!newPartialQuery.isPresent()) {
-          return Optional.empty();
-
+          return splitProjectAboveSort(stack);
         }
         return Optional.of(createVertex(stack, newPartialQuery.get(), inputs));
       }
@@ -480,6 +495,119 @@ public class DruidQueryGenerator
           }
         }
         return partialDruidQuery.canAccept(stage) && clazz.isInstance(currentNode);
+      }
+
+      /**
+       * Splits a projection above a sort into a part of this query and a part of the next query, if the next query can't compute all of it.
+       * <p>
+       * If the scan can't sort the rows, then the operators for window functions sort them, and they can't return multi-value columns.
+       * So functions that read such a column as a list, like {@code MV_LENGTH(dim)}, must run before the sort.
+       * <p>
+       * All other expressions stay in the next query, because they can return something else before the sort.
+       * For example, a filter {@code dim = 'a'} matches if one of the values does, but a column {@code dim = 'a'} is {@code NULL} for several values.
+       */
+      private Optional<Vertex> splitProjectAboveSort(final DruidNodeStack stack)
+      {
+        if (partialDruidQuery.stage() != Stage.SORT || !(stack.getNode() instanceof DruidProject project)) {
+          return Optional.empty();
+        }
+        final DruidQuery query = buildQuery(false);
+        if (!(query.getQuery() instanceof WindowOperatorQuery)) {
+          return Optional.empty();
+        }
+
+        final List<RexNode> beforeSort = new ArrayList<>();
+        final List<RexNode> afterSort = new ArrayList<>();
+        for (final RexNode expression : project.getProjects()) {
+          afterSort.add(splitExpression(expression, beforeSort, query.getOutputRowSignature()));
+        }
+        if (beforeSort.stream().allMatch(RexInputRef.class::isInstance)) {
+          return Optional.empty();
+        }
+
+        final DruidProject sortProject = new DruidProject(
+            project.getCluster(),
+            project.getCluster().traitSetOf(project.getConvention()),
+            project.getInput(),
+            beforeSort,
+            RexUtil.createStructType(rexBuilder.getTypeFactory(), beforeSort, null, null)
+        );
+        final DruidProject nextProject = new DruidProject(
+            project.getCluster(),
+            project.getTraitSet(),
+            sortProject,
+            afterSort,
+            project.getRowType()
+        );
+        final PartialDruidQuery sortQuery = partialDruidQuery.withSortProject(sortProject);
+        final PartialDruidQuery nextQuery =
+            PartialDruidQuery.createOuterQuery(sortQuery, plannerContext).withSelectProject(nextProject);
+        return Optional.of(createVertex(stack, nextQuery, ImmutableList.of(createVertex(stack, sortQuery, inputs))));
+      }
+
+      /**
+       * Adds the functions on lists and the other columns of an expression to {@code beforeSort}, and returns what is left for the next query.
+       */
+      private RexNode splitExpression(
+          final RexNode expression,
+          final List<RexNode> beforeSort,
+          final RowSignature signature
+      )
+      {
+        return expression.accept(new RexShuttle()
+        {
+          @Override
+          public RexNode visitCall(final RexCall call)
+          {
+            // For NULL, the filter MV_CONTAINS(dim, 'a') is unknown, but the function returns false.
+            // Neither matches the row, so complete filters and the parts of AND and OR can be computed before the sort.
+            // Parts of other filters can't, because NOT MV_CONTAINS(dim, 'a') would match the row.
+            if (call == expression && call.isA(ImmutableSet.of(SqlKind.AND, SqlKind.OR, SqlKind.IS_TRUE))) {
+              return call.clone(
+                  call.getType(),
+                  call.getOperands().stream().map(operand -> splitExpression(operand, beforeSort, signature)).toList()
+              );
+            }
+            final boolean isPartOfFilter = call != expression
+                                           && SqlTypeUtil.inBooleanFamily(call.getType())
+                                           && SqlTypeUtil.inBooleanFamily(expression.getType());
+            return !isPartOfFilter && isListFunction(call, signature) ? computeBeforeSort(call) : super.visitCall(call);
+          }
+
+          @Override
+          public RexNode visitInputRef(final RexInputRef column)
+          {
+            return computeBeforeSort(column);
+          }
+
+          private RexNode computeBeforeSort(final RexNode node)
+          {
+            if (!beforeSort.contains(node)) {
+              beforeSort.add(node);
+            }
+            return new RexInputRef(beforeSort.indexOf(node), node.getType());
+          }
+        });
+      }
+
+      /**
+       * Whether a call is a function that reads a string column as a list, and returns a single value or an array.
+       * <p>
+       * Functions that return a list as a multi-value string, like {@code MV_APPEND(dim, 'a')}, don't count:
+       * the operators can't return that either.
+       */
+      private boolean isListFunction(final RexCall call, final RowSignature signature)
+      {
+        if (!call.getOperands().stream().allMatch(arg -> arg instanceof RexInputRef || RexUtil.isConstant(arg))) {
+          return false;
+        }
+        final DruidExpression function = Expressions.toDruidExpression(plannerContext, signature, call);
+        if (function == null) {
+          return false;
+        }
+        final Expr.BindingAnalysis inputs = plannerContext.parseExpression(function.getExpression()).analyzeInputs();
+        return (function.isArray() || !inputs.isOutputArray())
+               && inputs.getArrayBindings().stream().anyMatch(column -> Types.is(signature.getType(column), ExprType.STRING));
       }
 
       @Override
