@@ -53,7 +53,10 @@ public abstract class BottomUpTransform implements Function<Filtration, Filtrati
     }
   }
 
-  private DimFilter apply0(final DimFilter filter)
+  /**
+   * Transforms the children of a filter, and then, with {@link #process}, the filter itself.
+   */
+  protected DimFilter apply0(final DimFilter filter)
   {
     if (filter instanceof AndDimFilter) {
       final List<DimFilter> oldFilters = ((AndDimFilter) filter).getFields();

@@ -31,6 +31,8 @@ import org.apache.druid.query.filter.AndDimFilter;
 import org.apache.druid.query.filter.BoundDimFilter;
 import org.apache.druid.query.filter.DimFilter;
 import org.apache.druid.query.filter.FalseDimFilter;
+import org.apache.druid.query.filter.IsFalseDimFilter;
+import org.apache.druid.query.filter.IsTrueDimFilter;
 import org.apache.druid.query.filter.NotDimFilter;
 import org.apache.druid.query.filter.OrDimFilter;
 import org.apache.druid.query.filter.RangeFilter;
@@ -45,15 +47,36 @@ import java.util.Set;
 
 public class CombineAndSimplifyBounds extends BottomUpTransform
 {
-  private static final CombineAndSimplifyBounds INSTANCE = new CombineAndSimplifyBounds();
+  private static final CombineAndSimplifyBounds INSTANCE = new CombineAndSimplifyBounds(false);
+  private static final CombineAndSimplifyBounds INSIDE_NEGATION = new CombineAndSimplifyBounds(true);
 
-  private CombineAndSimplifyBounds()
+  private final boolean insideNegation;
+
+  private CombineAndSimplifyBounds(final boolean insideNegation)
   {
+    this.insideNegation = insideNegation;
   }
 
   public static CombineAndSimplifyBounds instance()
   {
     return INSTANCE;
+  }
+
+  /**
+   * Ranges without a common value are never true, so they become FALSE, although they are NULL for NULL.
+   * NOT and IS FALSE would return other rows then, so inside of them, these ranges stay as they are.
+   * IS TRUE returns the same rows for both.
+   */
+  @Override
+  protected DimFilter apply0(final DimFilter filter)
+  {
+    if (!insideNegation && (filter instanceof NotDimFilter || filter instanceof IsFalseDimFilter)) {
+      return INSIDE_NEGATION.apply0(filter);
+    } else if (insideNegation && filter instanceof IsTrueDimFilter) {
+      return INSTANCE.apply0(filter);
+    } else {
+      return super.apply0(filter);
+    }
   }
 
   @Override
@@ -71,6 +94,9 @@ public class CombineAndSimplifyBounds extends BottomUpTransform
     } else if (filter instanceof NotDimFilter) {
       final DimFilter field = ((NotDimFilter) filter).getField();
       return negate(field);
+    } else if (filter instanceof IsTrueDimFilter) {
+      final DimFilter field = ((IsTrueDimFilter) filter).getField();
+      return Filtration.matchNothing().equals(field) ? field : filter;
     } else {
       return filter;
     }
@@ -102,12 +128,12 @@ public class CombineAndSimplifyBounds extends BottomUpTransform
     return children;
   }
 
-  private static DimFilter doSimplifyAnd(final List<DimFilter> children)
+  private DimFilter doSimplifyAnd(final List<DimFilter> children)
   {
     return doSimplify(children, false);
   }
 
-  private static DimFilter doSimplifyOr(final List<DimFilter> children)
+  private DimFilter doSimplifyOr(final List<DimFilter> children)
   {
     return doSimplify(children, true);
   }
@@ -120,7 +146,7 @@ public class CombineAndSimplifyBounds extends BottomUpTransform
    *
    * @return simplified filters
    */
-  private static DimFilter doSimplify(final List<DimFilter> children, boolean disjunction)
+  private DimFilter doSimplify(final List<DimFilter> children, boolean disjunction)
   {
     // Copy the list of child filters. We'll modify the copy and eventually return it.
     // Filters we want to add and remove from "children".
@@ -254,6 +280,12 @@ public class CombineAndSimplifyBounds extends BottomUpTransform
           ? RangeSets.unionRanges(Ranges.toRanges(Lists.transform(filterList, Pair::left)))
           : RangeSets.intersectRanges(Ranges.toRanges(Lists.transform(filterList, Pair::left)));
 
+      if (rangeSet.encloses(Range.all()) || (insideNegation && rangeSet.isEmpty())) {
+        // Together, the filters match all values or none, but this isn't equivalent to TRUE or FALSE,
+        // because for NULL, they are NULL. Keep them as they are.
+        continue;
+      }
+
       if (rangeSet.asRanges().size() < filterList.size()) {
         // We found a simplification. Remove the old filters and add new ones.
         for (final ObjectIntPair<RangeFilter> rangeAndChildIndex : filterList) {
@@ -266,12 +298,7 @@ public class CombineAndSimplifyBounds extends BottomUpTransform
         }
 
         for (final Range<RangeValue> range : rangeSet.asRanges()) {
-          if (!range.hasLowerBound() && !range.hasUpperBound()) {
-            // range matches all, equivalent to TRUE
-            childrenToAdd.add(Filtration.matchEverything());
-          } else {
-            childrenToAdd.add(Ranges.toFilter(rangeRefKey, range));
-          }
+          childrenToAdd.add(Ranges.toFilter(rangeRefKey, range));
         }
       } else if (disjunction && Range.all().equals(rangeSet.span())) {
         // ranges in disjunction - spanning ALL

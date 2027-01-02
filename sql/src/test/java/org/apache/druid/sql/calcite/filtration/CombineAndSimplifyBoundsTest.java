@@ -22,9 +22,11 @@ package org.apache.druid.sql.calcite.filtration;
 import com.google.common.collect.ImmutableList;
 import org.apache.druid.query.filter.BoundDimFilter;
 import org.apache.druid.query.filter.DimFilter;
+import org.apache.druid.query.filter.IsFalseDimFilter;
 import org.apache.druid.query.filter.RangeFilter;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.sql.calcite.BaseCalciteQueryTest;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -151,6 +153,36 @@ public class CombineAndSimplifyBoundsTest extends BaseCalciteQueryTest
     );
 
     check(inputFilter, expected);
+  }
+
+  @Test
+  public void testRangesThatMatchAllValuesStay()
+  {
+    // They don't match NULL, so this isn't always true.
+    final DimFilter filter = or(
+        range("l1", ColumnType.DOUBLE, null, 3.5, false, true),
+        range("l1", ColumnType.LONG, 2L, null, false, false)
+    );
+
+    check(filter, filter);
+  }
+
+  @Test
+  public void testRangesThatMatchNoValue()
+  {
+    final DimFilter filter = and(
+        range("l1", ColumnType.DOUBLE, null, 1.5, false, true),
+        range("l1", ColumnType.LONG, 2L, null, true, false)
+    );
+
+    check(filter, Filtration.matchNothing());
+    check(istrue(filter), Filtration.matchNothing());
+    check(not(istrue(filter)), Filtration.matchEverything());
+
+    // For NULL, they are NULL and not false. Here, this makes a difference.
+    check(not(filter), not(filter));
+    check(IsFalseDimFilter.of(filter), IsFalseDimFilter.of(filter));
+    check(not(IsFalseDimFilter.of(filter)), not(IsFalseDimFilter.of(filter)));
   }
 
   private void check(DimFilter inputFilter, DimFilter expected)
