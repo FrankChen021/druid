@@ -223,6 +223,47 @@ public class CalciteDartTest extends BaseCalciteQueryTest
   }
 
   @Test
+  public void testJoinConditionOnMultiValueColumnOfRightTable()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT a.dim1, b.m1
+                FROM foo a
+                LEFT JOIN foo b ON a.dim1 = b.dim1 AND b.dim3 = 'b'
+                ORDER BY a.dim1"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", 1.0f},
+                new Object[]{"1", null},
+                new Object[]{"10.1", 2.0f},
+                new Object[]{"2", null},
+                new Object[]{"abc", null},
+                new Object[]{"def", null}
+            )
+        )
+        .run();
+
+    testBuilder()
+        .sql(
+            """
+                SELECT a.m1, b.m1
+                FROM foo a
+                JOIN foo b ON a.dim2 = b.dim3
+                ORDER BY a.m1"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{1.0f, 1.0f},
+                new Object[]{3.0f, 4.0f},
+                new Object[]{4.0f, 1.0f}
+            )
+        )
+        .run();
+  }
+
+  @Test
   public void testSelectStar()
   {
     testBuilder()

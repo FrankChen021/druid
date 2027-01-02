@@ -20,6 +20,7 @@
 package org.apache.druid.segment.join;
 
 import org.apache.druid.java.util.common.io.Closer;
+import org.apache.druid.query.filter.Filter;
 import org.apache.druid.query.filter.InDimFilter;
 import org.apache.druid.segment.ColumnSelectorFactory;
 import org.apache.druid.segment.ReferenceCountedObjectProvider;
@@ -65,6 +66,20 @@ public interface Joinable extends ReferenceCountedObjectProvider<Closeable>
    */
   @Nullable
   ColumnCapabilities getColumnCapabilities(String columnName);
+
+  /**
+   * Returns whether a filter matches a row that has several values in a key column, as in a multi-value column.
+   *
+   * The join condition matches such a row if one of the values is equal to the left-hand side.
+   * The filter may match another one, so it can't be replaced by the same filter on the left-hand side.
+   *
+   * @param columnName name of the key column
+   * @param filter     a filter that reads only this column
+   */
+  default boolean matchesRowWithMultipleValues(String columnName, Filter filter)
+  {
+    return false;
+  }
 
   /**
    * Creates a JoinMatcher that can be used to implement a join onto this Joinable.
