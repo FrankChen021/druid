@@ -21,15 +21,25 @@ package org.apache.druid.segment.nested;
 
 import com.google.common.base.Supplier;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.primitives.Ints;
 import org.apache.druid.collections.bitmap.ImmutableBitmap;
 import org.apache.druid.collections.bitmap.MutableBitmap;
+import org.apache.druid.data.input.InputRow;
+import org.apache.druid.data.input.MapBasedInputRow;
+import org.apache.druid.data.input.impl.DimensionsSpec;
+import org.apache.druid.guice.BuiltInTypesModule;
 import org.apache.druid.java.util.common.guava.Comparators;
 import org.apache.druid.query.BitmapResultFactory;
 import org.apache.druid.query.DefaultBitmapResultFactory;
 import org.apache.druid.query.filter.DruidObjectPredicate;
 import org.apache.druid.query.filter.DruidPredicateFactory;
 import org.apache.druid.query.filter.InDimFilter;
+import org.apache.druid.segment.AutoTypeColumnSchema;
+import org.apache.druid.segment.CloserExtension;
+import org.apache.druid.segment.IndexBuilder;
+import org.apache.druid.segment.QueryableIndex;
 import org.apache.druid.segment.column.ColumnConfig;
+import org.apache.druid.segment.column.ColumnIndexSupplier;
 import org.apache.druid.segment.column.ColumnType;
 import org.apache.druid.segment.column.TypeStrategies;
 import org.apache.druid.segment.data.BitmapSerdeFactory;
@@ -41,7 +51,9 @@ import org.apache.druid.segment.data.GenericIndexed;
 import org.apache.druid.segment.data.GenericIndexedWriter;
 import org.apache.druid.segment.data.Indexed;
 import org.apache.druid.segment.data.RoaringBitmapSerdeFactory;
+import org.apache.druid.segment.incremental.IncrementalIndexSchema;
 import org.apache.druid.segment.index.BitmapColumnIndex;
+import org.apache.druid.segment.index.semantic.ArrayElementIndexes;
 import org.apache.druid.segment.index.semantic.DictionaryEncodedStringValueIndex;
 import org.apache.druid.segment.index.semantic.DictionaryEncodedValueIndex;
 import org.apache.druid.segment.index.semantic.DruidPredicateIndexes;
@@ -51,18 +63,33 @@ import org.apache.druid.segment.index.semantic.NumericRangeIndexes;
 import org.apache.druid.segment.index.semantic.RegexMatchIndexes;
 import org.apache.druid.segment.index.semantic.SpatialIndex;
 import org.apache.druid.segment.index.semantic.StringValueSetIndexes;
+import org.apache.druid.segment.index.semantic.ValueIndexes;
 import org.apache.druid.segment.serde.Serializer;
 import org.apache.druid.segment.writeout.OnHeapMemorySegmentWriteOutMedium;
 import org.apache.druid.testing.InitializedNullHandlingTest;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.roaringbitmap.IntIterator;
 
+import javax.annotation.Nullable;
+import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.channels.WritableByteChannel;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.SortedSet;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
 
@@ -77,6 +104,16 @@ public class NestedFieldColumnIndexSupplierTest extends InitializedNullHandlingT
   Supplier<FixedIndexed<Double>> globalDoubles;
   Supplier<FrontCodedIntArrayIndexed> globalArrays;
 
+  @RegisterExtension
+  public final CloserExtension closer = new CloserExtension();
+  @TempDir
+  File temporaryFolder;
+
+  @BeforeAll
+  static void setUpStatic()
+  {
+    BuiltInTypesModule.registerHandlersAndSerde();
+  }
 
   @BeforeEach
   public void setup() throws IOException
@@ -1409,6 +1446,118 @@ public class NestedFieldColumnIndexSupplierTest extends InitializedNullHandlingT
     checkBitmap(bitmap);
   }
 
+  /**
+   * If a field has no nulls, the first bitmap belongs to its smallest number.
+   * Null in the value set must not match this number.
+   */
+  @Test
+  public void testValueSetIndexWithNullForNumbersWithoutNulls()
+  {
+    final StringValueSetIndexes longs = makeIndexSupplier(Map.of(), 4L, 5L, 6L).as(StringValueSetIndexes.class);
+    checkIndex(longs.forSortedValues(valueSet(null, "6")), List.of(2), List.of());
+    checkIndex(longs.forSortedValues(valueSet(null, "99")), List.of(), List.of());
+
+    final StringValueSetIndexes doubles = makeIndexSupplier(Map.of(), 4.5, 5.5, 6.5).as(StringValueSetIndexes.class);
+    checkIndex(doubles.forSortedValues(valueSet(null, "6.5")), List.of(2), List.of());
+    checkIndex(doubles.forSortedValues(valueSet(null, "99.5")), List.of(), List.of());
+  }
+
+  /**
+   * Other fields of the column with the tested field.
+   * All fields share the dictionaries, so the values of the others change the ids of the tested values.
+   */
+  public static List<Map<String, Object>> otherFields()
+  {
+    return List.of(
+        Map.of(),
+        Map.of("y", "a"),
+        Map.of("y", "a", "z", "b"),
+        Map.of("y", 5L)
+    );
+  }
+
+  /**
+   * Numbers that the field doesn't have must not match its nulls.
+   * There is one before, one after, and one between any two of the numbers that it has.
+   */
+  @ParameterizedTest
+  @MethodSource("otherFields")
+  public void testValueSetIndexWithMissingNumbers(Map<String, Object> otherFields)
+  {
+    final StringValueSetIndexes longs =
+        makeIndexSupplier(otherFields, 4L, 6L, 8L, null).as(StringValueSetIndexes.class);
+    checkIndex(longs.forSortedValues(valueSet("3", "5", "7", "9")), List.of(), List.of(3));
+    checkIndex(longs.forSortedValues(valueSet("3", "5", "6", "7", "9")), List.of(1), List.of(3));
+
+    final StringValueSetIndexes doubles =
+        makeIndexSupplier(otherFields, 4.5, 6.5, 8.5, null).as(StringValueSetIndexes.class);
+    checkIndex(doubles.forSortedValues(valueSet("3.5", "5.5", "7.5", "9.5")), List.of(), List.of(3));
+    checkIndex(doubles.forSortedValues(valueSet("3.5", "5.5", "6.5", "7.5", "9.5")), List.of(1), List.of(3));
+  }
+
+  /**
+   * The element type of the tested arrays, an element that they have, and a smaller one that they don't have.
+   */
+  public static List<Arguments> arrayElements()
+  {
+    return List.of(
+        Arguments.of(ColumnType.STRING, "b", "a"),
+        Arguments.of(ColumnType.LONG, 5L, 1L),
+        Arguments.of(ColumnType.DOUBLE, 5.5, 1.5)
+    );
+  }
+
+  /**
+   * Arrays that the field doesn't have must match neither its other arrays nor its nulls.
+   */
+  @ParameterizedTest
+  @MethodSource("arrayElements")
+  public void testArrayValueIndexWithMissingArrays(ColumnType type, Object element, Object missing)
+  {
+    final ColumnType arrayType = ColumnType.ofArray(type);
+
+    ValueIndexes indexes = makeIndexSupplier(
+        Map.of(),
+        new Object[]{element},
+        new Object[]{null},
+        null
+    ).as(ValueIndexes.class);
+    checkIndex(indexes.forValue(new Object[]{element}, arrayType), List.of(0), List.of(2));
+    checkIndex(indexes.forValue(new Object[]{null}, arrayType), List.of(1), List.of(2));
+    checkIndex(indexes.forValue(new Object[]{missing}, arrayType), List.of(), List.of(2));
+
+    indexes = makeIndexSupplier(
+        Map.of(),
+        new Object[]{element},
+        new Object[]{element, element, element},
+        null
+    ).as(ValueIndexes.class);
+    checkIndex(indexes.forValue(new Object[]{element, element}, arrayType), List.of(), List.of(2));
+    checkIndex(indexes.forValue(new Object[]{element, missing}, arrayType), List.of(), List.of(2));
+  }
+
+  /**
+   * Elements that the arrays of the field don't have must match neither other elements nor the nulls of the field.
+   * Such an element can also be null.
+   */
+  @ParameterizedTest
+  @MethodSource("arrayElements")
+  public void testArrayElementIndexWithMissingElements(ColumnType type, Object element, Object missing)
+  {
+    ArrayElementIndexes indexes = makeIndexSupplier(
+        Map.of(),
+        new Object[]{element, null},
+        new Object[]{element},
+        null
+    ).as(ArrayElementIndexes.class);
+    checkIndex(indexes.containsValue(element, type), List.of(0, 1), List.of(2));
+    checkIndex(indexes.containsValue(null, type), List.of(0), List.of(2));
+    checkIndex(indexes.containsValue(missing, type), List.of(), List.of(2));
+
+    indexes = makeIndexSupplier(Map.of(), new Object[]{element}, null).as(ArrayElementIndexes.class);
+    checkIndex(indexes.containsValue(null, type), List.of(), List.of(1));
+  }
+
   private NestedFieldColumnIndexSupplier<?> makeSingleTypeStringSupplier() throws IOException
   {
     return makeSingleTypeStringSupplier(ColumnConfig.SELECTION_SIZE);
@@ -2003,6 +2152,55 @@ public class NestedFieldColumnIndexSupplierTest extends InitializedNullHandlingT
         null,
         null
     );
+  }
+
+  /**
+   * Writes a column where each row has one of the values as field x and all of the other fields.
+   * Returns the indexes of field x.
+   */
+  private ColumnIndexSupplier makeIndexSupplier(Map<String, Object> otherFields, Object... values)
+  {
+    final List<InputRow> rows = new ArrayList<>();
+    for (final Object value : values) {
+      final Map<String, Object> json = new HashMap<>(otherFields);
+      json.put("x", value);
+      rows.add(new MapBasedInputRow(rows.size(), List.of("json"), Map.of("json", json)));
+    }
+    final QueryableIndex index = closer.closeLater(
+        IndexBuilder.create()
+                    .tmpDir(temporaryFolder)
+                    .schema(
+                        IncrementalIndexSchema
+                            .builder()
+                            .withDimensionsSpec(new DimensionsSpec(List.of(AutoTypeColumnSchema.of("json"))))
+                            .withRollup(false)
+                            .build()
+                    )
+                    .rows(rows)
+                    .buildMMappedIndex()
+    );
+    return index.getColumnHolder("json")
+                .getColumn()
+                .as(NestedColumnIndexSupplier.class)
+                .getColumnIndexSupplier(NestedPathFinder.parseJsonPath("$.x"));
+  }
+
+  private static SortedSet<String> valueSet(String... values)
+  {
+    return InDimFilter.ValuesSet.copyOf(Arrays.asList(values));
+  }
+
+  /**
+   * Checks which rows match, and which ones are unknown, because the field is null there.
+   * A NOT filter returns all other rows.
+   */
+  private void checkIndex(@Nullable BitmapColumnIndex index, List<Integer> matches, List<Integer> unknowns)
+  {
+    Assertions.assertNotNull(index);
+    checkBitmap(index.computeBitmapResult(bitmapResultFactory, false), Ints.toArray(matches));
+    final TreeSet<Integer> matchesAndUnknowns = new TreeSet<>(matches);
+    matchesAndUnknowns.addAll(unknowns);
+    checkBitmap(index.computeBitmapResult(bitmapResultFactory, true), Ints.toArray(matchesAndUnknowns));
   }
 
   private ImmutableBitmap fillBitmap(int... rows)

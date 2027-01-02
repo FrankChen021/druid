@@ -862,7 +862,7 @@ public class NestedFieldColumnIndexSupplier<TStringDictionary extends Indexed<By
             {
               if (doNullCheck && !nullChecked) {
                 nullChecked = true;
-                return getBitmap(0);
+                return getBitmap(localDictionary.indexOf(0));
               }
               if (next < 0) {
                 findNext();
@@ -878,8 +878,10 @@ public class NestedFieldColumnIndexSupplier<TStringDictionary extends Indexed<By
             private void findNext()
             {
               while (next < 0 && iterator.hasNext()) {
-                long nextValue = iterator.nextLong();
-                next = localDictionary.indexOf(longDictionary.indexOf(nextValue) + adjustLongId);
+                final int globalId = longDictionary.indexOf(iterator.nextLong());
+                if (globalId >= 0) {
+                  next = localDictionary.indexOf(globalId + adjustLongId);
+                }
               }
             }
           };
@@ -1159,7 +1161,7 @@ public class NestedFieldColumnIndexSupplier<TStringDictionary extends Indexed<By
             {
               if (doNullCheck && !nullChecked) {
                 nullChecked = true;
-                return getBitmap(0);
+                return getBitmap(localDictionary.indexOf(0));
               }
               if (next < 0) {
                 findNext();
@@ -1175,8 +1177,10 @@ public class NestedFieldColumnIndexSupplier<TStringDictionary extends Indexed<By
             private void findNext()
             {
               while (next < 0 && iterator.hasNext()) {
-                double nextValue = iterator.nextDouble();
-                next = localDictionary.indexOf(doubleDictionary.indexOf(nextValue) + adjustDoubleId);
+                final int globalId = doubleDictionary.indexOf(iterator.nextDouble());
+                if (globalId >= 0) {
+                  next = localDictionary.indexOf(globalId + adjustDoubleId);
+                }
               }
             }
           };
@@ -1595,15 +1599,18 @@ public class NestedFieldColumnIndexSupplier<TStringDictionary extends Indexed<By
       for (int i = 0; i < arrayToMatch.length; i++) {
         if (arrayToMatch[i] == null) {
           ids[i] = 0;
-        } else if (singleType.getElementType().is(ValueType.STRING)) {
-          ids[i] = elements.indexOf(StringUtils.toUtf8ByteBuffer((String) arrayToMatch[i]));
         } else {
-          ids[i] = elements.indexOf(arrayToMatch[i]) + elementOffset;
-        }
-        if (ids[i] < 0) {
-          if (value == null) {
+          final int globalId;
+          if (singleType.getElementType().is(ValueType.STRING)) {
+            globalId = elements.indexOf(StringUtils.toUtf8ByteBuffer((String) arrayToMatch[i]));
+          } else {
+            globalId = elements.indexOf(arrayToMatch[i]);
+          }
+          if (globalId < 0) {
+            // no array of this column has the element
             return new AllFalseBitmapColumnIndex(bitmapFactory, nullValueBitmap);
           }
+          ids[i] = globalId + elementOffset;
         }
       }
 
@@ -1621,7 +1628,8 @@ public class NestedFieldColumnIndexSupplier<TStringDictionary extends Indexed<By
         @Override
         public <T> T computeBitmapResult(BitmapResultFactory<T> bitmapResultFactory, boolean includeUnknown)
         {
-          final int localId = localDictionary.indexOf(globalArrayDictionary.indexOf(ids) + adjustArrayId);
+          final int globalId = globalArrayDictionary.indexOf(ids);
+          final int localId = globalId < 0 ? -1 : localDictionary.indexOf(globalId + adjustArrayId);
           if (includeUnknown) {
             if (localId < 0) {
               return bitmapResultFactory.wrapDimensionValue(nullValueBitmap);
@@ -1715,18 +1723,16 @@ public class NestedFieldColumnIndexSupplier<TStringDictionary extends Indexed<By
         private int getElementId()
         {
           if (castForComparison.value() == null) {
-            return 0;
+            return elementDictionary.indexOf(0);
           }
 
+          final int globalId;
           if (castForComparison.type().is(ExprType.STRING)) {
-            return elementDictionary.indexOf(
-                globalElements.indexOf(StringUtils.toUtf8ByteBuffer(castForComparison.asString()))
-            );
+            globalId = globalElements.indexOf(StringUtils.toUtf8ByteBuffer(castForComparison.asString()));
           } else {
-            return elementDictionary.indexOf(
-                globalElements.indexOf(castForComparison.value()) + elementOffset
-            );
+            globalId = globalElements.indexOf(castForComparison.value());
           }
+          return globalId < 0 ? -1 : elementDictionary.indexOf(globalId + elementOffset);
         }
 
         private ImmutableBitmap getElementBitmap(int idx)
