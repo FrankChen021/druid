@@ -4599,7 +4599,85 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
     );
   }
 
-  @NotYetSupported(Modes.UNNEST_RESULT_MISMATCH)
+  @Test
+  public void testUnnestTwiceWithFirstColumnOnlyInFilter()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, u2
+                FROM foo
+                CROSS JOIN UNNEST(MV_TO_ARRAY(dim3)) AS a(u1)
+                CROSS JOIN UNNEST(ARRAY[dim1, dim2]) AS b(u2)
+                WHERE u1 = 'b'"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", ""},
+                new Object[]{"", "a"},
+                new Object[]{"10.1", "10.1"},
+                new Object[]{"10.1", null}
+            )
+        )
+        .run();
+  }
+
+  /**
+   * Because of the filter, the decoupled planner reads the left side of the join from a subquery.
+   * The join condition needs the column of the first UNNEST, which this subquery returns.
+   */
+  @Test
+  public void testUnnestTwiceWithFirstColumnInJoinCondition()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, l.v, u2
+                FROM foo
+                CROSS JOIN UNNEST(MV_TO_ARRAY(dim3)) AS a(u1)
+                LEFT JOIN lookup.lookyloo AS l ON u1 = l.k
+                CROSS JOIN UNNEST(ARRAY[dim1, dim2]) AS b(u2)
+                WHERE u1 = 'a' OR dim1 = '2'"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", "xa", ""},
+                new Object[]{"", "xa", "a"},
+                new Object[]{"2", null, "2"},
+                new Object[]{"2", null, ""}
+            )
+        )
+        .run();
+  }
+
+  @Test
+  public void testUnnestTwiceWithFirstColumnInSubqueryOnlyInFilter()
+  {
+    testBuilder()
+        .sql(
+            """
+                SELECT dim1, u2
+                FROM (
+                  SELECT
+                    dim1,
+                    u1
+                  FROM foo
+                  CROSS JOIN UNNEST(MV_TO_ARRAY(dim3)) AS a(u1)
+                  LIMIT 100
+                )
+                CROSS JOIN UNNEST(STRING_TO_ARRAY(dim1, '0')) AS b(u2)
+                WHERE u1 = 'b'"""
+        )
+        .expectedResults(
+            ImmutableList.of(
+                new Object[]{"", ""},
+                new Object[]{"10.1", "1"},
+                new Object[]{"10.1", ".1"}
+            )
+        )
+        .run();
+  }
+
   @DecoupledTestConfig(ignoreExpectedQueriesReason = IgnoreQueriesReason.UNNEST_EXTRA_SCANQUERY)
   @Test
   public void testUnnestThriceWithFiltersOnDimAndUnnestCol()
@@ -6915,13 +6993,13 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                           expressionVirtualColumn("j0.unnest", "array(\"m1\",\"m2\")", ColumnType.FLOAT_ARRAY),
                           null
                       ),
-                      expressionVirtualColumn(ds("j0.unnest"), "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("_j0.unnest", "\"dim3\"", ColumnType.STRING),
                       null
                   ))
                   .intervals(querySegmentSpec(Intervals.of("2000-01-02T00:00:00.000Z/2000-01-03T00:10:00.001Z")))
                   .resultFormat(ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST)
                   .context(QUERY_CONTEXT_UNNEST)
-                  .columns(ds("j0.unnest"))
+                  .columns("_j0.unnest")
                   .columnTypes(ColumnType.STRING)
                   .build()
         ),
@@ -6960,16 +7038,16 @@ public class CalciteArraysQueryTest extends BaseCalciteQueryTest
                               expressionVirtualColumn("j0.unnest", "array(\"m1\",\"m2\")", ColumnType.FLOAT_ARRAY),
                               null
                           ),
-                          expressionVirtualColumn(ds("j0.unnest"), "array(\"dim1\",\"dim2\")", ColumnType.STRING_ARRAY),
+                          expressionVirtualColumn("_j0.unnest", "array(\"dim1\",\"dim2\")", ColumnType.STRING_ARRAY),
                           null
                       ),
-                      expressionVirtualColumn(ds(ds("j0.unnest")), "\"dim3\"", ColumnType.STRING),
+                      expressionVirtualColumn("__j0.unnest", "\"dim3\"", ColumnType.STRING),
                       null
                   ))
                   .intervals(querySegmentSpec(Intervals.of("2000-01-02T00:00:00.000Z/2000-01-03T00:10:00.001Z")))
                   .resultFormat(ScanQuery.ResultFormat.RESULT_FORMAT_COMPACTED_LIST)
                   .context(QUERY_CONTEXT_UNNEST)
-                  .columns(ds(ds("j0.unnest")))
+                  .columns("__j0.unnest")
                   .columnTypes(ColumnType.STRING)
                   .build()
         ),

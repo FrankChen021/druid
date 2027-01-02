@@ -19,6 +19,7 @@
 
 package org.apache.druid.msq.test;
 
+import com.google.common.collect.ImmutableList;
 import org.apache.druid.msq.sql.MSQTaskSqlEngine;
 import org.apache.druid.query.JoinAlgorithm;
 import org.apache.druid.query.QueryContext;
@@ -27,6 +28,7 @@ import org.apache.druid.sql.calcite.BaseCalciteQueryTest;
 import org.apache.druid.sql.calcite.CalciteJoinQueryTest;
 import org.apache.druid.sql.calcite.QueryTestBuilder;
 import org.apache.druid.sql.calcite.SqlTestFrameworkConfig;
+import org.junit.jupiter.api.Test;
 
 import java.util.Map;
 
@@ -104,6 +106,33 @@ public class MSQCalciteSelectJoinQueryTest
               new ExtractResultsFactory(
                   () -> (MSQTestOverlordServiceClient) ((MSQTaskSqlEngine) queryFramework().engine()).overlordClient()))
           .skipVectorize(true);
+    }
+
+    @Test
+    public void testLeftJoinConditionOnMultiValueColumnOfRightTable()
+    {
+      testBuilder()
+          .sql(
+              """
+                  SELECT a.dim1, b.m1
+                  FROM foo a
+                  LEFT JOIN foo b ON a.dim1 = b.dim1 AND b.dim3 = 'b'"""
+          )
+          .expectedResults(
+              new UnorderedResultsVerifier(
+                  ImmutableList.of(
+                      new Object[]{"", 1.0f},
+                      new Object[]{"10.1", 2.0f},
+                      new Object[]{"2", null},
+                      new Object[]{"1", null},
+                      new Object[]{"def", null},
+                      new Object[]{"abc", null}
+                  ),
+                  ResultMatchMode.EQUALS,
+                  null
+              )
+          )
+          .run();
     }
   }
 }

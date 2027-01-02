@@ -23,9 +23,12 @@ import com.google.common.collect.ImmutableSet;
 import it.unimi.dsi.fastutil.ints.IntBidirectionalIterator;
 import it.unimi.dsi.fastutil.ints.IntSortedSet;
 import org.apache.druid.java.util.common.io.Closer;
+import org.apache.druid.query.filter.Filter;
 import org.apache.druid.query.filter.InDimFilter;
+import org.apache.druid.query.filter.ValueMatcher;
 import org.apache.druid.segment.ColumnSelectorFactory;
 import org.apache.druid.segment.DimensionHandlerUtils;
+import org.apache.druid.segment.SimpleAscendingOffset;
 import org.apache.druid.segment.column.ColumnCapabilities;
 import org.apache.druid.segment.join.JoinConditionAnalysis;
 import org.apache.druid.segment.join.JoinMatcher;
@@ -72,6 +75,38 @@ public class IndexedTableJoinable implements Joinable
   }
 
   @Override
+  public boolean matchesRowWithMultipleValues(String columnName, Filter filter)
+  {
+    final int columnPosition = table.rowSignature().indexOf(columnName);
+
+    if (columnPosition < 0
+        || !table.keyColumns().contains(columnName)
+        || !table.columnIndex(columnPosition).hasMultipleValuesPerRow()) {
+      return false;
+    }
+
+    final RowValues rowValues = rowValues(columnPosition);
+
+    try (final Closer closer = Closer.create()) {
+      final IndexedTable.Reader reader = closer.register(table.columnReader(columnPosition));
+      final SimpleAscendingOffset offset = new SimpleAscendingOffset(table.numRows());
+      final ValueMatcher matcher =
+          filter.makeMatcher(new IndexedTableColumnSelectorFactory(table, offset::getOffset, closer));
+
+      for (; offset.withinBounds(); offset.increment()) {
+        if (rowValues.countValues(reader.read(offset.getOffset())) > 1 && matcher.matches(false)) {
+          return true;
+        }
+      }
+
+      return false;
+    }
+    catch (IOException e) {
+      throw new RuntimeException(e);
+    }
+  }
+
+  @Override
   public JoinMatcher makeJoinMatcher(
       final ColumnSelectorFactory leftColumnSelectorFactory,
       final JoinConditionAnalysis condition,
@@ -98,20 +133,26 @@ public class IndexedTableJoinable implements Joinable
       return new ColumnValuesWithUniqueFlag(matchableValues /* empty set */, false);
     }
 
+    final RowValues rowValues = rowValues(columnPosition);
+
     try (final IndexedTable.Reader reader = table.columnReader(columnPosition)) {
       boolean allUnique = true;
 
       for (int i = 0; i < table.numRows(); i++) {
-        final String s = DimensionHandlerUtils.convertObjectToString(reader.read(i));
+        final Object row = reader.read(i);
 
-        if (includeNull || s != null) {
-          if (!matchableValues.add(s)) {
-            // Duplicate found
-            allUnique = false;
-          }
+        for (int j = 0; j < rowValues.countKeys(row); j++) {
+          final String s = DimensionHandlerUtils.convertObjectToString(rowValues.get(row, j));
 
-          if (matchableValues.size() > maxNumValues) {
-            return new ColumnValuesWithUniqueFlag(ImmutableSet.of(), false);
+          if (includeNull || s != null) {
+            if (!matchableValues.add(s)) {
+              // Duplicate found
+              allUnique = false;
+            }
+
+            if (matchableValues.size() > maxNumValues) {
+              return new ColumnValuesWithUniqueFlag(ImmutableSet.of(), false);
+            }
           }
         }
       }
@@ -138,6 +179,8 @@ public class IndexedTableJoinable implements Joinable
     if (filterColumnPosition < 0 || correlatedColumnPosition < 0) {
       return Optional.empty();
     }
+    final RowValues correlatedRowValues = rowValues(correlatedColumnPosition);
+
     try (final Closer closer = Closer.create()) {
       InDimFilter.ValuesSet correlatedValues = InDimFilter.ValuesSet.create();
       if (table.keyColumns().contains(searchColumnName)) {
@@ -148,8 +191,7 @@ public class IndexedTableJoinable implements Joinable
         final IntBidirectionalIterator rowIterator = rowIndex.iterator();
         while (rowIterator.hasNext()) {
           int rowNum = rowIterator.nextInt();
-          String correlatedDimVal = DimensionHandlerUtils.convertObjectToString(reader.read(rowNum));
-          correlatedValues.add(correlatedDimVal);
+          addKeys(correlatedValues, correlatedRowValues, reader.read(rowNum));
 
           if (correlatedValues.size() > maxCorrelationSetSize) {
             return Optional.empty();
@@ -165,11 +207,10 @@ public class IndexedTableJoinable implements Joinable
         IndexedTable.Reader correlatedColumnReader = table.columnReader(correlatedColumnPosition);
         closer.register(dimNameReader);
         closer.register(correlatedColumnReader);
+        final RowValues searchRowValues = rowValues(filterColumnPosition);
         for (int i = 0; i < table.numRows(); i++) {
-          String dimVal = Objects.toString(dimNameReader.read(i), null);
-          if (searchColumnValue.equals(dimVal)) {
-            String correlatedDimVal = DimensionHandlerUtils.convertObjectToString(correlatedColumnReader.read(i));
-            correlatedValues.add(correlatedDimVal);
+          if (hasValue(searchRowValues, dimNameReader.read(i), searchColumnValue)) {
+            addKeys(correlatedValues, correlatedRowValues, correlatedColumnReader.read(i));
             if (correlatedValues.size() > maxCorrelationSetSize) {
               return Optional.empty();
             }
@@ -188,5 +229,32 @@ public class IndexedTableJoinable implements Joinable
   public Optional<Closeable> acquireReference()
   {
     return table.acquireReference();
+  }
+
+  private RowValues rowValues(final int columnPosition)
+  {
+    return new RowValues(table.rowSignature().getColumnType(columnPosition).orElse(null));
+  }
+
+  private static boolean hasValue(final RowValues rowValues, @Nullable final Object row, final String value)
+  {
+    for (int i = 0; i < rowValues.countValues(row); i++) {
+      if (value.equals(Objects.toString(rowValues.get(row, i), null))) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  private static void addKeys(
+      final InDimFilter.ValuesSet valuesSet,
+      final RowValues rowValues,
+      @Nullable final Object row
+  )
+  {
+    for (int i = 0; i < rowValues.countKeys(row); i++) {
+      valuesSet.add(DimensionHandlerUtils.convertObjectToString(rowValues.get(row, i)));
+    }
   }
 }

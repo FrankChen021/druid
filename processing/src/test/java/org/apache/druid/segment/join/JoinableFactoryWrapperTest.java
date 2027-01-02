@@ -466,6 +466,46 @@ public class JoinableFactoryWrapperTest extends InitializedNullHandlingTest
   }
 
   @Test
+  public void test_convertJoinsToFilters_convertRowsWithSeveralValues()
+  {
+    final JoinableClause clause = makeMultiValueClause(ImmutableList.of("Norway", "Sweden"), "Mexico");
+
+    final Pair<List<Filter>, List<JoinableClause>> conversion = JoinableFactoryWrapper.convertJoinsToFilters(
+        ImmutableList.of(clause),
+        ImmutableSet.of("x"),
+        Integer.MAX_VALUE
+    );
+
+    Assertions.assertEquals(
+        Pair.of(
+            ImmutableList.of(new InDimFilter("x", ImmutableSet.of("Norway", "Sweden", "[Norway, Sweden]", "Mexico"))),
+            ImmutableList.of()
+        ),
+        conversion
+    );
+  }
+
+  @Test
+  public void test_convertJoinsToFilters_partialConvertWhenRowsShareAValue()
+  {
+    final JoinableClause clause = makeMultiValueClause(ImmutableList.of("Norway", "Sweden"), "Sweden");
+
+    final Pair<List<Filter>, List<JoinableClause>> conversion = JoinableFactoryWrapper.convertJoinsToFilters(
+        ImmutableList.of(clause),
+        ImmutableSet.of("x"),
+        Integer.MAX_VALUE
+    );
+
+    Assertions.assertEquals(
+        Pair.of(
+            ImmutableList.of(new InDimFilter("x", ImmutableSet.of("Norway", "Sweden", "[Norway, Sweden]"))),
+            ImmutableList.of(clause)
+        ),
+        conversion
+    );
+  }
+
+  @Test
   public void test_convertJoinsToFilters_dontConvertLhsFunctions()
   {
     final JoinableClause clause = new JoinableClause(
@@ -711,6 +751,32 @@ public class JoinableFactoryWrapperTest extends InitializedNullHandlingTest
             ImmutableList.of(joinableClause)
         ),
         conversion
+    );
+  }
+
+  /**
+   * Makes an inner join on "x" with a table that has a single column, "country". A list is a row with several values.
+   */
+  private static JoinableClause makeMultiValueClause(final Object... countries)
+  {
+    final InlineDataSource dataSource = InlineDataSource.fromIterable(
+        Arrays.stream(countries).map(country -> new Object[]{country}).collect(Collectors.toList()),
+        RowSignature.builder().add("country", ColumnType.STRING).build()
+    );
+
+    return new JoinableClause(
+        "j.",
+        new IndexedTableJoinable(
+            new RowBasedIndexedTable<>(
+                dataSource.getRowsAsList(),
+                dataSource.rowAdapter(),
+                dataSource.getRowSignature(),
+                ImmutableSet.of("country"),
+                DateTimes.nowUtc().toString()
+            )
+        ),
+        JoinType.INNER,
+        JoinConditionAnalysis.forExpression("x == \"j.country\"", "j.", ExprMacroTable.nil())
     );
   }
 }
