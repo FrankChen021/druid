@@ -29,13 +29,17 @@ import org.roaringbitmap.IntIterator;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.IntStream;
 
 @ParameterizedClass
 
 @MethodSource("constructorFeeder")
 public class WrappedRoaringBitmapTest
 {
-  private static final int[] DATA = new int[]{1, 3, 5, 7, 9, 10, 11, 100, 122};
+  private static final int[] DATA = IntStream.concat(
+      IntStream.of(1, 3, 5, 7, 9, 10, 11, 100, 122),
+      IntStream.rangeClosed(1, 121).map(i -> i * 1000)
+  ).toArray();
 
   private final int cardinality;
   private WrappedRoaringBitmap bitmap;
@@ -48,8 +52,9 @@ public class WrappedRoaringBitmapTest
   public static List<Object[]> constructorFeeder()
   {
     final List<Object[]> constructors = new ArrayList<>();
-    for (int i = 0; i < DATA.length; i++) {
-      constructors.add(new Object[]{i});
+    // The bitmap changes its representation after 128 values.
+    for (int cardinality : new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 127, 128, 129}) {
+      constructors.add(new Object[]{cardinality});
     }
     return constructors;
   }
@@ -71,6 +76,7 @@ public class WrappedRoaringBitmapTest
     }
 
     Assertions.assertFalse(bitmap.get(-1));
+    Assertions.assertFalse(bitmap.get(2));
     Assertions.assertFalse(bitmap.get(Integer.MAX_VALUE));
   }
 

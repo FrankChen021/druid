@@ -123,7 +123,9 @@ public class GenericIndexedWriter<T> implements DictionaryWriter<T>
       @Override
       public ByteBuffer fromByteBuffer(ByteBuffer buffer, int numBytes)
       {
-        throw new UnsupportedOperationException();
+        final ByteBuffer decompressed = ByteBuffer.allocate(bufferSize);
+        compressionStrategy.getDecompressor().decompress(buffer, numBytes, decompressed);
+        return decompressed;
       }
 
       @Override

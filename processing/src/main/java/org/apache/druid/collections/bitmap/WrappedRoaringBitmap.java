@@ -30,12 +30,18 @@ import org.roaringbitmap.buffer.MutableRoaringBitmap;
 
 import javax.annotation.Nullable;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.Arrays;
 
 public class WrappedRoaringBitmap implements MutableBitmap
 {
-  private static final int ARRAY_SIZE = 4;
-  private static final int NOT_SET = -1;
+  private static final int INITIAL_ARRAY_SIZE = 4;
+  private static final int MAX_ARRAY_SIZE = 128;
+
+  /**
+   * Start of a serialized bitmap that has no run containers, as defined by the Roaring format specification.
+   */
+  private static final int COOKIE_NO_RUN_CONTAINERS = 12346;
 
   /**
    * Underlying bitmap.
@@ -44,11 +50,16 @@ public class WrappedRoaringBitmap implements MutableBitmap
   private RoaringBitmapWriter<MutableRoaringBitmap> writer;
 
   /**
-   * Array used instead of {@link #writer} when the number of distinct values is less than {@link #ARRAY_SIZE}.
-   * Saves memory vs. a full {@link RoaringBitmapWriter}.
+   * Array used instead of {@link #writer} for up to {@link #MAX_ARRAY_SIZE} values that are added in ascending order.
+   * Saves time and usually memory vs. a full {@link RoaringBitmapWriter}.
    */
   @Nullable
   private int[] smallArray;
+
+  /**
+   * Number of values in {@link #smallArray}.
+   */
+  private int smallArraySize;
 
   /**
    * Creates a new, empty bitmap.
@@ -60,6 +71,11 @@ public class WrappedRoaringBitmap implements MutableBitmap
   @VisibleForTesting
   public ImmutableBitmap toImmutableBitmap()
   {
+    final byte[] smallArrayBytes = serializeSmallArray();
+    if (smallArrayBytes != null) {
+      return new WrappedImmutableRoaringBitmap(ByteBuffer.wrap(smallArrayBytes));
+    }
+
     initializeWriterIfNeeded();
     MutableRoaringBitmap bitmap = writer.get().clone();
     bitmap.runOptimize();
@@ -69,6 +85,11 @@ public class WrappedRoaringBitmap implements MutableBitmap
   @Override
   public byte[] toBytes()
   {
+    final byte[] smallArrayBytes = serializeSmallArray();
+    if (smallArrayBytes != null) {
+      return smallArrayBytes;
+    }
+
     initializeWriterIfNeeded();
     try {
       MutableRoaringBitmap bitmap = writer.get();
@@ -87,6 +108,7 @@ public class WrappedRoaringBitmap implements MutableBitmap
   {
     this.writer = null;
     this.smallArray = null;
+    this.smallArraySize = 0;
   }
 
   @Override
@@ -115,27 +137,22 @@ public class WrappedRoaringBitmap implements MutableBitmap
       throw new IllegalArgumentException("Cannot add negative ints");
     } else if (writer != null) {
       writer.add(entry);
+    } else if (smallArraySize > 0 && entry <= smallArray[smallArraySize - 1]) {
+      if (entry < smallArray[smallArraySize - 1]) {
+        // Can't handle nonascending order with smallArray
+        initializeWriterIfNeeded();
+        writer.add(entry);
+      }
+    } else if (smallArraySize == MAX_ARRAY_SIZE) {
+      initializeWriterIfNeeded();
+      writer.add(entry);
     } else {
       if (smallArray == null) {
-        smallArray = new int[ARRAY_SIZE];
-        Arrays.fill(smallArray, NOT_SET);
+        smallArray = new int[INITIAL_ARRAY_SIZE];
+      } else if (smallArraySize == smallArray.length) {
+        smallArray = Arrays.copyOf(smallArray, smallArraySize * 2);
       }
-
-      for (int i = 0; i < smallArray.length; i++) {
-        if (smallArray[i] == NOT_SET) {
-          if (i > 0 && entry <= smallArray[i - 1]) {
-            // Can't handle nonascending order with smallArray
-            break;
-          }
-
-          smallArray[i] = entry;
-          return;
-        }
-      }
-
-      initializeWriterIfNeeded();
-      smallArray = null;
-      writer.add(entry);
+      smallArray[smallArraySize++] = entry;
     }
   }
 
@@ -144,16 +161,8 @@ public class WrappedRoaringBitmap implements MutableBitmap
   {
     if (writer != null) {
       return writer.get().getCardinality();
-    } else if (smallArray != null) {
-      for (int i = 0; i < smallArray.length; i++) {
-        if (smallArray[i] == NOT_SET) {
-          return i;
-        }
-      }
-
-      return ARRAY_SIZE;
     } else {
-      return 0;
+      return smallArraySize;
     }
   }
 
@@ -171,7 +180,7 @@ public class WrappedRoaringBitmap implements MutableBitmap
     if (writer != null) {
       return getClass().getSimpleName() + writer.getUnderlying();
     } else if (smallArray != null) {
-      return getClass().getSimpleName() + Arrays.toString(smallArray);
+      return getClass().getSimpleName() + Arrays.toString(Arrays.copyOf(smallArray, smallArraySize));
     } else {
       return getClass().getSimpleName() + "[]";
     }
@@ -242,7 +251,7 @@ public class WrappedRoaringBitmap implements MutableBitmap
     if (writer != null) {
       return writer.get().isEmpty();
     } else {
-      return smallArray == null;
+      return smallArraySize == 0;
     }
   }
 
@@ -273,16 +282,8 @@ public class WrappedRoaringBitmap implements MutableBitmap
       return false;
     } else if (writer != null) {
       return writer.get().contains(value);
-    } else if (smallArray != null) {
-      for (int i : smallArray) {
-        if (i == value) {
-          return true;
-        }
-      }
-
-      return false;
     } else {
-      return false;
+      return smallArray != null && Arrays.binarySearch(smallArray, 0, smallArraySize, value) >= 0;
     }
   }
 
@@ -291,15 +292,75 @@ public class WrappedRoaringBitmap implements MutableBitmap
     if (writer == null) {
       writer = RoaringBitmapWriter.bufferWriter().get();
 
-      if (smallArray != null) {
-        for (int i : smallArray) {
-          if (i != NOT_SET) {
-            writer.add(i);
-          }
-        }
-
-        smallArray = null;
+      for (int i = 0; i < smallArraySize; i++) {
+        writer.add(smallArray[i]);
       }
+
+      smallArray = null;
+      smallArraySize = 0;
     }
+  }
+
+  /**
+   * Serializes {@link #smallArray} without building a bitmap first.
+   * The bytes are the ones that {@link #writer} produces for these values if it is only read after the last one was added.
+   *
+   * @return null if {@link #writer} is in use, or if a run container is the smallest form of some of the values
+   */
+  @Nullable
+  private byte[] serializeSmallArray()
+  {
+    if (writer != null) {
+      return null;
+    }
+
+    int numContainers = 0;
+    for (int start = 0, end; start < smallArraySize; start = end) {
+      end = endOfContainer(start);
+      int numRuns = 1;
+      for (int i = start + 1; i < end; i++) {
+        if (smallArray[i] != smallArray[i - 1] + 1) {
+          numRuns++;
+        }
+      }
+      // The rule of runOptimize(): use runs only if they take less space than the array.
+      if (Short.BYTES * (end - start) > Short.BYTES + 2 * Short.BYTES * numRuns) {
+        return null;
+      }
+      numContainers++;
+    }
+
+    // The header has the cookie, the number of containers, the key and cardinality of each container,
+    // and the offset of each container.
+    final int valuesStart = 2 * Integer.BYTES + numContainers * (2 * Short.BYTES + Integer.BYTES);
+    final ByteBuffer buffer =
+        ByteBuffer.allocate(valuesStart + smallArraySize * Short.BYTES).order(ByteOrder.LITTLE_ENDIAN);
+    buffer.putInt(COOKIE_NO_RUN_CONTAINERS);
+    buffer.putInt(numContainers);
+    for (int start = 0, end; start < smallArraySize; start = end) {
+      end = endOfContainer(start);
+      buffer.putShort((short) (smallArray[start] >>> Short.SIZE));
+      buffer.putShort((short) (end - start - 1));
+    }
+    for (int start = 0; start < smallArraySize; start = endOfContainer(start)) {
+      buffer.putInt(valuesStart + start * Short.BYTES);
+    }
+    for (int i = 0; i < smallArraySize; i++) {
+      buffer.putShort((short) smallArray[i]);
+    }
+    return buffer.array();
+  }
+
+  /**
+   * Returns the end, exclusive, of the {@link #smallArray} values that share a container with the value at {@code start}.
+   */
+  private int endOfContainer(int start)
+  {
+    final int key = smallArray[start] >>> Short.SIZE;
+    int end = start + 1;
+    while (end < smallArraySize && smallArray[end] >>> Short.SIZE == key) {
+      end++;
+    }
+    return end;
   }
 }
