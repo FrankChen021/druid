@@ -133,7 +133,7 @@ public class DruidJoinRule extends RelRule<DruidJoinRule.Config>
         join.getCondition(),
         join.getLeft().getRowType(),
         rexBuilder
-    );
+    ).withoutConstantArrayKeys(rexBuilder);
     plannerContext.setPlanningError(conditionAnalysis.errorStr);
     final boolean isLeftDirectAccessPossible = enableLeftScanDirect && (left instanceof DruidQueryRel);
 
@@ -249,7 +249,8 @@ public class DruidJoinRule extends RelRule<DruidJoinRule.Config>
       final RexBuilder rexBuilder
   )
   {
-    ConditionAnalysis conditionAnalysis = analyzeCondition(condition, leftRowType, rexBuilder);
+    ConditionAnalysis conditionAnalysis =
+        analyzeCondition(condition, leftRowType, rexBuilder).withoutConstantArrayKeys(rexBuilder);
     plannerContext.setPlanningError(conditionAnalysis.errorStr);
     // if the right side requires a subquery, then even lookup will be transformed to a QueryDataSource
     // thereby allowing join conditions on both k and v columns of the lookup
@@ -320,6 +321,51 @@ public class DruidJoinRule extends RelRule<DruidJoinRule.Config>
       this.unsupportedOnSubConditions = unsupportedOnSubConditions;
       this.rightColumns = rightColumns;
       this.errorStr = errorStr;
+    }
+
+    /**
+     * Treats comparisons with a constant array as unsupported. They cannot be join keys: hash joins do not support arrays,
+     * and sort-merge joins do not support constants.
+     * This is not part of {@link #analyzeCondition}, because the decoupled planner uses that method, too:
+     * it may move unsupported conditions above the join, which is wrong for outer joins.
+     */
+    ConditionAnalysis withoutConstantArrayKeys(final RexBuilder rexBuilder)
+    {
+      final List<RexEquality> keys = new ArrayList<>();
+      final List<RexEquality> constantArrays = new ArrayList<>();
+      for (final RexEquality equality : equalitySubConditions) {
+        if (isArray(equality.left) && !RexUtil.containsInputRef(equality.left)) {
+          constantArrays.add(equality);
+        } else {
+          keys.add(equality);
+        }
+      }
+      if (constantArrays.isEmpty()) {
+        return this;
+      }
+
+      // With the column first, the comparison becomes an "equals" filter, which is faster than an expression.
+      // This is different if there is also an array among the join keys: a hash join on arrays must fail,
+      // but the native engine would look up the value of an "equals" filter among the keys, and return no rows instead.
+      final boolean columnFirst = keys.stream().noneMatch(key -> isArray(key.left));
+      final List<RexNode> unsupported = new ArrayList<>(unsupportedOnSubConditions);
+      for (final RexEquality equality : constantArrays) {
+        final RexCall call = (RexCall) equality.makeCall(rexBuilder);
+        unsupported.add(columnFirst ? rexBuilder.makeCall(call.getOperator(), equality.right, equality.left) : call);
+      }
+      return new ConditionAnalysis(
+          numLeftFields,
+          keys,
+          literalSubConditions,
+          unsupported,
+          rightColumns,
+          Joiner.on('\n').skipNulls().join(errorStr, "SQL requires a join with a constant array, that is not supported.")
+      );
+    }
+
+    private static boolean isArray(final RexNode rexNode)
+    {
+      return rexNode.getType().getSqlTypeName() == SqlTypeName.ARRAY;
     }
 
     public ConditionAnalysis pushThroughLeftProject(final Project leftProject)

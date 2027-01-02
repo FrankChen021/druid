@@ -19,6 +19,7 @@
 
 package org.apache.druid.msq.test;
 
+import com.google.common.collect.ImmutableList;
 import org.apache.druid.msq.sql.MSQTaskSqlEngine;
 import org.apache.druid.query.JoinAlgorithm;
 import org.apache.druid.query.QueryContext;
@@ -27,6 +28,7 @@ import org.apache.druid.sql.calcite.BaseCalciteQueryTest;
 import org.apache.druid.sql.calcite.CalciteJoinQueryTest;
 import org.apache.druid.sql.calcite.QueryTestBuilder;
 import org.apache.druid.sql.calcite.SqlTestFrameworkConfig;
+import org.junit.jupiter.api.Test;
 
 import java.util.Map;
 
@@ -84,6 +86,37 @@ public class MSQCalciteSelectJoinQueryTest
     public void testJoinOnRestrictedBroadcast(Map<String, Object> queryContext)
     {
       // Skip testing sort-merge join for restricted broadcast, this test is not applicable.
+    }
+
+    /**
+     * Not in {@link CalciteJoinQueryTest}, because this query cannot be planned with {@link JoinAlgorithm#BROADCAST}.
+     */
+    @Test
+    public void testLeftJoinOnConstantArray()
+    {
+      testBuilder()
+          .sql(
+              """
+                  SELECT t1.dim1, t2.x
+                  FROM foo t1
+                  LEFT JOIN (
+                    SELECT
+                      dim1,
+                      ARRAY_APPEND(ARRAY['abc'], dim2) AS x
+                    FROM foo
+                  ) t2 ON t1.dim1 = t2.dim1 AND t2.x = ARRAY['abc', 'a']"""
+          )
+          .expectedResults(
+              ImmutableList.of(
+                  new Object[]{"", "[\"abc\",\"a\"]"},
+                  new Object[]{"10.1", null},
+                  new Object[]{"2", null},
+                  new Object[]{"1", "[\"abc\",\"a\"]"},
+                  new Object[]{"def", null},
+                  new Object[]{"abc", null}
+              )
+          )
+          .run();
     }
   }
 
