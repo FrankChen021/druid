@@ -135,11 +135,8 @@ public class NativeSysTasksQueryTest extends EmbeddedClusterTestBase
   /**
    * Native execution returns the same rows as the Broker's SQL interpreter for the web console's tasks query.
    * The rows must also be exactly the test's tasks, so the comparison can't pass on two empty results.
-   * The plan shows that the query runs natively rather than on the SQL interpreter.
-   * The coupled planner explains the native query, which names the system table it reads.
-   * The decoupled planner explains its logical plan instead, which scans {@code sys.tasks} with a
-   * {@code DruidTableScan}.
-   * The SQL interpreter's plan has neither.
+   * The plan shows that the query runs natively rather than on the SQL interpreter:
+   * only the plan of a native query names the system table it reads.
    */
   @ParameterizedTest(name = "plannerStrategy = {0}")
   @EnumSource(QueryContexts.PlannerStrategy.class)
@@ -147,10 +144,7 @@ public class NativeSysTasksQueryTest extends EmbeddedClusterTestBase
   {
     final Map<String, Object> context = nativeQueryContext(plannerStrategy);
     final String plan = cluster.runSql("EXPLAIN PLAN FOR " + WEB_CONSOLE_TASKS_SQL, context);
-    final String expectedPlan = plannerStrategy == QueryContexts.PlannerStrategy.COUPLED
-                                ? "systemTable"
-                                : "DruidTableScan(table=[[sys, tasks]]";
-    Assertions.assertTrue(plan.contains(expectedPlan), plan);
+    Assertions.assertTrue(plan.contains("systemTable"), plan);
 
     final String nativeResult = cluster.runSql(WEB_CONSOLE_TASKS_SQL, context);
     Assertions.assertEquals(ALL_TASK_IDS, taskIds(nativeResult));
