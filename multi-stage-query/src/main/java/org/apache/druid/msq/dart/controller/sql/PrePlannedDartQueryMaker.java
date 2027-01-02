@@ -83,7 +83,7 @@ class PrePlannedDartQueryMaker implements QueryMaker, QueryMaker.FromDruidLogica
     );
 
     ResultsContext resultsContext = MSQTaskQueryMaker.makeSimpleResultContext(
-        querySpec.getQueryDef(), rootRel.getRowType(), dartQueryMaker.fieldMapping, plannerContext
+        rootRel.getRowType(), dartQueryMaker.fieldMapping, plannerContext
     );
     QueryResponse<Object[]> response = dartQueryMaker.runQueryDefMSQSpec(querySpec, context, resultsContext);
     return response;

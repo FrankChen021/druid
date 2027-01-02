@@ -328,30 +328,23 @@ public class MSQTaskQueryMaker implements QueryMaker
    * @throws DruidException if the query is not finalized
    */
   public static ResultsContext makeSimpleResultContext(
-      QueryDefinition queryDef,
       RelDataType rowType,
       List<Entry<Integer, String>> fieldMapping,
       PlannerContext plannerContext)
   {
-    RowSignature outputRowSignature = queryDef.getOutputRowSignature();
-    List<Pair<SqlTypeName, ColumnType>> types = new ArrayList<>();
-
     if (!MultiStageQueryContext.isFinalizeAggregations(plannerContext.queryContext())) {
       throw DruidException.defensive("Non-finalized execution is not supported!");
     }
 
-    for (final Entry<Integer, String> entry : fieldMapping) {
-      final String queryColumn = outputRowSignature.getColumnName(entry.getKey());
-      final SqlTypeName sqlTypeName = rowType.getFieldList().get(entry.getKey()).getType().getSqlTypeName();
-      final ColumnType columnType = outputRowSignature.getColumnType(queryColumn).orElse(ColumnType.STRING);
-      types.add(Pair.of(sqlTypeName, columnType));
-    }
+    final List<SqlTypeName> sqlTypeNames =
+        fieldMapping.stream()
+                    .map(entry -> rowType.getFieldList().get(entry.getKey()).getType().getSqlTypeName())
+                    .collect(Collectors.toList());
 
-    ResultsContext resultsContext = new ResultsContext(
-        types.stream().map(p -> p.lhs).collect(Collectors.toList()),
+    return new ResultsContext(
+        sqlTypeNames,
         SqlResults.Context.fromPlannerContext(plannerContext)
     );
-    return resultsContext;
   }
 
   /**
