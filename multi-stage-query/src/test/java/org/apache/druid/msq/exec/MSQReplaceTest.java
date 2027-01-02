@@ -1964,6 +1964,53 @@ public class MSQReplaceTest extends MSQTestBase
                      .verifyResults();
   }
 
+  /**
+   * The subquery returns the rows in the order of dim1, but the window function changes it.
+   * So CLUSTERED BY needs a sort of its own. Without it, the segments would have no range of dim1.
+   */
+  @EnumSource(QueryContexts.PlannerStrategy.class)
+  @ParameterizedTest
+  public void testReplaceClusteredByAboveWindowFunction(final QueryContexts.PlannerStrategy plannerStrategy)
+  {
+    final RowSignature rowSignature = RowSignature.builder()
+                                                  .add("__time", ColumnType.LONG)
+                                                  .add("dim1", ColumnType.STRING)
+                                                  .add("m1", ColumnType.FLOAT)
+                                                  .add("rn", ColumnType.LONG)
+                                                  .build();
+
+    testIngestQuery().setSql(
+                         """
+                             REPLACE INTO foo1
+                             OVERWRITE ALL
+                             SELECT dim1, m1, ROW_NUMBER() OVER (ORDER BY m1 DESC) AS rn
+                             FROM (SELECT dim1, m1 FROM foo GROUP BY dim1, m1 ORDER BY dim1 LIMIT 5)
+                             PARTITIONED BY ALL
+                             CLUSTERED BY dim1"""
+                     )
+                     .setExpectedDataSource("foo1")
+                     .setExpectedShardSpec(DimensionRangeShardSpec.class)
+                     .setExpectedRowSignature(rowSignature)
+                     .setQueryContext(
+                         QueryContexts.override(
+                             DEFAULT_MSQ_CONTEXT,
+                             QueryContextParameters.PLANNER_STRATEGY,
+                             plannerStrategy
+                         )
+                     )
+                     .setExpectedSegments(ImmutableSet.of(SegmentId.of("foo1", Intervals.ETERNITY, "test", 0)))
+                     .setExpectedResultRows(
+                         ImmutableList.of(
+                             new Object[]{0L, "", 1.0f, 5L},
+                             new Object[]{0L, "1", 4.0f, 2L},
+                             new Object[]{0L, "10.1", 2.0f, 4L},
+                             new Object[]{0L, "2", 3.0f, 3L},
+                             new Object[]{0L, "abc", 6.0f, 1L}
+                         )
+                     )
+                     .verifyResults();
+  }
+
   @MethodSource("data")
   @ParameterizedTest(name = "{index}:with context {0}")
   public void testReplaceUnnestSegmentEntireTable(String contextName, Map<String, Object> context)

@@ -28,10 +28,12 @@ import org.apache.calcite.plan.RelOptRule;
 import org.apache.calcite.plan.RelTraitSet;
 import org.apache.calcite.plan.volcano.VolcanoPlanner;
 import org.apache.calcite.rel.RelCollation;
+import org.apache.calcite.rel.RelCollationTraitDef;
 import org.apache.calcite.rel.RelCollations;
 import org.apache.calcite.rel.RelFieldCollation;
 import org.apache.calcite.rel.RelHomogeneousShuttle;
 import org.apache.calcite.rel.RelNode;
+import org.apache.calcite.rel.SingleRel;
 import org.apache.calcite.rel.core.Filter;
 import org.apache.calcite.rel.core.Project;
 import org.apache.calcite.rel.core.Sort;
@@ -45,9 +47,11 @@ import org.apache.calcite.tools.Programs;
 import org.apache.calcite.util.Util;
 import org.apache.druid.sql.calcite.rel.Windowing;
 import org.apache.druid.sql.calcite.rel.logical.DruidLogicalConvention;
+import org.apache.druid.sql.calcite.run.EngineFeature;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.UnaryOperator;
 
 /**
  * Converts an optimized logical plan to {@link DruidLogicalConvention}.
@@ -62,10 +66,15 @@ import java.util.List;
 public class DruidLogicalConventionProgram implements Program
 {
   private final Program conversion;
+  private final boolean windowKeepsOrder;
 
-  public DruidLogicalConventionProgram(final List<RelOptRule> rules)
+  /**
+   * @param windowKeepsOrder whether the engine has {@link EngineFeature#WINDOW_KEEPS_ORDER}
+   */
+  public DruidLogicalConventionProgram(final List<RelOptRule> rules, final boolean windowKeepsOrder)
   {
     this.conversion = Programs.ofRules(rules);
+    this.windowKeepsOrder = windowKeepsOrder;
   }
 
   @Override
@@ -77,7 +86,7 @@ public class DruidLogicalConventionProgram implements Program
       final List<RelOptLattice> lattices
   )
   {
-    final RelNode root = rel.accept(new ClaimedOrderShuttle());
+    final RelNode root = rel.accept(new ClaimedOrderShuttle(windowKeepsOrder));
     RelTraitSet requiredTraits = requiredOutputTraits;
     if (isSorted(root, requiredOutputTraits.getCollation().getFieldCollations())) {
       // For SORT_REMOVE, a sort is the same as its input in the right order.
@@ -114,37 +123,54 @@ public class DruidLogicalConventionProgram implements Program
   }
 
   /**
-   * Corrects the order that projections claim to have, and filters that took it over from them.
-   * Calcite takes the result of a monotonic function for sorted if its input is any of the sort keys.
-   * So it claims that {@code SELECT x, FLOOR(y) FROM (SELECT x, y FROM t ORDER BY x, y LIMIT 10)} is sorted by {@code FLOOR(y)},
-   * and {@link CoreRules#SORT_REMOVE} and {@link Windowing} would leave out a sort by this column.
+   * Corrects the order that projections, filters and window functions claim to have.
+   * {@link CoreRules#SORT_REMOVE} leaves out a sort of rows that claim to be in its order already, but Calcite claims too much:
+   * <ul>
+   * <li>It takes the result of a monotonic function for sorted if its input is any of the sort keys,
+   * for example {@code FLOOR(y)} in {@code SELECT x, FLOOR(y) FROM (SELECT x, y FROM t ORDER BY x, y LIMIT 10)}.</li>
+   * <li>It takes for granted that window functions keep the order of their input, but Druid sorts or shuffles the rows for them.</li>
+   * </ul>
    */
   private static class ClaimedOrderShuttle extends RelHomogeneousShuttle
   {
+    private final boolean windowKeepsOrder;
+
+    private ClaimedOrderShuttle(final boolean windowKeepsOrder)
+    {
+      this.windowKeepsOrder = windowKeepsOrder;
+    }
+
     @Override
     public RelNode visit(final RelNode other)
     {
       final RelNode rel = super.visit(other);
-      final RelCollation collation;
-      if (rel instanceof Project project && isAboveWindow(project)) {
-        // Window functions claim the order of their input, although they may sort the rows in another way.
-        collation = RelCollations.EMPTY;
-      } else if (rel instanceof Project project) {
-        // A VALUES list can be in several orders at the same time, but Windowing fails if its input claims more than one.
-        // In this case, simplify() returns no order at all.
-        collation = project(project.getInput().getTraitSet().simplify().getCollation(), project.getProjects());
-      } else if (rel instanceof Filter filter && filter.getInput() instanceof Project project) {
-        collation = project.getTraitSet().getCollation();
-      } else {
-        return rel;
-      }
-      return rel.copy(rel.getTraitSet().replace(collation), rel.getInputs());
+      return switch (rel) {
+        case Project project -> withInputOrder(project, order -> project(order, project.getProjects()));
+        case Filter filter -> withInputOrder(filter, order -> order);
+        case Window window -> withInputOrder(
+            window,
+            order -> windowKeepsOrder ? window(order, window) : RelCollations.EMPTY
+        );
+        default -> rel;
+      };
     }
 
-    private static boolean isAboveWindow(final Project project)
+    /**
+     * Claims the order of the input, or what is left of it.
+     */
+    private static RelNode withInputOrder(final SingleRel rel, final UnaryOperator<RelCollation> toOutputOrder)
     {
-      final RelNode input = project.getInput();
-      return (input instanceof Filter filter ? filter.getInput() : input) instanceof Window;
+      final RelTraitSet inputTraits = rel.getInput().getTraitSet();
+      // A VALUES list can be in several orders at the same time. Then simplify() returns none of them, so the sorts above its projections stay.
+      final List<RelCollation> collations = (rel instanceof Project ? inputTraits.simplify() : inputTraits)
+          .getCollations()
+          .stream()
+          .map(toOutputOrder)
+          .filter(collation -> !collation.getFieldCollations().isEmpty())
+          .distinct()
+          .sorted()
+          .toList();
+      return rel.copy(rel.getTraitSet().replace(RelCollationTraitDef.INSTANCE, collations), rel.getInputs());
     }
 
     /**
@@ -166,6 +192,24 @@ public class DruidLogicalConventionProgram implements Program
           break;
         }
         keys.add(inputKey.withFieldIndex(field));
+      }
+      return RelCollations.of(keys);
+    }
+
+    /**
+     * Rows stay sorted by the first keys, as far as the window functions sort them by the same ones.
+     * Their own order isn't claimed beyond that, so a sort above them can stay although they return the rows in its order already.
+     */
+    private static RelCollation window(final RelCollation inputCollation, final Window window)
+    {
+      final List<RelFieldCollation> outputKeys =
+          Windowing.computeOutputCollation(window, inputCollation).getFieldCollations();
+      final List<RelFieldCollation> keys = new ArrayList<>();
+      for (final RelFieldCollation inputKey : inputCollation.getFieldCollations()) {
+        if (keys.size() == outputKeys.size() || !inputKey.equals(outputKeys.get(keys.size()))) {
+          break;
+        }
+        keys.add(inputKey);
       }
       return RelCollations.of(keys);
     }

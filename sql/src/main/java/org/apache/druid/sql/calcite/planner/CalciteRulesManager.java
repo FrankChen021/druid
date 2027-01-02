@@ -298,7 +298,10 @@ public class CalciteRulesManager
             buildDecoupledLogicalOptimizationProgram(plannerContext),
             SaveLogicalPlanProgram.INSTANCE,
             new LoggingProgram("After DecoupledLogicalOptimizationProgram program", isDebug),
-            new DruidLogicalConventionProgram(logicalConventionRuleSet(plannerContext)),
+            new DruidLogicalConventionProgram(
+                logicalConventionRuleSet(plannerContext),
+                plannerContext.featureAvailable(EngineFeature.WINDOW_KEEPS_ORDER)
+            ),
             new LoggingProgram("After logical volcano planner program", isDebug)
         )
     );
